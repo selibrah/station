@@ -52,3 +52,6 @@ mobile/derb-xray/dist/
 oauth_state.json*
 *.db-wal
 *.db-shm
+
+__pycache__/
+*.pyc

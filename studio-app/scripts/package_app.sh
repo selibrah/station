@@ -7,7 +7,7 @@ WORKSPACE_DIR="$(cd "${STUDIO_DIR}/.." && pwd)"
 DAEMON_DIR="${WORKSPACE_DIR}/daemon"
 RELEASES_DIR="${WORKSPACE_DIR}/releases"
 
-VERSION="0.4.0"
+VERSION="2.0.0"
 APP_NAME="Station Studio"
 APP_DIR="${STUDIO_DIR}/dist/${APP_NAME}.app"
 CONTENTS_DIR="${APP_DIR}/Contents"

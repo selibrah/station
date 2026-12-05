@@ -395,12 +395,13 @@ async function callPhoneRpc(cmd, params = {}, timeoutMs = 50_000) {
   });
 }
 
-// ---- Hybrid Mac Station v0.5.0 Proxy (:19826) ----
-async function callMacStation(endpoint, method = "GET", body = null) {
+// ---- Hybrid Mac Station v2 Proxy (:19826) with end-to-end trace_id propagation ----
+async function callMacStation(endpoint, method = "GET", body = null, traceId = null) {
   const macToken = fs.existsSync(MAC_TOKEN_PATH) ? fs.readFileSync(MAC_TOKEN_PATH, "utf8").trim() : "";
   const hdrs = {
     "X-Station-Token": macToken,
     "X-Station-Agent": "phone-station-gateway",
+    "X-Station-Trace-Id": traceId || `ps_${Date.now().toString(16)}_${crypto.randomBytes(3).toString("hex")}`,
   };
   if (body !== null) hdrs["Content-Type"] = "application/json";
   const resp = await fetch(`${MAC_STATION_BASE}${endpoint}`, {

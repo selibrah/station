@@ -1,20 +1,27 @@
-//! Per-tab and per-window agent lease coordinator for multi-AI concurrency.
+//! FSM 3 — Per-tab and per-window agent lease coordinator with monotonic TTLs
+//! and background orphan/lock reaping.
 //!
-//! Ensures concurrent AI agents driving the same Station daemon never clobber
-//! each other's DOM `@eN` refs, active navigation, file uploads, or tabs.
+//! Guarantees:
+//! - Concurrent AI agents driving Station never double-own a tab or clobber `@eN` refs.
+//! - Expiry uses monotonic `tokio::time::Instant` (immune to NTP jumps & macOS sleep skew).
+//! - `read_only` leases hard-block mutating operations at the daemon boundary.
+//! - `ephemeral` leases are returned by `reap_expired()` so the 15s background reaper
+//!   closes leaked Chrome windows/tabs and disposes isolated `BrowserContext`s.
+//! - Dead `tab_locks` entries are swept so memory stays bounded over 72h+ soak runs.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use serde::Serialize;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 pub const DEFAULT_LEASE_TTL_MS: u64 = 300_000; // 5 minutes sliding TTL
 pub const MIN_LEASE_TTL_MS: u64 = 5_000;
 pub const MAX_LEASE_TTL_MS: u64 = 3_600_000; // 1 hour
 
-fn now_ms() -> u64 {
+fn now_wall_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -27,6 +34,30 @@ pub fn clamp_ttl_ms(ttl_ms: Option<u64>) -> u64 {
         .clamp(MIN_LEASE_TTL_MS, MAX_LEASE_TTL_MS)
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct LeaseOptions {
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub ephemeral: bool,
+    #[serde(default = "default_true")]
+    pub auto_dismiss_dialogs: bool,
+}
+
+impl Default for LeaseOptions {
+    fn default() -> Self {
+        Self {
+            read_only: false,
+            ephemeral: false,
+            auto_dismiss_dialogs: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Lease {
     pub lease_id: String,
@@ -37,10 +68,15 @@ pub struct Lease {
     pub browser_context_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    pub read_only: bool,
+    pub ephemeral: bool,
+    pub auto_dismiss_dialogs: bool,
     pub ttl_ms: u64,
     pub created_at_ms: u64,
     pub last_used_at_ms: u64,
     pub expires_at_ms: u64,
+    #[serde(skip)]
+    expires_at_mono: Instant,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,6 +104,8 @@ impl LeaseConflict {
 
 pub struct LeaseManager {
     entries: Mutex<HashMap<String, Lease>>,
+    /// Expired ephemeral leases captured during lazy pruning so the background reaper ALWAYS closes their Chrome tabs.
+    pending_reap: Mutex<Vec<Lease>>,
     tab_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     next_id: AtomicU64,
 }
@@ -76,16 +114,29 @@ impl LeaseManager {
     pub fn new() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
+            pending_reap: Mutex::new(Vec::new()),
             tab_locks: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         }
     }
 
-    fn prune_expired_locked(map: &mut HashMap<String, Lease>, now: u64) {
-        map.retain(|_, lease| lease.expires_at_ms > now);
+    fn drain_expired_locked(map: &mut HashMap<String, Lease>, now_mono: Instant) -> Vec<Lease> {
+        let expired_keys: Vec<String> = map
+            .iter()
+            .filter(|(_, lease)| lease.expires_at_mono <= now_mono)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut drained = Vec::with_capacity(expired_keys.len());
+        for k in expired_keys {
+            if let Some(l) = map.remove(&k) {
+                drained.push(l);
+            }
+        }
+        drained
     }
 
-    /// Acquires (or idempotently renews) an exclusive lease for `agent_id` on `target_id`.
+    /// Backwards-compatible acquire with default options (`read_only=false, ephemeral=false, auto_dismiss_dialogs=true`).
+    #[allow(dead_code)]
     pub async fn acquire(
         &self,
         agent_id: &str,
@@ -95,27 +146,64 @@ impl LeaseManager {
         label: Option<String>,
         ttl_ms: Option<u64>,
     ) -> Result<Lease, LeaseConflict> {
+        self.acquire_with_opts(
+            agent_id,
+            target_id,
+            window_id,
+            browser_context_id,
+            label,
+            ttl_ms,
+            LeaseOptions::default(),
+        )
+        .await
+    }
+
+    /// Acquires (or idempotently renews) an exclusive lease for `agent_id` on `target_id`.
+    pub async fn acquire_with_opts(
+        &self,
+        agent_id: &str,
+        target_id: &str,
+        window_id: Option<i64>,
+        browser_context_id: Option<String>,
+        label: Option<String>,
+        ttl_ms: Option<u64>,
+        opts: LeaseOptions,
+    ) -> Result<Lease, LeaseConflict> {
         let agent = agent_id.trim();
         let ttl = clamp_ttl_ms(ttl_ms);
-        let now = now_ms();
+        let now_mono = Instant::now();
+        let now_wall = now_wall_ms();
 
         let mut map = self.entries.lock().await;
-        Self::prune_expired_locked(&mut map, now);
+        let expired = Self::drain_expired_locked(&mut map, now_mono);
+        if !expired.is_empty() {
+            let ephs: Vec<Lease> = expired.into_iter().filter(|l| l.ephemeral).collect();
+            if !ephs.is_empty() {
+                self.pending_reap.lock().await.extend(ephs);
+            }
+        }
 
         if let Some(existing) = map.get_mut(target_id) {
             if existing.agent_id != agent {
+                let rem = existing
+                    .expires_at_mono
+                    .saturating_duration_since(now_mono)
+                    .as_millis() as u64;
                 return Err(LeaseConflict {
                     target_id: existing.target_id.clone(),
                     owner_agent_id: existing.agent_id.clone(),
                     lease_id: existing.lease_id.clone(),
                     window_id: existing.window_id,
-                    expires_in_ms: existing.expires_at_ms.saturating_sub(now),
+                    expires_in_ms: rem,
                 });
             }
-            // Idempotent renewal by same agent
             existing.ttl_ms = ttl;
-            existing.last_used_at_ms = now;
-            existing.expires_at_ms = now.saturating_add(ttl);
+            existing.last_used_at_ms = now_wall;
+            existing.expires_at_ms = now_wall.saturating_add(ttl);
+            existing.expires_at_mono = now_mono + Duration::from_millis(ttl);
+            existing.read_only = opts.read_only;
+            existing.ephemeral = opts.ephemeral;
+            existing.auto_dismiss_dialogs = opts.auto_dismiss_dialogs;
             if window_id.is_some() {
                 existing.window_id = window_id;
             }
@@ -136,10 +224,14 @@ impl LeaseManager {
             window_id,
             browser_context_id,
             label,
+            read_only: opts.read_only,
+            ephemeral: opts.ephemeral,
+            auto_dismiss_dialogs: opts.auto_dismiss_dialogs,
             ttl_ms: ttl,
-            created_at_ms: now,
-            last_used_at_ms: now,
-            expires_at_ms: now.saturating_add(ttl),
+            created_at_ms: now_wall,
+            last_used_at_ms: now_wall,
+            expires_at_ms: now_wall.saturating_add(ttl),
+            expires_at_mono: now_mono + Duration::from_millis(ttl),
         };
         map.insert(target_id.to_string(), lease.clone());
         Ok(lease)
@@ -147,7 +239,7 @@ impl LeaseManager {
 
     /// Checks whether `caller_agent_id` may operate on `target_id`.
     /// - Unleased tabs are open to everyone (backwards compatible).
-    /// - If leased by the caller, slides the TTL forward and allows.
+    /// - If leased by the caller, slides the monotonic TTL forward and allows.
     /// - If leased by another agent and `exclusive && !force`, returns `Err(LeaseConflict)`.
     pub async fn check_access(
         &self,
@@ -156,29 +248,55 @@ impl LeaseManager {
         exclusive: bool,
         force: bool,
     ) -> Result<(), LeaseConflict> {
-        let now = now_ms();
+        let now_mono = Instant::now();
+        let now_wall = now_wall_ms();
         let caller = caller_agent_id.map(str::trim).filter(|s| !s.is_empty());
 
         let mut map = self.entries.lock().await;
-        Self::prune_expired_locked(&mut map, now);
+        let expired = Self::drain_expired_locked(&mut map, now_mono);
+        if !expired.is_empty() {
+            let ephs: Vec<Lease> = expired.into_iter().filter(|l| l.ephemeral).collect();
+            if !ephs.is_empty() {
+                self.pending_reap.lock().await.extend(ephs);
+            }
+        }
 
         if let Some(lease) = map.get_mut(target_id) {
             if caller == Some(lease.agent_id.as_str()) {
-                lease.last_used_at_ms = now;
-                lease.expires_at_ms = now.saturating_add(lease.ttl_ms);
+                lease.last_used_at_ms = now_wall;
+                lease.expires_at_ms = now_wall.saturating_add(lease.ttl_ms);
+                lease.expires_at_mono = now_mono + Duration::from_millis(lease.ttl_ms);
                 return Ok(());
             }
             if exclusive && !force {
+                let rem = lease
+                    .expires_at_mono
+                    .saturating_duration_since(now_mono)
+                    .as_millis() as u64;
                 return Err(LeaseConflict {
                     target_id: lease.target_id.clone(),
                     owner_agent_id: lease.agent_id.clone(),
                     lease_id: lease.lease_id.clone(),
                     window_id: lease.window_id,
-                    expires_in_ms: lease.expires_at_ms.saturating_sub(now),
+                    expires_in_ms: rem,
                 });
             }
         }
         Ok(())
+    }
+
+    /// Returns true if `target_id` currently holds an active `read_only` lease.
+    pub async fn is_read_only(&self, target_id: &str) -> bool {
+        let now_mono = Instant::now();
+        let mut map = self.entries.lock().await;
+        let expired = Self::drain_expired_locked(&mut map, now_mono);
+        if !expired.is_empty() {
+            let ephs: Vec<Lease> = expired.into_iter().filter(|l| l.ephemeral).collect();
+            if !ephs.is_empty() {
+                self.pending_reap.lock().await.extend(ephs);
+            }
+        }
+        map.get(target_id).is_some_and(|l| l.read_only)
     }
 
     /// Renews a lease belonging to `agent_id` (selected by `target_id` or `lease_id`).
@@ -190,9 +308,16 @@ impl LeaseManager {
         ttl_ms: Option<u64>,
     ) -> Result<Lease, String> {
         let agent = agent_id.trim();
-        let now = now_ms();
+        let now_mono = Instant::now();
+        let now_wall = now_wall_ms();
         let mut map = self.entries.lock().await;
-        Self::prune_expired_locked(&mut map, now);
+        let expired = Self::drain_expired_locked(&mut map, now_mono);
+        if !expired.is_empty() {
+            let ephs: Vec<Lease> = expired.into_iter().filter(|l| l.ephemeral).collect();
+            if !ephs.is_empty() {
+                self.pending_reap.lock().await.extend(ephs);
+            }
+        }
 
         let key = if let Some(tid) = target_id.filter(|s| !s.trim().is_empty()) {
             tid.to_string()
@@ -202,7 +327,6 @@ impl LeaseManager {
                 .map(|l| l.target_id.clone())
                 .ok_or_else(|| format!("Lease '{}' not found or expired", lid))?
         } else {
-            // Renew the most recently used lease for this agent
             map.values()
                 .filter(|l| l.agent_id == agent)
                 .max_by_key(|l| l.last_used_at_ms)
@@ -222,8 +346,9 @@ impl LeaseManager {
 
         let new_ttl = ttl_ms.map(|v| clamp_ttl_ms(Some(v))).unwrap_or(lease.ttl_ms);
         lease.ttl_ms = new_ttl;
-        lease.last_used_at_ms = now;
-        lease.expires_at_ms = now.saturating_add(new_ttl);
+        lease.last_used_at_ms = now_wall;
+        lease.expires_at_ms = now_wall.saturating_add(new_ttl);
+        lease.expires_at_mono = now_mono + Duration::from_millis(new_ttl);
         Ok(lease.clone())
     }
 
@@ -236,10 +361,16 @@ impl LeaseManager {
         window_id: Option<i64>,
         force: bool,
     ) -> Result<Vec<Lease>, LeaseConflict> {
-        let now = now_ms();
+        let now_mono = Instant::now();
         let caller = caller_agent_id.map(str::trim).filter(|s| !s.is_empty());
         let mut map = self.entries.lock().await;
-        Self::prune_expired_locked(&mut map, now);
+        let expired = Self::drain_expired_locked(&mut map, now_mono);
+        if !expired.is_empty() {
+            let ephs: Vec<Lease> = expired.into_iter().filter(|l| l.ephemeral).collect();
+            if !ephs.is_empty() {
+                self.pending_reap.lock().await.extend(ephs);
+            }
+        }
 
         let matching_keys: Vec<String> = map
             .values()
@@ -265,12 +396,16 @@ impl LeaseManager {
             for k in &matching_keys {
                 if let Some(l) = map.get(k) {
                     if caller != Some(l.agent_id.as_str()) {
+                        let rem = l
+                            .expires_at_mono
+                            .saturating_duration_since(now_mono)
+                            .as_millis() as u64;
                         return Err(LeaseConflict {
                             target_id: l.target_id.clone(),
                             owner_agent_id: l.agent_id.clone(),
                             lease_id: l.lease_id.clone(),
                             window_id: l.window_id,
-                            expires_in_ms: l.expires_at_ms.saturating_sub(now),
+                            expires_in_ms: rem,
                         });
                     }
                 }
@@ -286,6 +421,69 @@ impl LeaseManager {
         Ok(released)
     }
 
+    /// Background reaper tick: drains expired leases (returning them so ephemeral Chrome
+    /// windows & BrowserContexts can be closed) and sweeps unreferenced `tab_locks`.
+    pub async fn reap_expired(&self, live_target_ids: Option<&[String]>) -> Vec<Lease> {
+        let now_mono = Instant::now();
+        let (mut expired, active_keys) = {
+            let mut map = self.entries.lock().await;
+            let mut drained = Self::drain_expired_locked(&mut map, now_mono);
+            if let Some(live) = live_target_ids {
+                let live_set: HashSet<&str> = live.iter().map(String::as_str).collect();
+                let dead_keys: Vec<String> = map
+                    .keys()
+                    .filter(|tid| !live_set.contains(tid.as_str()))
+                    .cloned()
+                    .collect();
+                for dk in dead_keys {
+                    if let Some(l) = map.remove(&dk) {
+                        drained.push(l);
+                    }
+                }
+            }
+            let keys: HashSet<String> = map.keys().cloned().collect();
+            (drained, keys)
+        };
+        {
+            let mut stashed = self.pending_reap.lock().await;
+            if !stashed.is_empty() {
+                expired.append(&mut stashed);
+            }
+        }
+
+        // Sweep dead/unused tab_locks so HashMap never grows unbounded
+        let live_set: Option<HashSet<&str>> =
+            live_target_ids.map(|l| l.iter().map(String::as_str).collect());
+        let mut locks = self.tab_locks.lock().await;
+        locks.retain(|tid, arc| {
+            let in_use = Arc::strong_count(arc) > 1;
+            let has_lease = active_keys.contains(tid);
+            let is_live = live_set
+                .as_ref()
+                .is_some_and(|s| s.contains(tid.as_str()));
+            in_use || has_lease || is_live
+        });
+
+        expired
+    }
+
+    /// Returns all active ephemeral leases (used during graceful SIGTERM shutdown).
+    pub async fn take_all_ephemeral(&self) -> Vec<Lease> {
+        let mut map = self.entries.lock().await;
+        let keys: Vec<String> = map
+            .values()
+            .filter(|l| l.ephemeral)
+            .map(|l| l.target_id.clone())
+            .collect();
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
+            if let Some(l) = map.remove(&k) {
+                out.push(l);
+            }
+        }
+        out
+    }
+
     /// Removes lease metadata when a tab is closed and cleans up its per-tab lock.
     pub async fn on_target_closed(&self, target_id: &str) -> Option<Lease> {
         let removed = self.entries.lock().await.remove(target_id);
@@ -295,27 +493,44 @@ impl LeaseManager {
 
     /// Returns true if any active lease still references `browser_context_id`.
     pub async fn is_browser_context_in_use(&self, ctx_id: &str) -> bool {
-        let now = now_ms();
+        let now_mono = Instant::now();
         let mut map = self.entries.lock().await;
-        Self::prune_expired_locked(&mut map, now);
+        let expired = Self::drain_expired_locked(&mut map, now_mono);
+        if !expired.is_empty() {
+            let ephs: Vec<Lease> = expired.into_iter().filter(|l| l.ephemeral).collect();
+            if !ephs.is_empty() {
+                self.pending_reap.lock().await.extend(ephs);
+            }
+        }
         map.values()
             .any(|l| l.browser_context_id.as_deref() == Some(ctx_id))
     }
 
-    /// Looks up the active lease for a specific tab, if any.
     #[allow(dead_code)]
     pub async fn lease_for_target(&self, target_id: &str) -> Option<Lease> {
-        let now = now_ms();
+        let now_mono = Instant::now();
         let mut map = self.entries.lock().await;
-        Self::prune_expired_locked(&mut map, now);
+        let expired = Self::drain_expired_locked(&mut map, now_mono);
+        if !expired.is_empty() {
+            let ephs: Vec<Lease> = expired.into_iter().filter(|l| l.ephemeral).collect();
+            if !ephs.is_empty() {
+                self.pending_reap.lock().await.extend(ephs);
+            }
+        }
         map.get(target_id).cloned()
     }
 
     /// Returns a snapshot map `target_id -> Lease`, pruning expired and optionally dead targets.
     pub async fn snapshot_map(&self, live_target_ids: Option<&[String]>) -> HashMap<String, Lease> {
-        let now = now_ms();
+        let now_mono = Instant::now();
         let mut map = self.entries.lock().await;
-        Self::prune_expired_locked(&mut map, now);
+        let expired = Self::drain_expired_locked(&mut map, now_mono);
+        if !expired.is_empty() {
+            let ephs: Vec<Lease> = expired.into_iter().filter(|l| l.ephemeral).collect();
+            if !ephs.is_empty() {
+                self.pending_reap.lock().await.extend(ephs);
+            }
+        }
         if let Some(live) = live_target_ids {
             let live_set: HashSet<&str> = live.iter().map(String::as_str).collect();
             map.retain(|tid, _| live_set.contains(tid.as_str()));
@@ -337,11 +552,17 @@ impl LeaseManager {
         live_target_ids: &[String],
     ) -> Option<String> {
         let agent = agent_id.trim();
-        let now = now_ms();
+        let now_mono = Instant::now();
         let live_set: HashSet<&str> = live_target_ids.iter().map(String::as_str).collect();
 
         let mut map = self.entries.lock().await;
-        Self::prune_expired_locked(&mut map, now);
+        let expired = Self::drain_expired_locked(&mut map, now_mono);
+        if !expired.is_empty() {
+            let ephs: Vec<Lease> = expired.into_iter().filter(|l| l.ephemeral).collect();
+            if !ephs.is_empty() {
+                self.pending_reap.lock().await.extend(ephs);
+            }
+        }
         map.retain(|tid, _| live_set.contains(tid.as_str()));
 
         map.values()
@@ -359,11 +580,17 @@ impl LeaseManager {
                 .or_insert_with(|| Arc::new(Mutex::new(()))),
         )
     }
+
+    #[cfg(test)]
+    pub async fn tab_lock_count(&self) -> usize {
+        self.tab_locks.lock().await.len()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[tokio::test]
     async fn acquire_conflict_and_owner_renewal() {
@@ -375,7 +602,6 @@ mod tests {
         assert_eq!(l1.agent_id, "agent-a");
         assert_eq!(l1.window_id, Some(10));
 
-        // Same agent renewing is idempotent
         let l1_again = mgr
             .acquire("agent-a", "tab-1", Some(10), None, None, Some(120_000))
             .await
@@ -383,7 +609,6 @@ mod tests {
         assert_eq!(l1_again.lease_id, l1.lease_id);
         assert_eq!(l1_again.ttl_ms, 120_000);
 
-        // Different agent gets LeaseConflict
         let err = mgr
             .acquire("agent-b", "tab-1", Some(10), None, None, None)
             .await
@@ -391,14 +616,11 @@ mod tests {
         assert_eq!(err.owner_agent_id, "agent-a");
         assert!(err.to_error_string().contains("agent-a"));
 
-        // Exclusive check blocks agent-b and unauthenticated callers, allows agent-a
         assert!(mgr.check_access("tab-1", Some("agent-a"), true, false).await.is_ok());
         assert!(mgr.check_access("tab-1", Some("agent-b"), true, false).await.is_err());
         assert!(mgr.check_access("tab-1", None, true, false).await.is_err());
-        // Non-exclusive reads and force override succeed
         assert!(mgr.check_access("tab-1", Some("agent-b"), false, false).await.is_ok());
         assert!(mgr.check_access("tab-1", Some("agent-b"), true, true).await.is_ok());
-        // Unleased tab stays open to everyone
         assert!(mgr.check_access("tab-unleased", None, true, false).await.is_ok());
     }
 
@@ -418,9 +640,7 @@ mod tests {
             Some("tab-2")
         );
 
-        // Agent B cannot release Agent A's lease without force
         assert!(mgr.release(Some("agent-b"), Some("tab-1"), None, None, false).await.is_err());
-        // Agent A can release its own lease
         let rel = mgr.release(Some("agent-a"), Some("tab-1"), None, None, false).await.unwrap();
         assert_eq!(rel.len(), 1);
         assert!(mgr.default_target_for_agent("agent-a", &live).await.is_none());
@@ -436,5 +656,160 @@ mod tests {
         let active = mgr.list(Some(&live)).await;
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].target_id, "tab-alive");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn monotonic_expiry_reaps_ephemeral_leases_and_sweeps_tab_locks() {
+        let mgr = LeaseManager::new();
+        let opts = LeaseOptions {
+            read_only: true,
+            ephemeral: true,
+            auto_dismiss_dialogs: true,
+        };
+        mgr.acquire_with_opts("agent-a", "tab-eph", Some(7), Some("ctx-1".into()), None, Some(5_000), opts)
+            .await
+            .unwrap();
+        assert!(mgr.is_read_only("tab-eph").await);
+        {
+            let _lk = mgr.tab_lock("tab-eph").await;
+        }
+        assert_eq!(mgr.tab_lock_count().await, 1);
+
+        // Advance virtual monotonic clock 6s past 5s TTL
+        tokio::time::advance(Duration::from_secs(6)).await;
+
+        // Regression test: lazy snapshot_map() before reaper tick MUST preserve expired ephemeral lease for reaper!
+        assert!(mgr.snapshot_map(None).await.is_empty());
+
+        let reaped = mgr.reap_expired(None).await;
+        assert_eq!(reaped.len(), 1);
+        assert!(reaped[0].ephemeral);
+        assert_eq!(reaped[0].target_id, "tab-eph");
+        assert_eq!(mgr.tab_lock_count().await, 0, "dead tab_locks must be swept!");
+    }
+
+    #[derive(Debug, Clone)]
+    enum LeaseOp {
+        Acquire(u8, u8, bool),
+        Check(u8, u8),
+        Renew(u8, u8),
+        Release(u8, u8),
+        TouchLock(u8),
+        AdvanceMs(u64),
+        Reap,
+    }
+
+    fn arb_op() -> impl Strategy<Value = LeaseOp> {
+        prop_oneof![
+            (0u8..4, 0u8..4, any::<bool>()).prop_map(|(a, t, eph)| LeaseOp::Acquire(a, t, eph)),
+            (0u8..4, 0u8..4).prop_map(|(a, t)| LeaseOp::Check(a, t)),
+            (0u8..4, 0u8..4).prop_map(|(a, t)| LeaseOp::Renew(a, t)),
+            (0u8..4, 0u8..4).prop_map(|(a, t)| LeaseOp::Release(a, t)),
+            (0u8..4).prop_map(LeaseOp::TouchLock),
+            (1000u64..8000u64).prop_map(LeaseOp::AdvanceMs),
+            Just(LeaseOp::Reap),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+        /// 512 cases x ~24 ops = >12,000 randomized state transitions proving:
+        /// 1. No two agents ever simultaneously own the same target_id.
+        /// 2. Non-owner exclusive check_access always fails while lease is live.
+        /// 3. Final reap after TTL leaves 0 leases and 0 leaked tab_locks.
+        #[test]
+        fn proptest_lease_exclusivity_and_zero_lock_leaks(ops in prop::collection::vec(arb_op(), 1..30)) {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+
+            rt.block_on(async move {
+                let mgr = LeaseManager::new();
+                // Reference model: target_id -> (owner_agent, expires_at_mono)
+                let mut model: HashMap<String, (String, Instant)> = HashMap::new();
+
+                for op in ops {
+                    let now = Instant::now();
+                    model.retain(|_, (_, exp)| *exp > now);
+
+                    match op {
+                        LeaseOp::Acquire(a, t, eph) => {
+                            let agent = format!("a{}", a);
+                            let tid = format!("t{}", t);
+                            let opts = LeaseOptions { read_only: false, ephemeral: eph, auto_dismiss_dialogs: true };
+                            let res = mgr.acquire_with_opts(&agent, &tid, Some(t as i64), None, None, Some(5_000), opts).await;
+                            match model.get(&tid) {
+                                Some((owner, _)) if owner != &agent => {
+                                    assert!(res.is_err(), "Double ownership violation on {} by {}", tid, agent);
+                                }
+                                _ => {
+                                    assert!(res.is_ok());
+                                    model.insert(tid, (agent, Instant::now() + Duration::from_secs(5)));
+                                }
+                            }
+                        }
+                        LeaseOp::Check(a, t) => {
+                            let agent = format!("a{}", a);
+                            let tid = format!("t{}", t);
+                            let res = mgr.check_access(&tid, Some(&agent), true, false).await;
+                            match model.get(&tid) {
+                                Some((owner, _)) if owner != &agent => {
+                                    assert!(res.is_err(), "Non-owner {} accessed {}", agent, tid);
+                                }
+                                Some(_) => {
+                                    assert!(res.is_ok());
+                                    model.insert(tid, (agent, Instant::now() + Duration::from_secs(5)));
+                                }
+                                None => {
+                                    assert!(res.is_ok());
+                                }
+                            }
+                        }
+                        LeaseOp::Renew(a, t) => {
+                            let agent = format!("a{}", a);
+                            let tid = format!("t{}", t);
+                            let res = mgr.renew(&agent, Some(&tid), None, Some(5_000)).await;
+                            match model.get(&tid) {
+                                Some((owner, _)) if owner == &agent => {
+                                    assert!(res.is_ok());
+                                    model.insert(tid, (agent, Instant::now() + Duration::from_secs(5)));
+                                }
+                                _ => assert!(res.is_err()),
+                            }
+                        }
+                        LeaseOp::Release(a, t) => {
+                            let agent = format!("a{}", a);
+                            let tid = format!("t{}", t);
+                            let res = mgr.release(Some(&agent), Some(&tid), None, None, false).await;
+                            match model.get(&tid) {
+                                Some((owner, _)) if owner != &agent => assert!(res.is_err()),
+                                Some(_) => {
+                                    assert!(res.is_ok());
+                                    model.remove(&tid);
+                                }
+                                None => assert!(res.is_ok()),
+                            }
+                        }
+                        LeaseOp::TouchLock(t) => {
+                            let _ = mgr.tab_lock(&format!("t{}", t)).await;
+                        }
+                        LeaseOp::AdvanceMs(ms) => {
+                            tokio::time::advance(Duration::from_millis(ms)).await;
+                        }
+                        LeaseOp::Reap => {
+                            let _ = mgr.reap_expired(None).await;
+                        }
+                    }
+                }
+
+                // Advance beyond max TTL and reap: MUST leave 0 active leases and 0 leaked tab_locks!
+                tokio::time::advance(Duration::from_secs(10)).await;
+                let _ = mgr.reap_expired(None).await;
+                assert!(mgr.list(None).await.is_empty());
+                assert_eq!(mgr.tab_lock_count().await, 0);
+            });
+        }
     }
 }

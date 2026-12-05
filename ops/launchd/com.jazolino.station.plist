@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.jazolino.station</string>
+  <key>WorkingDirectory</key>
+  <string>/Users/rocket/Downloads/Station v2</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/Users/rocket</string>
+    <key>PATH</key>
+    <string>/Users/rocket/.cargo/bin:/Users/rocket/.nvm/versions/node/v22.23.4/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>STATION_RECIPES_DIR</key>
+    <string>/Users/rocket/Downloads/Station v2/recipes</string>
+    <key>STATION_GOLD_EVAL_FILE</key>
+    <string>/Users/rocket/Downloads/Station v2/evals/gold.jsonl</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/rocket/Downloads/Station v2/daemon/target/release/station</string>
+    <string>--gemini</string>
+    <string>--force</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/rocket/.station/logs/station-stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/rocket/.station/logs/station-stderr.log</string>
+</dict>
+</plist>

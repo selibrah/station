@@ -1,6 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -8,6 +10,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use crate::cdp::CdpClient;
+use crate::healer::inspect_and_clean_singleton_lock;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WindowBounds {
@@ -73,21 +76,42 @@ pub struct BrowserManager {
     pub profile_dir: PathBuf,
     pub initial_url: String,
     pub standard_window: bool,
-    pub child_process: Option<Child>,
+    pub child_process: StdMutex<Option<Child>>,
+    stderr_ring: Arc<StdMutex<VecDeque<String>>>,
+    http_short: reqwest::Client,
+    http_normal: reqwest::Client,
     /// Serializes window-targeted tab creation so two concurrent AIs never race on active window focus.
     window_spawn_lock: Mutex<()>,
 }
 
 impl BrowserManager {
     pub fn new(cdp_port: u16, profile_dir: PathBuf, initial_url: String, standard_window: bool) -> Self {
+        let http_short = reqwest::Client::builder()
+            .timeout(Duration::from_millis(500))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let http_normal = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             cdp_port,
             profile_dir,
             initial_url,
             standard_window,
-            child_process: None,
+            child_process: StdMutex::new(None),
+            stderr_ring: Arc::new(StdMutex::new(VecDeque::with_capacity(128))),
+            http_short,
+            http_normal,
             window_spawn_lock: Mutex::new(()),
         }
+    }
+
+    pub fn stderr_tail(&self, max_lines: usize) -> Vec<String> {
+        self.stderr_ring
+            .lock()
+            .map(|q| q.iter().rev().take(max_lines).rev().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Check if Chrome with CDP is already active on cdp_port.
@@ -95,15 +119,10 @@ impl BrowserManager {
         self.version_info().await.is_ok()
     }
 
-    /// Returns Chrome version metadata from `/json/version`.
+    /// Returns Chrome version metadata from `/json/version` using a shared HTTP pool.
     pub async fn version_info(&self) -> Result<ChromeVersion, String> {
         let url = format!("http://127.0.0.1:{}/json/version", self.cdp_port);
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(500))
-            .build()
-            .unwrap_or_default();
-
-        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+        let resp = self.http_short.get(&url).send().await.map_err(|e| e.to_string())?;
         resp.json::<ChromeVersion>().await.map_err(|e| e.to_string())
     }
 
@@ -130,11 +149,20 @@ impl BrowserManager {
         Err("No supported Chrome/Chromium browser found. Please install Google Chrome.".to_string())
     }
 
-    /// Spawns Chrome in dedicated minimalist App mode (or standard window) with isolated profile
-    pub async fn ensure_browser_running(&mut self) -> Result<(), String> {
+    /// Spawns Chrome in dedicated minimalist App mode (or standard window) with isolated profile,
+    /// Spike 0B anti-throttle flags, SingletonLock inspection, and captured stderr ring buffer.
+    pub async fn ensure_browser_running(&self) -> Result<(), String> {
         if self.is_running().await {
             println!("  \x1b[32m✔\x1b[0m Attached to existing Chrome instance on CDP port {}", self.cdp_port);
             return Ok(());
+        }
+
+        // Never kill an active user Chrome holding SingletonLock without --remote-debugging-port
+        if inspect_and_clean_singleton_lock(&self.profile_dir) {
+            return Err(
+                "ROGUE_CHROME_NO_CDP: profile SingletonLock is held by a live Chrome process without CDP port"
+                    .to_string(),
+            );
         }
 
         let chrome_bin = Self::find_chrome_binary()?;
@@ -152,25 +180,46 @@ impl BrowserManager {
             cmd.arg(format!("--app={}", self.initial_url));
         }
 
-        let child = cmd
+        let mut child = cmd
             .arg(format!("--user-data-dir={}", self.profile_dir.display()))
             .arg(format!("--remote-debugging-port={}", self.cdp_port))
             .arg("--remote-allow-origins=http://127.0.0.1")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             .arg("--disable-features=Translate")
+            // Spike 0B verified GO: eliminates 5s background-tab timer & DataTransfer freeze with navigator.webdriver=false
+            .arg("--disable-background-timer-throttling")
+            .arg("--disable-renderer-backgrounding")
+            .arg("--disable-backgrounding-occluded-windows")
             .arg("--window-size=1280,920")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Failed to launch Chrome: {}", e))?;
 
-        self.child_process = Some(child);
+        if let Some(stderr) = child.stderr.take() {
+            let ring = Arc::clone(&self.stderr_ring);
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Ok(mut q) = ring.lock() {
+                        if q.len() >= 128 {
+                            q.pop_front();
+                        }
+                        q.push_back(line.chars().take(300).collect());
+                    }
+                }
+            });
+        }
+
+        if let Ok(mut guard) = self.child_process.lock() {
+            *guard = Some(child);
+        }
 
         // Wait for CDP endpoint to become ready
         let start = std::time::Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
+        while start.elapsed() < Duration::from_secs(12) {
             if self.is_running().await {
                 println!("  \x1b[32m✔\x1b[0m Browser started & CDP online!");
                 return Ok(());
@@ -181,18 +230,19 @@ impl BrowserManager {
         Err("Timed out waiting for Chrome CDP port to become active.".to_string())
     }
 
-    /// Fetches all active page targets
+    /// Fetches all active page targets using the shared HTTP client.
     pub async fn get_all_targets(&self) -> Result<Vec<ChromeTarget>, String> {
         let url = format!("http://127.0.0.1:{}/json/list", self.cdp_port);
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .unwrap_or_default();
-
-        let resp = client.get(&url).send().await
+        let resp = self
+            .http_normal
+            .get(&url)
+            .send()
+            .await
             .map_err(|e| format!("Failed to query targets from CDP: {}", e))?;
 
-        let targets: Vec<ChromeTarget> = resp.json().await
+        let targets: Vec<ChromeTarget> = resp
+            .json()
+            .await
             .map_err(|e| format!("Failed to parse targets: {}", e))?;
 
         Ok(targets.into_iter().filter(|t| t.target_type == "page").collect())

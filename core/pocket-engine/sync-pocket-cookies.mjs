@@ -18,6 +18,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+const STATION_URL = (process.env.STATION_URL || 'http://127.0.0.1:19826').replace(/\/$/, '');
+const STATION_TOKEN_FILE =
+  process.env.STATION_TOKEN_FILE || path.join(os.homedir(), '.flossi', 'station.token');
 const CDP_HOST = (process.env.POCKET_CDP_URL || 'http://127.0.0.1:9222').replace(/\/$/, '');
 const EXPECTED_EMAIL = (process.env.POCKET_COOKIE_EMAIL || 'selibrah13@gmail.com').toLowerCase().trim();
 const STATE_FILE = path.join(os.homedir(), '.flossi', 'pocket-cookie-sync.state.json');
@@ -120,7 +123,85 @@ async function cdpSession(wsUrl) {
   };
 }
 
+function filterGoogleCookies(rawList) {
+  const byName = new Map();
+  for (const c of rawList || []) {
+    if (!c?.name || !c?.value || !KEEP_COOKIE_NAMES.has(c.name)) continue;
+    const dom = String(c.domain || '').toLowerCase();
+    if (!dom.includes('google.com')) continue;
+    if (!byName.has(c.name) || dom === 'gemini.google.com') {
+      byName.set(c.name, {
+        domain: c.domain,
+        name: c.name,
+        value: c.value,
+        path: c.path || '/',
+        secure: Boolean(c.secure),
+        httpOnly: Boolean(c.httpOnly),
+      });
+    }
+  }
+  const cookies = Array.from(byName.values());
+  if (!byName.has('__Secure-1PSID') || !byName.has('__Secure-1PSIDTS')) {
+    return null;
+  }
+  return cookies;
+}
+
+/**
+ * Spike 0A GO: Browser-level Storage.getCookies via Station v2 (:19826/cookies/export)
+ * or direct Browser CDP (/json/version). Requires ZERO open gemini.google.com tabs!
+ */
+async function readCookiesBrowserLevel() {
+  // 1. Prefer Station v2 authenticated /cookies/export?domain=google.com
+  try {
+    if (fs.existsSync(STATION_TOKEN_FILE)) {
+      const tok = fs.readFileSync(STATION_TOKEN_FILE, 'utf8').trim();
+      const resp = await fetch(`${STATION_URL}/cookies/export?domain=google.com`, {
+        headers: { 'X-Station-Token': tok, 'X-Station-Agent': 'pocket-cookie-sync' },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const cookies = filterGoogleCookies(data?.cookies);
+        if (cookies) {
+          return { email: EXPECTED_EMAIL, cookies, source: 'station-v2-browser-cdp' };
+        }
+      }
+    }
+  } catch {
+    // fall through to direct browser CDP
+  }
+
+  // 2. Direct Chrome Browser-level CDP Storage.getCookies (/json/version)
+  try {
+    const ver = await fetch(`${CDP_HOST}/json/version`, { signal: AbortSignal.timeout(3000) }).then((r) =>
+      r.json()
+    );
+    if (ver?.webSocketDebuggerUrl) {
+      const cdp = await cdpSession(ver.webSocketDebuggerUrl);
+      try {
+        const res = await cdp.send('Storage.getCookies', {});
+        const cookies = filterGoogleCookies(res?.cookies);
+        if (cookies) {
+          return { email: EXPECTED_EMAIL, cookies, source: 'chrome-browser-cdp' };
+        }
+      } finally {
+        cdp.close();
+      }
+    }
+  } catch {
+    // fall through to legacy open-tab check
+  }
+  return null;
+}
+
 async function readCookiesFromTargetProfile() {
+  // v2 Primary Path (Spike 0A GO): zero open Gemini tabs required!
+  const browserRes = await readCookiesBrowserLevel();
+  if (browserRes) {
+    return browserRes;
+  }
+
   let pages;
   try {
     pages = await fetch(`${CDP_HOST}/json/list`, { signal: AbortSignal.timeout(4000) }).then((r) =>
@@ -252,14 +333,33 @@ async function resolveReachableEndpoint(pin) {
 }
 
 async function main() {
-  const pin = readAdminPin();
-  const { email, cookies } = await readCookiesFromTargetProfile();
-  const hash = fingerprintCookies(cookies);
   const prev = loadState();
+  const now = Date.now();
+  if (!FORCE && prev.nextAttemptAfterMs && now < prev.nextAttemptAfterMs) {
+    const waitMin = Math.ceil((prev.nextAttemptAfterMs - now) / 60000);
+    log(`BACKOFF: S20 FE asleep (streak=${prev.unreachableStreak || 1}); next attempt in ~${waitMin}m`);
+    return;
+  }
+
+  const pin = readAdminPin();
+  const { email, cookies, source } = await readCookiesFromTargetProfile();
+  const hash = fingerprintCookies(cookies);
 
   const target = await resolveReachableEndpoint(pin);
   if (!target) {
-    throw new Error(`S20 FE Pocket unreachable on all endpoints (${TARGET_ENDPOINTS.join(', ')})`);
+    // Exponential backoff on sleeping phone (8m -> 16m -> 32m -> 60m cap) instead of 373x error spam
+    const streak = (prev.unreachableStreak || 0) + 1;
+    const backoffMin = Math.min(60, 8 * Math.pow(2, Math.min(streak - 1, 3)));
+    saveState({
+      ...prev,
+      unreachableStreak: streak,
+      nextAttemptAfterMs: now + backoffMin * 60_000,
+      lastUnreachableIso: new Date().toISOString(),
+    });
+    log(
+      `SLEEP_BACKOFF: S20 FE unreachable on all endpoints (streak=${streak}, backing off ${backoffMin}m)`
+    );
+    return;
   }
 
   const remoteAuthOk =
@@ -269,8 +369,11 @@ async function main() {
 
   const unchanged = prev.hash === hash && prev.email === email;
   if (!FORCE && unchanged && remoteAuthOk) {
+    if (prev.unreachableStreak) {
+      saveState({ ...prev, unreachableStreak: 0, nextAttemptAfterMs: 0 });
+    }
     log(
-      `SKIP: ${email} (${cookies.length} cookies unchanged) & S20 FE already AUTHENTICATED via ${target.base}`
+      `SKIP: ${email} (${cookies.length} cookies unchanged via ${source || 'tab'}) & S20 FE already AUTHENTICATED via ${target.base}`
     );
     return;
   }
@@ -309,13 +412,16 @@ async function main() {
     hash,
     cookieCount: cookies.length,
     endpoint: target.base,
+    source: source || 'tab',
+    unreachableStreak: 0,
+    nextAttemptAfterMs: 0,
     syncedAt: Date.now(),
     syncedAtIso: new Date().toISOString(),
     latencyMs: test.latencyMs,
   });
 
   log(
-    `SYNCED OK (${reason}): ${email} (${cookies.length} cookies) -> ${target.base} | mode=${test.mode} | liveTest=${test.latencyMs}ms`
+    `SYNCED OK (${reason} via ${source || 'tab'}): ${email} (${cookies.length} cookies) -> ${target.base} | mode=${test.mode} | liveTest=${test.latencyMs}ms`
   );
 }
 

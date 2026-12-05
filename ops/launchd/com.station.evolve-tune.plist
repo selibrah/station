@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.station.evolve-tune</string>
+  <key>WorkingDirectory</key>
+  <string>/Users/rocket/Downloads/Station v2</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/Users/rocket</string>
+    <key>STATION_RECIPES_DIR</key>
+    <string>/Users/rocket/Downloads/Station v2/recipes</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/rocket/Downloads/Station v2/daemon/target/release/station</string>
+    <string>evolve</string>
+    <string>tune</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>3600</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/rocket/.station/logs/evolve-tune.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/rocket/.station/logs/evolve-tune.err.log</string>
+</dict>
+</plist>
