@@ -8,7 +8,10 @@ AGENTS_DIR="$HOME/Library/LaunchAgents"
 BACKUP_DIR="$HOME/.station/plist-backups/$(date -u +%Y%m%dT%H%M%SZ)"
 UID_NUM="$(id -u)"
 
-mkdir -p "$HOME/.station/logs" "$HOME/.station/telemetry" "$BACKUP_DIR"
+mkdir -p "$HOME/.station/bin" "$HOME/.station/logs" "$HOME/.station/telemetry" "$BACKUP_DIR"
+
+cp "${ROOT_DIR}/ops/station-supervisor.sh" "$HOME/.station/bin/station-supervisor.sh"
+chmod +x "$HOME/.station/bin/station-supervisor.sh"
 
 if [[ ! -x "${ROOT_DIR}/daemon/target/release/station" ]]; then
   echo "ERROR: release binary missing at ${ROOT_DIR}/daemon/target/release/station" >&2

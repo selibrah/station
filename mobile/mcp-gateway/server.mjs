@@ -23,7 +23,7 @@ const REQUIRE_AUTH = process.env.REQUIRE_AUTH !== "0";
 const MAC_STATION_BASE = process.env.MAC_STATION_BASE || "http://127.0.0.1:19826";
 const MAC_TOKEN_PATH = process.env.MAC_TOKEN_PATH || path.join(process.env.HOME || "/Users/rocket", ".flossi", "station.token");
 
-const STATE_DIR = path.join(__dirname, "state");
+const STATE_DIR = process.env.STATE_DIR || path.join(__dirname, "state");
 fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 
 const OAUTH_STATE_PATH = path.join(STATE_DIR, "oauth_state.json");
