@@ -2,10 +2,12 @@ mod browser;
 mod cdp;
 mod dom;
 mod gemini;
+mod leases;
 mod mcp;
 mod server;
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use colored::Colorize;
@@ -14,6 +16,7 @@ use tokio::net::TcpListener;
 
 use crate::browser::BrowserManager;
 use crate::cdp::{CdpClient, CdpTabPool};
+use crate::leases::LeaseManager;
 use crate::server::{create_router, AppState};
 
 #[derive(Subcommand, Debug, Clone)]
@@ -31,12 +34,55 @@ enum CliSubcommand {
         /// Browser profile name when auto-starting
         #[arg(long)]
         profile_name: Option<String>,
+
+        /// Explicit agent ID for multi-AI window/tab leases (defaults to unique per-process ID)
+        #[arg(long)]
+        agent_id: Option<String>,
     },
-    /// Run health diagnostics on Chrome, CDP, auth token, tab pool, and MCP readiness
+    /// Run health diagnostics on Chrome, CDP, auth token, tab pool, windows, leases, and MCP readiness
     Doctor {
         /// Output raw JSON instead of human-readable checklist
         #[arg(long)]
         json: bool,
+    },
+    /// Manage multiple Chrome windows (list, open, close)
+    Windows {
+        /// Action: list | open | close (default: list)
+        #[arg(default_value = "list")]
+        action: String,
+        /// URL to open when action=open
+        #[arg(long)]
+        url: Option<String>,
+        /// Chrome window_id when action=close
+        #[arg(long)]
+        window_id: Option<i64>,
+        /// Optional agent_id to lease the opened window or authorize closing
+        #[arg(long)]
+        agent_id: Option<String>,
+        /// Open in an isolated incognito BrowserContext (separate cookies)
+        #[arg(long)]
+        isolated: bool,
+        /// Force closing a window leased by another agent
+        #[arg(long)]
+        force: bool,
+    },
+    /// Manage active multi-AI window/tab leases (list, release)
+    Leases {
+        /// Action: list | release (default: list)
+        #[arg(default_value = "list")]
+        action: String,
+        /// Agent ID filter/owner
+        #[arg(long)]
+        agent_id: Option<String>,
+        /// Target tab ID
+        #[arg(long)]
+        target_id: Option<String>,
+        /// Close the tab/window when releasing
+        #[arg(long)]
+        close_window: bool,
+        /// Force release even if owned by another agent
+        #[arg(long)]
+        force: bool,
     },
     /// Print the compact interactive @e1..@eN DOM snapshot of a tab
     Snapshot {
@@ -46,6 +92,9 @@ enum CliSubcommand {
         /// Optional exact tab target_id
         #[arg(long)]
         target_id: Option<String>,
+        /// Optional agent_id for lease routing
+        #[arg(long)]
+        agent_id: Option<String>,
         /// Only include elements currently visible in the viewport
         #[arg(long)]
         viewport_only: bool,
@@ -60,6 +109,9 @@ enum CliSubcommand {
         /// Optional exact tab target_id
         #[arg(long)]
         target_id: Option<String>,
+        /// Optional agent_id for lease routing
+        #[arg(long)]
+        agent_id: Option<String>,
     },
     /// Interact with an element by @eN snapshot ref or CSS selector (click, fill, press, select, scroll)
     Act {
@@ -75,6 +127,9 @@ enum CliSubcommand {
         /// Optional exact tab target_id
         #[arg(long)]
         target_id: Option<String>,
+        /// Optional agent_id for lease routing
+        #[arg(long)]
+        agent_id: Option<String>,
     },
 }
 
@@ -151,7 +206,7 @@ struct Args {
 fn print_banner(port: u16, cdp_port: u16, url: &str, profile: &str) {
     println!();
     println!("{}", "  ╔══════════════════════════════════════════════════════════════╗".cyan());
-    println!("{}", "  ║              STATION v0.4 · NATIVE CDP & MCP ENGINE          ║".cyan().bold());
+    println!("{}", "  ║              STATION v0.5 · MULTI-WINDOW CDP & MCP           ║".cyan().bold());
     println!("{}", "  ║     Sub-ms Authenticated Browser Daemon · Zero Extensions    ║".cyan());
     println!("{}", "  ╚══════════════════════════════════════════════════════════════╝".cyan());
     println!();
@@ -210,9 +265,11 @@ async fn run_cli_doctor(client: &reqwest::Client, port: u16, token: &str, as_jso
         let lat = v.get("cdp").and_then(|c| c.get("eval_latency_ms")).and_then(|n| n.as_f64()).unwrap_or(0.0);
         let tabs = v.get("cdp").and_then(|c| c.get("open_page_tabs")).and_then(|n| n.as_u64()).unwrap_or(0);
         let pooled = v.get("cdp").and_then(|c| c.get("pooled_secondary_sockets")).and_then(|n| n.as_u64()).unwrap_or(0);
+        let wins = v.get("browser").and_then(|b| b.get("open_windows")).and_then(|n| n.as_u64()).unwrap_or(0);
+        let leases = v.get("concurrency").and_then(|c| c.get("active_leases")).and_then(|n| n.as_u64()).unwrap_or(0);
         let prod = v.get("browser").and_then(|b| b.get("product")).and_then(|s| s.as_str()).unwrap_or("Connected");
         println!("  {} Station daemon:   {} on 127.0.0.1:{}", "✔".green(), "ONLINE".green().bold(), port);
-        println!("  {} Browser CDP:      {} · {:.2} ms eval · {} open tab(s) ({} pooled)", "✔".green(), prod, lat, tabs, pooled);
+        println!("  {} Browser CDP:      {} · {:.2} ms eval · {} window(s), {} tab(s) ({} pooled, {} lease(s))", "✔".green(), prod, lat, wins, tabs, pooled, leases);
     } else {
         println!("  {} Station daemon:   {} on 127.0.0.1:{} (start with `station --standard-window`)", "ℹ".yellow(), "OFFLINE".yellow().bold(), port);
     }
@@ -225,11 +282,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
     // Subcommand: MCP stdio server (must never write banner/logs to stdout!)
-    if let Some(CliSubcommand::Mcp { auto_start, no_auto_start, profile_name }) = args.command {
+    if let Some(CliSubcommand::Mcp { auto_start, no_auto_start, profile_name, agent_id }) = args.command {
         return mcp::run_stdio_server(mcp::McpConfig {
             port: args.port,
             auto_start: auto_start && !no_auto_start,
             profile_name: profile_name.or(args.profile_name),
+            agent_id,
         })
         .await;
     }
@@ -246,12 +304,89 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             CliSubcommand::Doctor { json: as_json } => {
                 return run_cli_doctor(&client, args.port, &token, as_json).await;
             }
-            CliSubcommand::Snapshot { session, target_id, viewport_only } => {
+            CliSubcommand::Windows { action, url, window_id, agent_id, isolated, force } => {
+                let resp: Value = match action.as_str() {
+                    "list" => client
+                        .get(format!("http://127.0.0.1:{}/windows", args.port))
+                        .header(server::TOKEN_HEADER, &token)
+                        .send()
+                        .await?
+                        .json()
+                        .await?,
+                    "open" | "new" => client
+                        .post(format!("http://127.0.0.1:{}/windows/new", args.port))
+                        .header(server::TOKEN_HEADER, &token)
+                        .json(&json!({
+                            "url": url,
+                            "agent_id": agent_id,
+                            "isolated": isolated,
+                        }))
+                        .send()
+                        .await?
+                        .json()
+                        .await?,
+                    "close" => {
+                        let Some(wid) = window_id else {
+                            eprintln!("{}", "Missing --window-id for `station windows close`".red());
+                            std::process::exit(1);
+                        };
+                        client
+                            .post(format!("http://127.0.0.1:{}/windows/close", args.port))
+                            .header(server::TOKEN_HEADER, &token)
+                            .json(&json!({
+                                "window_id": wid,
+                                "agent_id": agent_id,
+                                "force": force,
+                            }))
+                            .send()
+                            .await?
+                            .json()
+                            .await?
+                    }
+                    other => {
+                        eprintln!("{}", format!("Unknown windows action '{}'. Expected list, open, or close.", other).red());
+                        std::process::exit(1);
+                    }
+                };
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                return Ok(());
+            }
+            CliSubcommand::Leases { action, agent_id, target_id, close_window, force } => {
+                let resp: Value = match action.as_str() {
+                    "list" => client
+                        .get(format!("http://127.0.0.1:{}/leases", args.port))
+                        .header(server::TOKEN_HEADER, &token)
+                        .send()
+                        .await?
+                        .json()
+                        .await?,
+                    "release" => client
+                        .post(format!("http://127.0.0.1:{}/leases/release", args.port))
+                        .header(server::TOKEN_HEADER, &token)
+                        .json(&json!({
+                            "agent_id": agent_id,
+                            "target_id": target_id,
+                            "close_window": close_window,
+                            "force": force,
+                        }))
+                        .send()
+                        .await?
+                        .json()
+                        .await?,
+                    other => {
+                        eprintln!("{}", format!("Unknown leases action '{}'. Expected list or release.", other).red());
+                        std::process::exit(1);
+                    }
+                };
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                return Ok(());
+            }
+            CliSubcommand::Snapshot { session, target_id, agent_id, viewport_only } => {
                 let endpoint = format!("http://127.0.0.1:{}/snapshot", args.port);
                 let resp: Value = client
                     .post(&endpoint)
                     .header(server::TOKEN_HEADER, &token)
-                    .json(&json!({ "session": session, "target_id": target_id, "viewport_only": viewport_only }))
+                    .json(&json!({ "session": session, "target_id": target_id, "agent_id": agent_id, "viewport_only": viewport_only }))
                     .send()
                     .await?
                     .json()
@@ -263,12 +398,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
-            CliSubcommand::Read { url, session, target_id } => {
+            CliSubcommand::Read { url, session, target_id, agent_id } => {
                 let endpoint = format!("http://127.0.0.1:{}/read", args.port);
                 let resp: Value = client
                     .post(&endpoint)
                     .header(server::TOKEN_HEADER, &token)
-                    .json(&json!({ "url": url, "session": session, "target_id": target_id }))
+                    .json(&json!({ "url": url, "session": session, "target_id": target_id, "agent_id": agent_id }))
                     .send()
                     .await?
                     .json()
@@ -280,7 +415,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
-            CliSubcommand::Act { action, target, value, session, target_id } => {
+            CliSubcommand::Act { action, target, value, session, target_id, agent_id } => {
                 let endpoint = format!("http://127.0.0.1:{}/act", args.port);
                 let resp: Value = client
                     .post(&endpoint)
@@ -291,6 +426,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "value": value,
                         "session": session,
                         "target_id": target_id,
+                        "agent_id": agent_id,
                     }))
                     .send()
                     .await?
@@ -440,10 +576,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ws_url = target.websocket_debugger_url
         .ok_or_else(|| "Target does not have a webSocketDebuggerUrl".to_string())?;
 
-    // 3. Connect CDP WebSocket client + Secondary Tab Pool
+    // 3. Connect Page CDP WebSocket client + Browser-Level CDP client + Tab Pool + Lease Manager
     println!("  \x1b[36mℹ\x1b[0m Connecting DevTools Protocol WebSocket: {}...", ws_url);
     let cdp = Arc::new(CdpClient::connect(args.cdp_port, ws_url, url_host(&start_url)).await?);
+    let browser_cdp = Arc::new(CdpClient::connect_browser(args.cdp_port).await?);
     let tab_pool = Arc::new(CdpTabPool::new());
+    let leases = Arc::new(LeaseManager::new());
+    let window_seq = Arc::new(AtomicU64::new(0));
+    if browser_cdp.is_alive() {
+        println!("  {} Browser-level CDP connected (multi-window enabled)", "✔".green());
+    } else {
+        println!("  {} Browser-level CDP reconnecting in background...", "ℹ".yellow());
+    }
 
     // 4. Initial status check (login state is only known on a Gemini tab)
     match server::page_status(&cdp).await {
@@ -480,8 +624,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let browser_mgr_arc = Arc::new(browser_mgr);
     let app_state = AppState {
         cdp: Arc::clone(&cdp),
+        browser_cdp,
         tab_pool,
         browser_mgr: Arc::clone(&browser_mgr_arc),
+        leases,
+        window_seq,
         port: args.port,
         token: Arc::new(token),
         main_host: url_host(&start_url).into(),
@@ -499,7 +646,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!();
     println!("  {} Station Ready! Listening on http://{}", "🚀".green(), addr.bold());
-    println!("  {} Primitives: /snapshot · /act · /read · /upload · /screenshot · /command", "💡".cyan());
+    println!("  {} Primitives: /windows · /leases · /snapshot · /act · /read · /upload · /screenshot · /command", "💡".cyan());
     println!();
 
     axum::serve(listener, router).await?;

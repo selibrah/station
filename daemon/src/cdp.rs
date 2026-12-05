@@ -78,8 +78,23 @@ async fn resolve_active_ws_url(cdp_port: u16, prefer_host: &str) -> Option<Strin
         .map(|(_, ws)| ws.to_string())
 }
 
+/// Fetches Chrome's browser-level DevTools WebSocket URL from `/json/version`.
+async fn resolve_browser_ws_url(cdp_port: u16) -> Option<String> {
+    let url = format!("http://127.0.0.1:{}/json/version", cdp_port);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(500))
+        .build()
+        .ok()?;
+    let resp = client.get(&url).send().await.ok()?;
+    let info: Value = resp.json().await.ok()?;
+    info.get("webSocketDebuggerUrl")
+        .and_then(|s| s.as_str())
+        .map(String::from)
+}
+
 const NOT_SENT: &str = "WebSocket send error";
 const NO_TAB: &str = "No browser tab to talk to: the browser window is closed or the browser is not running. Open a tab and try again";
+const NO_BROWSER: &str = "Browser-level CDP endpoint is offline: Chrome is not running or CDP port is closed";
 /// A reconnect to another tab takes a moment and waiting commands ride it out; past this there is no tab.
 const RECONNECT_GRACE: Duration = Duration::from_secs(3);
 
@@ -261,6 +276,148 @@ impl CdpClient {
             cmd_tx,
             alive,
         })
+    }
+
+    /// Persistent auto-reconnecting socket to Chrome's browser-level DevTools endpoint (`/json/version`).
+    /// Required for multi-window lifecycle (`Target.createTarget` with `newWindow: true`,
+    /// `Browser.getWindowForTarget`, `Browser.setWindowBounds`, `Target.createBrowserContext`).
+    pub async fn connect_browser(cdp_port: u16) -> Result<Self, String> {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel::<(Value, oneshot::Sender<Result<Value, String>>)>(64);
+        let alive = Arc::new(AtomicBool::new(false));
+        let alive_bg = Arc::clone(&alive);
+
+        // Eagerly resolve initial URL so the first browser command doesn't race with background spawn.
+        let initial_ws = resolve_browser_ws_url(cdp_port).await;
+        let (ready_tx, ready_rx) = oneshot::channel::<()>();
+
+        tokio::spawn(async move {
+            let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+            let mut target_ws_url = initial_ws.unwrap_or_default();
+            let mut ready_tx = Some(ready_tx);
+            let mut down_since: Option<std::time::Instant> = None;
+
+            loop {
+                if let Some(fresh_ws) = resolve_browser_ws_url(cdp_port).await {
+                    target_ws_url = fresh_ws;
+                }
+
+                let connect_res = if target_ws_url.is_empty() {
+                    Err("missing browser websocket url".to_string())
+                } else {
+                    connect_async(&target_ws_url).await.map_err(|e| e.to_string())
+                };
+
+                match connect_res {
+                    Ok((ws_stream, _)) => {
+                        alive_bg.store(true, Ordering::Relaxed);
+                        down_since = None;
+                        if let Some(tx) = ready_tx.take() {
+                            let _ = tx.send(());
+                        }
+                        let (mut write, mut read) = ws_stream.split();
+                        let pending_for_read = Arc::clone(&pending);
+
+                        let mut reader_handle = tokio::spawn(async move {
+                            while let Some(msg_res) = read.next().await {
+                                match msg_res {
+                                    Ok(Message::Text(text)) => {
+                                        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                                            if let Some(id) = v.get("id").and_then(|i| i.as_u64()) {
+                                                let mut map = pending_for_read.lock().await;
+                                                if let Some(tx) = map.remove(&id) {
+                                                    let _ = tx.send(Ok(v));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Ok(Message::Close(_)) | Err(_) => break,
+                                    _ => {}
+                                }
+                            }
+                        });
+
+                        let mut keep_running = true;
+                        while keep_running {
+                            tokio::select! {
+                                maybe_cmd = cmd_rx.recv() => {
+                                    match maybe_cmd {
+                                        Some((msg, resp_tx)) => {
+                                            let id = msg.get("id").and_then(|i| i.as_u64()).unwrap_or(0);
+                                            {
+                                                let mut map = pending.lock().await;
+                                                map.insert(id, resp_tx);
+                                            }
+                                            if let Err(e) = write.send(Message::Text(msg.to_string())).await {
+                                                let mut map = pending.lock().await;
+                                                if let Some(tx) = map.remove(&id) {
+                                                    let _ = tx.send(Err(format!("{}: {}", NOT_SENT, e)));
+                                                }
+                                                keep_running = false;
+                                            }
+                                        }
+                                        None => return,
+                                    }
+                                }
+                                _ = &mut reader_handle => { keep_running = false; }
+                            }
+                        }
+
+                        alive_bg.store(false, Ordering::Relaxed);
+                        reader_handle.abort();
+                        for (_, tx) in pending.lock().await.drain() {
+                            let _ = tx.send(Err("Browser CDP connection closed before a reply".to_string()));
+                        }
+                    }
+                    Err(_) => {
+                        alive_bg.store(false, Ordering::Relaxed);
+                        if let Some(tx) = ready_tx.take() {
+                            let _ = tx.send(());
+                        }
+                        let since = *down_since.get_or_insert_with(std::time::Instant::now);
+                        let retry = tokio::time::sleep(Duration::from_millis(400));
+                        tokio::pin!(retry);
+                        loop {
+                            tokio::select! {
+                                _ = &mut retry => break,
+                                maybe_cmd = cmd_rx.recv(), if since.elapsed() >= RECONNECT_GRACE => {
+                                    match maybe_cmd {
+                                        Some((_, tx)) => { let _ = tx.send(Err(NO_BROWSER.to_string())); }
+                                        None => return,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let _ = tokio::time::timeout(Duration::from_millis(1200), ready_rx).await;
+
+        Ok(Self {
+            next_id: AtomicU64::new(1),
+            cmd_tx,
+            alive,
+        })
+    }
+
+    /// Execute raw Chrome DevTools Protocol method and unwrap `result` or CDP `error.message`.
+    pub async fn send_cdp(
+        &self,
+        method: &str,
+        params: Value,
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
+        let resp = self.send_raw_command(method, params, timeout_ms).await?;
+        if let Some(err) = resp.get("error") {
+            let msg = err
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("Unknown CDP error");
+            return Err(format!("{}: {}", method, msg));
+        }
+        Ok(resp.get("result").cloned().unwrap_or(Value::Null))
     }
 
     /// Execute raw Chrome DevTools Protocol method

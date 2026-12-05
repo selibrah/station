@@ -4,7 +4,7 @@
 use std::time::Duration;
 use serde_json::{json, Value};
 
-use crate::server::{eval_session, AppState};
+use crate::cdp::CdpClient;
 
 pub const HOST: &str = "gemini.google.com";
 pub const URL: &str = "https://gemini.google.com";
@@ -35,11 +35,10 @@ pub const STATUS_JS: &str = r#"(() => {
     };
 })()"#;
 
-/// Types a prompt into the chat editor of the `session` tab (main tab when None) and optionally sends it.
+/// Types a prompt into the chat editor of the target `client` and optionally sends it.
 /// Written for Gemini's editor; the fallback selectors also cover ProseMirror editors and plain inputs.
 pub async fn inject_prompt(
-    state: &AppState,
-    session: Option<&str>,
+    client: &CdpClient,
     prompt_text: &str,
     auto_send: bool,
 ) -> Result<Value, String> {
@@ -78,7 +77,7 @@ pub async fn inject_prompt(
         return {{ injected: true, chars: el.innerText.length }};
     }})()"#);
 
-    let res = eval_session(state, session, &js, 10000).await?;
+    let res = client.eval_js(&js, 10000).await?;
 
     if auto_send {
         tokio::time::sleep(Duration::from_millis(220)).await;
@@ -102,7 +101,7 @@ pub async fn inject_prompt(
             }
             return { sent: false, hasBtn: !!btn, disabled: btn ? btn.disabled : true };
         })()"#;
-        let send_res = eval_session(state, session, click_js, 5000).await?;
+        let send_res = client.eval_js(click_js, 5000).await?;
         return Ok(json!({
             "injected": res,
             "send": send_res,
