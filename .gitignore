@@ -39,3 +39,16 @@ benchmarks/test_screenshot.png
 # OS & editor metadata
 .DS_Store
 *.swp
+
+# Station v2 runtime state, secrets, telemetry & mobile caches
+mobile/mcp-gateway/state/
+mobile/android-app/.gradle/
+mobile/android-app/app/build/
+mobile/android-app/.kotlin/
+mobile/android-app/local.properties
+mobile/derb-xray/node_modules/
+mobile/derb-xray/dist/
+*.token
+oauth_state.json*
+*.db-wal
+*.db-shm

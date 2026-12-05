@@ -1,0 +1,1094 @@
+#!/usr/bin/env node
+/**
+ * Phone Station v2 — Production Streamable HTTP MCP Gateway + Device WSS Hub + Mac Station Bridge
+ *
+ * Zero-dependency Node 22 server implementing:
+ *   - MCP Streamable HTTP (2025-11-25 / 2025-03-26 / 2024-11-05): HEAD/GET/POST/DELETE /mcp
+ *   - Disk-persisted OAuth 2.1 + PKCE (S256) + RFC 9728 + RFC 8414 + RFC 7591 DCR + refresh_token
+ *   - Zero-dep RFC 6455 WebSocket hub at /ws/device (authenticated with 0600 device.token)
+ *   - Single-screen device lease lock (300s sliding TTL, 409 conflict on concurrent mutating callers)
+ *   - Hybrid routing: phone_* -> SM-G781B over WSS | mac_station_* -> local Station v0.5.0 (:19826)
+ */
+
+import http from "node:http";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 19829);
+const BASE_PATH = (process.env.BASE_PATH || "").replace(/\/+$/, "");
+const REQUIRE_AUTH = process.env.REQUIRE_AUTH !== "0";
+const MAC_STATION_BASE = process.env.MAC_STATION_BASE || "http://127.0.0.1:19826";
+const MAC_TOKEN_PATH = process.env.MAC_TOKEN_PATH || path.join(process.env.HOME || "/Users/rocket", ".flossi", "station.token");
+
+const STATE_DIR = path.join(__dirname, "state");
+fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+
+const OAUTH_STATE_PATH = path.join(STATE_DIR, "oauth_state.json");
+const OAUTH_BACKUP_PATH = path.join(STATE_DIR, "oauth_state.json.bak");
+const DEVICE_TOKEN_PATH = path.join(STATE_DIR, "device.token");
+const WIRE_LOG_PATH = path.join(STATE_DIR, "gateway_wire.log");
+const MAX_WIRE_LOG_BYTES = 10 * 1024 * 1024; // 10 MB self-rotating cap
+
+// Load or generate 0600 pre-shared device token for Phone <-> Gateway WSS
+function loadOrCreateDeviceToken() {
+  if (fs.existsSync(DEVICE_TOKEN_PATH)) {
+    const t = fs.readFileSync(DEVICE_TOKEN_PATH, "utf8").trim();
+    if (t.length >= 32) return t;
+  }
+  const tok = `psd_${crypto.randomBytes(24).toString("hex")}`;
+  fs.writeFileSync(DEVICE_TOKEN_PATH, tok + "\n", { mode: 0o600 });
+  return tok;
+}
+
+const DEVICE_TOKEN = loadOrCreateDeviceToken();
+
+// Disk-persisted OAuth state with automatic .bak crash recovery so power loss / restart never breaks Gemini OAuth
+function parseOAuthFile(filePath) {
+  const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  return {
+    clients: new Map(Object.entries(raw.clients || {})),
+    tokens: new Map(Object.entries(raw.tokens || {})),
+    refreshTokens: new Map(Object.entries(raw.refreshTokens || {})),
+  };
+}
+
+function loadOAuthState() {
+  for (const candidate of [OAUTH_STATE_PATH, OAUTH_BACKUP_PATH]) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const parsed = parseOAuthFile(candidate);
+        if (candidate === OAUTH_BACKUP_PATH) {
+          console.error("Recovered OAuth state from backup:", OAUTH_BACKUP_PATH);
+        }
+        return parsed;
+      }
+    } catch (e) {
+      console.error(`OAuth state corrupted at ${candidate}:`, e.message);
+    }
+  }
+  return { clients: new Map(), tokens: new Map(), refreshTokens: new Map() };
+}
+
+const oauth = loadOAuthState();
+const authCodes = new Map();
+const mcpSessions = new Map();
+
+function saveOAuthState() {
+  const obj = {
+    clients: Object.fromEntries(oauth.clients),
+    tokens: Object.fromEntries(oauth.tokens),
+    refreshTokens: Object.fromEntries(oauth.refreshTokens),
+  };
+  const payload = JSON.stringify(obj, null, 2);
+  const tmp = OAUTH_STATE_PATH + ".tmp";
+  if (fs.existsSync(OAUTH_STATE_PATH)) {
+    try {
+      fs.copyFileSync(OAUTH_STATE_PATH, OAUTH_BACKUP_PATH);
+      fs.chmodSync(OAUTH_BACKUP_PATH, 0o600);
+    } catch {}
+  }
+  fs.writeFileSync(tmp, payload, { mode: 0o600 });
+  fs.renameSync(tmp, OAUTH_STATE_PATH);
+}
+
+// Connected phone device registry (outbound WSS from Android Phone Station v2)
+const connectedDevices = new Map(); // deviceId -> { socket, sendJson, meta, connectedAt }
+const pendingRpcs = new Map(); // reqId -> { resolve, reject, timer }
+
+// Single-screen exclusive lease for the physical phone (mirrors Station v0.5 leases.rs)
+const LEASE_TTL_MS = 300_000;
+let activePhoneLease = null; // { owner, acquiredAt, lastUsedAt, expiresAt }
+
+function checkAndTouchPhoneLease(owner, mutating, force = false) {
+  const now = Date.now();
+  if (activePhoneLease && activePhoneLease.expiresAt <= now) {
+    activePhoneLease = null;
+  }
+  if (!mutating) return { ok: true };
+  if (!activePhoneLease || activePhoneLease.owner === owner || force) {
+    activePhoneLease = {
+      owner,
+      acquiredAt: activePhoneLease?.owner === owner ? activePhoneLease.acquiredAt : now,
+      lastUsedAt: now,
+      expiresAt: now + LEASE_TTL_MS,
+    };
+    return { ok: true, lease: activePhoneLease };
+  }
+  const remSec = Math.ceil((activePhoneLease.expiresAt - now) / 1000);
+  return {
+    ok: false,
+    error: `409 Conflict: Phone screen is currently leased by '${activePhoneLease.owner}' (expires in ${remSec}s). Pass force: true or call phone_stop to release.`,
+  };
+}
+
+function logWire(entry) {
+  try {
+    if (fs.existsSync(WIRE_LOG_PATH) && fs.statSync(WIRE_LOG_PATH).size > MAX_WIRE_LOG_BYTES) {
+      fs.renameSync(WIRE_LOG_PATH, WIRE_LOG_PATH + ".1");
+    }
+    fs.appendFileSync(WIRE_LOG_PATH, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n");
+  } catch {}
+}
+
+function getPublicOrigin(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, "");
+  const proto = (req.headers["x-forwarded-proto"] || "http").toString().split(",")[0].trim();
+  const host = (req.headers["x-forwarded-host"] || req.headers.host || `127.0.0.1:${PORT}`)
+    .toString()
+    .split(",")[0]
+    .trim();
+  return `${proto}://${host}`;
+}
+
+function sha256B64Url(s) {
+  return crypto.createHash("sha256").update(s).digest("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function constantTimeEqual(a, b) {
+  const ba = Buffer.from(String(a || ""));
+  const bb = Buffer.from(String(b || ""));
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+// Defense-in-depth Luhn card scrubber on gateway egress
+function isLuhnValid(digits) {
+  if (digits.length < 13 || digits.length > 19) return false;
+  let sum = 0;
+  let dbl = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = digits.charCodeAt(i) - 48;
+    if (dbl) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+    dbl = !dbl;
+  }
+  return sum % 10 === 0;
+}
+
+function scrubEgressText(text) {
+  return String(text || "").replace(/(?<!\d)(?:\d[ -]?){13,19}(?!\d)/g, (m) => {
+    const digits = m.replace(/\D/g, "");
+    return isLuhnValid(digits) ? "[REDACTED_CARD_GW]" : m;
+  });
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > 4 * 1024 * 1024) {
+        reject(new Error("Body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res, status, obj, extra = {}) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, HEAD, OPTIONS",
+    "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate",
+    ...extra,
+  });
+  res.end(body);
+}
+
+// ---- Zero-dependency RFC 6455 WebSocket Frame Encoder/Decoder ----
+function encodeWsFrame(opcode, payloadBuf) {
+  const len = payloadBuf.length;
+  let hdr;
+  if (len <= 125) {
+    hdr = Buffer.from([0x80 | (opcode & 0x0f), len]);
+  } else if (len <= 65535) {
+    hdr = Buffer.alloc(4);
+    hdr[0] = 0x80 | (opcode & 0x0f);
+    hdr[1] = 126;
+    hdr.writeUInt16BE(len, 2);
+  } else {
+    hdr = Buffer.alloc(10);
+    hdr[0] = 0x80 | (opcode & 0x0f);
+    hdr[1] = 127;
+    hdr.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([hdr, payloadBuf]);
+}
+
+function attachDeviceWebSocket(req, socket) {
+  const token = (req.headers["x-device-token"] || "").toString().trim();
+  const deviceId = (req.headers["x-device-id"] || "unknown-phone").toString().trim();
+  if (!constantTimeEqual(token, DEVICE_TOKEN)) {
+    logWire({ dir: "EVENT", event: "ws_auth_rejected", deviceId });
+    socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+
+  const wsKey = (req.headers["sec-websocket-key"] || "").toString().trim();
+  const accept = crypto
+    .createHash("sha1")
+    .update(wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    .digest("base64");
+
+  socket.write(
+    "HTTP/1.1 101 Switching Protocols\r\n" +
+      "Upgrade: websocket\r\n" +
+      "Connection: Upgrade\r\n" +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+  );
+
+  // Close stale socket for same deviceId
+  const prev = connectedDevices.get(deviceId);
+  if (prev && prev.socket !== socket) {
+    try { prev.socket.destroy(); } catch {}
+  }
+
+  const sendJson = (obj) => {
+    const buf = Buffer.from(JSON.stringify(obj), "utf8");
+    socket.write(encodeWsFrame(0x1, buf));
+  };
+
+  const entry = {
+    socket,
+    sendJson,
+    deviceId,
+    meta: {},
+    connectedAt: new Date().toISOString(),
+    lastSeenMs: Date.now(),
+  };
+  connectedDevices.set(deviceId, entry);
+  logWire({ dir: "EVENT", event: "ws_device_connected", deviceId });
+
+  // Server-side Ping/Pong zombie detector: evict half-open TCP sockets within <= 45s
+  const pingInterval = setInterval(() => {
+    if (Date.now() - entry.lastSeenMs > 45_000) {
+      logWire({ dir: "EVENT", event: "ws_zombie_evicted", deviceId });
+      try { socket.destroy(); } catch {}
+      return;
+    }
+    try {
+      socket.write(encodeWsFrame(0x9, Buffer.from("gw-hb")));
+    } catch {
+      try { socket.destroy(); } catch {}
+    }
+  }, 20_000);
+
+  let rx = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    entry.lastSeenMs = Date.now();
+    rx = Buffer.concat([rx, chunk]);
+    while (rx.length >= 2) {
+      const b0 = rx[0];
+      const b1 = rx[1];
+      const opcode = b0 & 0x0f;
+      const masked = (b1 & 0x80) !== 0;
+      let payloadLen = b1 & 0x7f;
+      let offset = 2;
+      if (payloadLen === 126) {
+        if (rx.length < 4) return;
+        payloadLen = rx.readUInt16BE(2);
+        offset = 4;
+      } else if (payloadLen === 127) {
+        if (rx.length < 10) return;
+        payloadLen = Number(rx.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskLen = masked ? 4 : 0;
+      if (rx.length < offset + maskLen + payloadLen) return;
+
+      const mask = masked ? rx.subarray(offset, offset + 4) : null;
+      const payload = Buffer.from(rx.subarray(offset + maskLen, offset + maskLen + payloadLen));
+      rx = rx.subarray(offset + maskLen + payloadLen);
+
+      if (mask) {
+        for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+      }
+
+      if (opcode === 0x8) {
+        socket.end(encodeWsFrame(0x8, Buffer.alloc(0)));
+        return;
+      }
+      if (opcode === 0x9) {
+        socket.write(encodeWsFrame(0xa, payload)); // Pong
+        continue;
+      }
+      if (opcode === 0xa) {
+        entry.lastSeenMs = Date.now(); // Client pong received
+        continue;
+      }
+      if (opcode === 0x1) {
+        try {
+          const msg = JSON.parse(payload.toString("utf8"));
+          if (msg.type === "hello") {
+            entry.meta = msg;
+            logWire({ dir: "EVENT", event: "ws_device_hello", deviceId, meta: msg });
+          } else if (msg.req_id && pendingRpcs.has(msg.req_id)) {
+            const p = pendingRpcs.get(msg.req_id);
+            pendingRpcs.delete(msg.req_id);
+            clearTimeout(p.timer);
+            p.resolve(msg);
+          }
+        } catch (e) {
+          logWire({ dir: "EVENT", event: "ws_parse_error", error: e.message });
+        }
+      }
+    }
+  });
+
+  const cleanup = () => {
+    clearInterval(pingInterval);
+    if (connectedDevices.get(deviceId)?.socket === socket) {
+      connectedDevices.delete(deviceId);
+      logWire({ dir: "EVENT", event: "ws_device_disconnected", deviceId });
+    }
+  };
+  socket.on("close", cleanup);
+  socket.on("error", cleanup);
+}
+
+async function waitForDevice(maxWaitMs = 3000) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    const dev = [...connectedDevices.values()][0];
+    if (dev) return dev;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return [...connectedDevices.values()][0] || null;
+}
+
+async function callPhoneRpc(cmd, params = {}, timeoutMs = 50_000) {
+  // Grace wait up to 3s if phone is mid WiFi<->4G handoff reconnect
+  const dev = [...connectedDevices.values()][0] || (await waitForDevice(3000));
+  if (!dev) {
+    throw new Error("Phone Station Android device is offline (no active WSS tunnel). Open Phone Station v2 app on SM-G781B.");
+  }
+  const req_id = `rpc-${crypto.randomBytes(8).toString("hex")}`;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingRpcs.delete(req_id);
+      reject(new Error(`Timed out after ${timeoutMs}ms waiting for phone '${dev.deviceId}'`));
+    }, timeoutMs);
+    pendingRpcs.set(req_id, { resolve, reject, timer });
+    try {
+      dev.sendJson({ req_id, cmd, params });
+    } catch (e) {
+      pendingRpcs.delete(req_id);
+      clearTimeout(timer);
+      reject(e);
+    }
+  });
+}
+
+// ---- Hybrid Mac Station v0.5.0 Proxy (:19826) ----
+async function callMacStation(endpoint, method = "GET", body = null) {
+  const macToken = fs.existsSync(MAC_TOKEN_PATH) ? fs.readFileSync(MAC_TOKEN_PATH, "utf8").trim() : "";
+  const hdrs = {
+    "X-Station-Token": macToken,
+    "X-Station-Agent": "phone-station-gateway",
+  };
+  if (body !== null) hdrs["Content-Type"] = "application/json";
+  const resp = await fetch(`${MAC_STATION_BASE}${endpoint}`, {
+    method,
+    headers: hdrs,
+    body: body !== null ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(25_000),
+  });
+  return resp.json();
+}
+
+// ---- MCP Tool Definitions (10 Tools: 7 Phone + 3 Hybrid Mac) ----
+const TOOLS = [
+  {
+    name: "phone_status",
+    description:
+      "Check live status of the connected Android phone (SM-G781B): WSS connection, Accessibility bound state, screen lock state, foreground app, PSS RAM MB, and active screen lease.",
+    annotations: { title: "Phone Status", readOnlyHint: true },
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "phone_apps",
+    description:
+      "List installed Android apps on the phone (separating active runnable apps from Google Play archived stubs and flagging financial/auth denylisted apps).",
+    annotations: { title: "List Phone Apps", readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        filter: { type: "string", description: "Optional substring filter (e.g., 'ryanair', 'glovo', 'chrome')." },
+      },
+    },
+  },
+  {
+    name: "phone_open_deep_link",
+    description:
+      "Intent/Deep-Link First launcher: jump straight into target flows (0 UI clicks!) using verified presets ('flights' pre-fills Google Flights in Chrome with origin/destination/date, 'ryanair', 'glovo', 'maps', 'url') or an explicit package/url. Enforces archived-stub & banking denylist checks.",
+    annotations: { title: "Open Phone App / Deep Link", readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        preset: {
+          type: "string",
+          enum: ["flights", "ryanair", "glovo", "maps", "url"],
+          description: "Fast deep-link preset (prefer 'flights' for flight search!).",
+        },
+        origin: { type: "string", description: "Departure city/airport for preset='flights' (e.g. 'Casablanca' or 'CMN')." },
+        destination: { type: "string", description: "Arrival city/airport for preset='flights' (e.g. 'Paris' or 'ORY')." },
+        date: { type: "string", description: "Optional travel date for preset='flights' (e.g. 'Friday' or '2026-12-11')." },
+        query: { type: "string", description: "Search query for preset='maps'." },
+        url: { type: "string", description: "Direct http(s) or deep-link URL." },
+        package: { type: "string", description: "Explicit Android package name when not using preset." },
+        task_allowed_packages: {
+          type: "array",
+          items: { type: "string" },
+          description: "Capability-scoped package allowlist for indirect prompt-injection containment.",
+        },
+        force: { type: "boolean", description: "Override another caller's phone screen lease." },
+      },
+    },
+  },
+  {
+    name: "phone_snapshot",
+    description:
+      "Capture the current Android screen as a compact @e1..@eN interactive element map (~90% fewer tokens than XML) with SHA-256 screen_hash, stuck-loop counter, Samsung Edge Panels filtered out, and local PII/password/card/OTP redaction.",
+    annotations: { title: "Snapshot Phone Screen", readOnlyHint: true },
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "phone_act",
+    description:
+      "Perform a UI action on the phone screen using @eN refs from phone_snapshot: 'tap', 'type', 'scroll' (down/up), 'back', 'home', 'recents', or 'open_app'. Protected by out-of-LLM policy gate: irreversible Pay/Confirm/Transfer actions trigger native Android BiometricPrompt (fingerprint) confirmation.",
+    annotations: { title: "Act on Phone Screen", readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["tap", "type", "scroll", "back", "home", "recents", "open_app"] },
+        target: { type: "string", description: "Snapshot ref like '@e5' (required for tap/type)." },
+        value: { type: "string", description: "Text for 'type', or 'down'/'up' for 'scroll'." },
+        package: { type: "string", description: "Target package when action='open_app'." },
+        url: { type: "string", description: "Optional deep link URL when action='open_app'." },
+        task_allowed_packages: {
+          type: "array",
+          items: { type: "string" },
+          description: "Capability-scoped package allowlist to prevent cross-app prompt injection.",
+        },
+        force: { type: "boolean", description: "Override another caller's phone screen lease." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "phone_screenshot",
+    description:
+      "Capture a downscaled 540px-wide JPEG screenshot of the current phone screen as a native MCP image block (enforces Android 13 1.15s cooldown and refuses banking/denylisted apps).",
+    annotations: { title: "Screenshot Phone Screen", readOnlyHint: true },
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "phone_stop",
+    description: "Emergency Kill Switch: immediately abort any queued gestures on the phone (<10ms) and release the phone screen lease.",
+    annotations: { title: "Phone Kill Switch", readOnlyHint: false },
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "mac_station_status",
+    description: "Check live status, tabs, and windows of Mac Desktop Chrome via local Station v0.5.0 (hybrid companion).",
+    annotations: { title: "Mac Chrome Status", readOnlyHint: true },
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "mac_station_read",
+    description: "Read any URL as clean Markdown using Mac Desktop Chrome's logged-in cookies via Station v0.5.0 (0.36ms CDP engine, zero phone RAM).",
+    annotations: { title: "Read Web Page on Mac Chrome", readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "URL to read in an ephemeral background Mac Chrome tab." },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "mac_station_open",
+    description: "Open a URL in a dedicated background window/tab on Mac Desktop Chrome via Station v0.5.0 and return its compact @e1..@eN snapshot.",
+    annotations: { title: "Open & Snapshot on Mac Chrome", readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "URL to open on Mac Chrome." },
+      },
+      required: ["url"],
+    },
+  },
+];
+
+function toolText(objOrStr, isError = false) {
+  const raw = typeof objOrStr === "string" ? objOrStr : JSON.stringify(objOrStr, null, 2);
+  return {
+    content: [{ type: "text", text: scrubEgressText(raw) }],
+    isError,
+  };
+}
+
+async function dispatchTool(name, args, callerId) {
+  try {
+    if (name === "phone_status") {
+      if (connectedDevices.size === 0) {
+        return toolText({
+          ok: false,
+          phone_online: false,
+          connected_devices: [],
+          lease: activePhoneLease,
+          hint: "No phone connected to /ws/device yet.",
+        }, true);
+      }
+      const ping = await callPhoneRpc("ping", {}, 10_000);
+      return toolText({
+        ...ping,
+        phone_online: true,
+        lease: activePhoneLease,
+      }, !ping.ok);
+    }
+
+    if (name === "phone_apps") {
+      const res = await callPhoneRpc("apps", { filter: args.filter || "" }, 15_000);
+      return toolText(res, !res.ok);
+    }
+
+    if (name === "phone_snapshot") {
+      const res = await callPhoneRpc("snapshot", {}, 15_000);
+      if (res.ok && res.snapshot_text) {
+        return toolText(
+          `${res.snapshot_text}\n\n[meta: latency=${res.latency_ms}ms hash=${res.screen_hash} stuck=${res.stuck} checkout=${res.is_checkout_screen} redacted=${res.redacted_count}]`,
+          false
+        );
+      }
+      return toolText(res, true);
+    }
+
+    if (name === "phone_screenshot") {
+      const res = await callPhoneRpc("screenshot", {}, 15_000);
+      if (res.ok && res.base64) {
+        return {
+          content: [
+            { type: "image", data: res.base64, mimeType: res.mime || "image/jpeg" },
+            { type: "text", text: `Captured ${res.width}x${res.height} JPEG (${res.bytes} bytes, ${res.latency_ms}ms)` },
+          ],
+          isError: false,
+        };
+      }
+      return toolText(res, true);
+    }
+
+    if (name === "phone_stop") {
+      activePhoneLease = null;
+      const res = await callPhoneRpc("stop", {}, 8_000);
+      return toolText({ ...res, lease_released: true }, !res.ok);
+    }
+
+    if (name === "phone_open_deep_link") {
+      const lc = checkAndTouchPhoneLease(callerId, true, Boolean(args.force));
+      if (!lc.ok) return toolText({ ok: false, error: lc.error }, true);
+      const res = args.preset
+        ? await callPhoneRpc("deep_link", args, 15_000)
+        : await callPhoneRpc("act", { action: "open_app", ...args }, 15_000);
+      return toolText(res, !res.ok);
+    }
+
+    if (name === "phone_act") {
+      const lc = checkAndTouchPhoneLease(callerId, true, Boolean(args.force));
+      if (!lc.ok) return toolText({ ok: false, error: lc.error }, true);
+      const res = await callPhoneRpc("act", args, 50_000);
+      return toolText(res, !res.ok);
+    }
+
+    // ---- Hybrid Mac Station v0.5.0 Tools ----
+    if (name === "mac_station_status") {
+      const doc = await callMacStation("/doctor", "GET");
+      return toolText(doc, !doc.ok);
+    }
+
+    if (name === "mac_station_read") {
+      const res = await callMacStation("/read", "POST", { url: args.url });
+      const md = res?.data?.markdown || JSON.stringify(res, null, 2);
+      return toolText(md.slice(0, 12_000), !res.ok);
+    }
+
+    if (name === "mac_station_open") {
+      const opened = await callMacStation("/tabs/new", "POST", {
+        url: args.url,
+        background: true,
+        label: "Phone Station Hybrid",
+      });
+      const tid = opened.target_id || opened?.data?.target_id || opened?.tab?.id;
+      if (!tid) return toolText(opened, true);
+      await new Promise((r) => setTimeout(r, 2500));
+      const snap = await callMacStation("/snapshot", "POST", { target_id: tid, max_elements: 80 });
+      return toolText({ target_id: tid, snapshot: snap?.data?.snapshot_text || snap }, !snap.ok);
+    }
+
+    return toolText(`Unknown tool: ${name}`, true);
+  } catch (e) {
+    return toolText({ ok: false, error: e.message || String(e) }, true);
+  }
+}
+
+async function handleMcpRpc(msg, sessionId, principalId) {
+  const { id, method, params = {} } = msg;
+  if (id === undefined || id === null) return null;
+
+  if (method === "initialize") {
+    const clientVer = typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-11-25";
+    const negotiated = clientVer.startsWith("2025-") || clientVer.startsWith("2024-") ? clientVer : "2025-11-25";
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: negotiated,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "Phone Station v2", version: "0.2.0" },
+        instructions:
+          "Phone Station drives the user's real Android phone (Samsung Galaxy S20 FE 5G) and optionally companion Mac Desktop Chrome (Station v0.5.0). Workflow: 1) Prefer phone_open_deep_link (e.g. preset='flights' with origin/destination/date, or 'glovo'/'ryanair') over clicking through home screens. 2) Call phone_snapshot for compact @e1..@eN refs and phone_act to tap/type/scroll. Always pass task_allowed_packages for prompt-injection containment. 3) Irreversible Pay/Confirm/Transfer actions are hardware-gated by Android BiometricPrompt; never bypass CAPTCHAs or financial denylists.",
+      },
+    };
+  }
+
+  if (method === "ping") return { jsonrpc: "2.0", id, result: {} };
+  if (method === "tools/list") return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
+  if (method === "tools/call") {
+    const name = params.name || "";
+    const args = params.arguments || {};
+    // Key single-screen lease by OAuth principal/client_id when authenticated so Google's
+    // multi-session backend pool doesn't self-collide with 409 Conflict across consecutive turns.
+    const owner = principalId || sessionId;
+    const result = await dispatchTool(name, args, owner);
+    return { jsonrpc: "2.0", id, result };
+  }
+
+  return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } };
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlObj = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+  const rawPathname = urlObj.pathname;
+  const pathname =
+    BASE_PATH && (rawPathname === BASE_PATH || rawPathname.startsWith(BASE_PATH + "/"))
+      ? rawPathname.slice(BASE_PATH.length) || "/"
+      : rawPathname;
+  const origin = getPublicOrigin(req);
+  const publicBase = `${origin}${BASE_PATH}`;
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version",
+      "Access-Control-Allow-Methods": "GET, POST, DELETE, HEAD, OPTIONS",
+      "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate",
+    });
+    res.end();
+    return;
+  }
+
+  let rawBody = "";
+  if (req.method === "POST" || req.method === "PUT") {
+    try {
+      rawBody = await readBody(req);
+    } catch (e) {
+      sendJson(res, 413, { error: String(e) });
+      return;
+    }
+  }
+
+  logWire({
+    dir: "IN",
+    method: req.method,
+    path: rawPathname,
+    ua: req.headers["user-agent"],
+    proto: req.headers["mcp-protocol-version"],
+    sid: req.headers["mcp-session-id"],
+    auth: req.headers["authorization"] ? "<bearer>" : undefined,
+  });
+
+  // Public health check
+  if (req.method === "GET" && (pathname === "/health" || pathname === "/")) {
+    sendJson(res, 200, {
+      ok: true,
+      service: "Phone Station MCP Gateway",
+      version: "0.2.0",
+      mcp_url: `${publicBase}/mcp`,
+      ws_url: `${publicBase.replace(/^http/, "ws")}/ws/device`,
+      connected_phones: [...connectedDevices.keys()],
+      oauth_clients: oauth.clients.size,
+      oauth_tokens: oauth.tokens.size,
+      active_lease: activePhoneLease,
+    });
+    return;
+  }
+
+  // RFC 9728 Protected Resource Metadata (supports root and path-scoped variants)
+  if (
+    req.method === "GET" &&
+    (rawPathname.startsWith("/.well-known/oauth-protected-resource") ||
+      pathname.startsWith("/.well-known/oauth-protected-resource"))
+  ) {
+    sendJson(res, 200, {
+      resource: `${publicBase}/mcp`,
+      authorization_servers: [publicBase],
+      bearer_methods_supported: ["header"],
+      scopes_supported: ["phone:control"],
+    });
+    return;
+  }
+
+  // RFC 8414 Authorization Server Metadata (supports root and path-scoped variants)
+  if (
+    req.method === "GET" &&
+    (rawPathname.startsWith("/.well-known/oauth-authorization-server") ||
+      rawPathname.startsWith("/.well-known/openid-configuration") ||
+      pathname.startsWith("/.well-known/oauth-authorization-server") ||
+      pathname.startsWith("/.well-known/openid-configuration"))
+  ) {
+    sendJson(res, 200, {
+      issuer: publicBase,
+      authorization_endpoint: `${publicBase}/oauth/authorize`,
+      token_endpoint: `${publicBase}/oauth/token`,
+      registration_endpoint: `${publicBase}/oauth/register`,
+      response_types_supported: ["code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
+      code_challenge_methods_supported: ["S256"],
+      scopes_supported: ["phone:control"],
+      authorization_response_iss_parameter_supported: true,
+    });
+    return;
+  }
+
+  // RFC 7591 Dynamic Client Registration (persisted to disk)
+  if (req.method === "POST" && pathname === "/oauth/register") {
+    let payload = {};
+    try { payload = JSON.parse(rawBody || "{}"); } catch { sendJson(res, 400, { error: "invalid_client_metadata" }); return; }
+    const client_id = `ps-${crypto.randomBytes(10).toString("hex")}`;
+    const authMethod = payload.token_endpoint_auth_method || "client_secret_post";
+    const client_secret = authMethod === "none" ? undefined : crypto.randomBytes(24).toString("hex");
+    const rec = {
+      client_id,
+      ...(client_secret ? { client_secret } : {}),
+      client_name: payload.client_name || "MCP Client",
+      redirect_uris: Array.isArray(payload.redirect_uris) ? payload.redirect_uris : [],
+      grant_types: payload.grant_types || ["authorization_code", "refresh_token"],
+      response_types: payload.response_types || ["code"],
+      token_endpoint_auth_method: authMethod,
+      client_id_issued_at: Math.floor(Date.now() / 1000),
+    };
+    oauth.clients.set(client_id, rec);
+    saveOAuthState();
+    logWire({ dir: "EVENT", event: "oauth_dcr", client_id, client_name: rec.client_name });
+    sendJson(res, 201, rec);
+    return;
+  }
+
+  // OAuth 2.1 Authorize (PKCE S256 + RFC 9207 iss)
+  if (req.method === "GET" && pathname === "/oauth/authorize") {
+    const client_id = urlObj.searchParams.get("client_id") || "";
+    const redirect_uri = urlObj.searchParams.get("redirect_uri") || "";
+    const state = urlObj.searchParams.get("state") || "";
+    const code_challenge = urlObj.searchParams.get("code_challenge") || "";
+    const code_challenge_method = urlObj.searchParams.get("code_challenge_method") || "S256";
+    const scope = urlObj.searchParams.get("scope") || "phone:control";
+
+    if (!redirect_uri || !/^https?:\/\//i.test(redirect_uri)) {
+      sendJson(res, 400, { error: "invalid_request", error_description: "Valid redirect_uri required" });
+      return;
+    }
+
+    const code = crypto.randomBytes(24).toString("hex");
+    authCodes.set(code, {
+      client_id,
+      redirect_uri,
+      code_challenge,
+      code_challenge_method,
+      scope,
+      expires_at: Date.now() + 5 * 60 * 1000,
+    });
+
+    const target = new URL(redirect_uri);
+    target.searchParams.set("code", code);
+    if (state) target.searchParams.set("state", state);
+    target.searchParams.set("iss", publicBase);
+
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(`<!doctype html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Phone Station — Approve Access</title>
+<style>body{font-family:-apple-system,system-ui,sans-serif;max-width:520px;margin:40px auto;padding:20px;background:#0b1020;color:#e5edf7}
+.card{background:#121a30;border:1px solid #263456;border-radius:16px;padding:26px}
+.badge{display:inline-block;padding:4px 10px;border-radius:99px;background:#064e3b;color:#6ee7b7;font-size:12px;font-weight:700}
+code{background:#090d1a;padding:2px 6px;border-radius:6px;word-break:break-all;font-size:12px}
+a.btn{display:inline-block;margin-top:20px;padding:13px 22px;background:#10b981;color:#052e16;font-weight:700;border-radius:10px;text-decoration:none}</style></head>
+<body><div class="card">
+<span class="badge">PHONE STATION v2 · BIOMETRIC PROTECTED</span>
+<h2>Connect to Phone Station</h2>
+<p>Client: <code>${esc(client_id)}</code></p>
+<p>Phone online: <strong>${connectedDevices.size > 0 ? [...connectedDevices.keys()].join(", ") : "waiting for WSS"}</strong></p>
+<p>Protections active: Day-1 CIH/Wallet/Auth Denylist, Local PII/OTP Redaction, BiometricPrompt Payment Gate.</p>
+<a class="btn" href="${esc(target.toString())}">Approve Phone Station Access</a>
+</div></body></html>`);
+    return;
+  }
+
+  // OAuth 2.1 Token Endpoint (supports authorization_code + refresh_token, persisted)
+  if (req.method === "POST" && pathname === "/oauth/token") {
+    let params;
+    if ((req.headers["content-type"] || "").includes("application/json")) {
+      try { params = new URLSearchParams(JSON.parse(rawBody || "{}")); } catch { sendJson(res, 400, { error: "invalid_request" }); return; }
+    } else {
+      params = new URLSearchParams(rawBody);
+    }
+
+    const grant_type = params.get("grant_type");
+    if (grant_type === "refresh_token") {
+      const rt = params.get("refresh_token") || "";
+      const rec = oauth.refreshTokens.get(rt);
+      if (!rec) {
+        sendJson(res, 400, { error: "invalid_grant", error_description: "Unknown refresh_token" });
+        return;
+      }
+      const access_token = `psat_${crypto.randomBytes(24).toString("hex")}`;
+      oauth.tokens.set(access_token, {
+        client_id: rec.client_id,
+        scope: rec.scope,
+        expires_at: Date.now() + 7 * 24 * 3600 * 1000,
+      });
+      saveOAuthState();
+      sendJson(res, 200, {
+        access_token,
+        refresh_token: rt,
+        token_type: "Bearer",
+        expires_in: 7 * 24 * 3600,
+        scope: rec.scope,
+      });
+      return;
+    }
+
+    if (grant_type !== "authorization_code") {
+      sendJson(res, 400, { error: "unsupported_grant_type" });
+      return;
+    }
+
+    const code = params.get("code") || "";
+    const code_verifier = params.get("code_verifier") || "";
+    const redirect_uri = params.get("redirect_uri") || "";
+    const rec = authCodes.get(code);
+    if (!rec || rec.expires_at < Date.now()) {
+      sendJson(res, 400, { error: "invalid_grant", error_description: "Code invalid or expired" });
+      return;
+    }
+    authCodes.delete(code);
+
+    if (redirect_uri && rec.redirect_uri !== redirect_uri) {
+      sendJson(res, 400, { error: "invalid_grant", error_description: "redirect_uri mismatch" });
+      return;
+    }
+    if (rec.code_challenge && (!code_verifier || sha256B64Url(code_verifier) !== rec.code_challenge)) {
+      sendJson(res, 400, { error: "invalid_grant", error_description: "PKCE S256 failed" });
+      return;
+    }
+
+    // Validate client_secret if client registered with client_secret_post/basic
+    const client = oauth.clients.get(rec.client_id);
+    if (client && client.client_secret) {
+      let suppliedSecret = params.get("client_secret") || "";
+      const basicAuth = (req.headers["authorization"] || "").toString();
+      if (!suppliedSecret && basicAuth.startsWith("Basic ")) {
+        const dec = Buffer.from(basicAuth.slice(6), "base64").toString("utf8");
+        suppliedSecret = dec.includes(":") ? dec.slice(dec.indexOf(":") + 1) : "";
+      }
+      if (!constantTimeEqual(suppliedSecret, client.client_secret)) {
+        sendJson(res, 401, { error: "invalid_client", error_description: "client_secret mismatch" });
+        return;
+      }
+    }
+
+    const access_token = `psat_${crypto.randomBytes(24).toString("hex")}`;
+    const refresh_token = `psrt_${crypto.randomBytes(24).toString("hex")}`;
+    oauth.tokens.set(access_token, {
+      client_id: rec.client_id,
+      scope: rec.scope,
+      expires_at: Date.now() + 7 * 24 * 3600 * 1000,
+    });
+    oauth.refreshTokens.set(refresh_token, {
+      client_id: rec.client_id,
+      scope: rec.scope,
+      created_at: Date.now(),
+    });
+    saveOAuthState();
+    logWire({ dir: "EVENT", event: "oauth_token_issued", client_id: rec.client_id });
+
+    sendJson(res, 200, {
+      access_token,
+      refresh_token,
+      token_type: "Bearer",
+      expires_in: 7 * 24 * 3600,
+      scope: rec.scope,
+    });
+    return;
+  }
+
+  // Localhost-only direct device RPC check (for local automation / verification without OAuth)
+  if (
+    pathname === "/local/rpc" &&
+    req.method === "POST" &&
+    constantTimeEqual(req.headers["x-device-token"], DEVICE_TOKEN)
+  ) {
+    try {
+      const body = JSON.parse(rawBody || "{}");
+      const caller = (req.headers["x-agent-id"] || "local-admin").toString();
+      const result = await dispatchTool(body.tool, body.args || {}, caller);
+      sendJson(res, 200, result);
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: e.message });
+    }
+    return;
+  }
+
+  // MCP Streamable HTTP Endpoint (/mcp)
+  if (pathname === "/mcp") {
+    let oauthPrincipal = null;
+    if (REQUIRE_AUTH) {
+      const auth = (req.headers["authorization"] || "").toString();
+      const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+      const tok = bearer ? oauth.tokens.get(bearer) : null;
+      if (!tok || tok.expires_at < Date.now()) {
+        const wwwAuth = `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${BASE_PATH}/mcp", scope="phone:control"`;
+        res.writeHead(401, {
+          "Content-Type": "application/json",
+          "WWW-Authenticate": wwwAuth,
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Expose-Headers": "WWW-Authenticate",
+        });
+        res.end(req.method === "HEAD" ? undefined : JSON.stringify({ error: "unauthorized" }));
+        return;
+      }
+      oauthPrincipal = `oauth:${tok.client_id}`;
+    }
+
+    if (req.method === "HEAD") {
+      res.writeHead(200);
+      res.end();
+      return;
+    }
+
+    if (req.method === "DELETE") {
+      const sid = req.headers["mcp-session-id"]?.toString();
+      if (sid) mcpSessions.delete(sid);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (req.method === "GET") {
+      if ((req.headers["accept"] || "").includes("text/event-stream")) {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+          "Access-Control-Allow-Origin": "*",
+        });
+        res.write(": phone-station-sse-ready\n\n");
+        const iv = setInterval(() => res.write(": keepalive\n\n"), 15_000);
+        req.on("close", () => clearInterval(iv));
+        return;
+      }
+      sendJson(res, 405, { error: "POST JSON-RPC to /mcp" });
+      return;
+    }
+
+    if (req.method === "POST") {
+      let msg;
+      try { msg = JSON.parse(rawBody || "{}"); } catch {
+        sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+        return;
+      }
+
+      let sid = req.headers["mcp-session-id"]?.toString();
+      if (!sid) {
+        sid = `psess-${crypto.randomBytes(12).toString("hex")}`;
+        mcpSessions.set(sid, { created_at: Date.now() });
+      }
+
+      const list = Array.isArray(msg) ? msg : [msg];
+      const replies = [];
+      for (const m of list) {
+        const r = await handleMcpRpc(m, sid, oauthPrincipal);
+        if (r) replies.push(r);
+      }
+
+      if (replies.length === 0) {
+        res.writeHead(202, {
+          "Mcp-Session-Id": sid,
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Expose-Headers": "Mcp-Session-Id",
+        });
+        res.end();
+        return;
+      }
+
+      const out = Array.isArray(msg) ? replies : replies[0];
+      logWire({ dir: "OUT", status: 200, method: msg.method || "batch", tool: msg?.params?.name, sid });
+      sendJson(res, 200, out, { "Mcp-Session-Id": sid });
+      return;
+    }
+  }
+
+  sendJson(res, 404, { error: "not_found", path: pathname });
+});
+
+server.on("upgrade", (req, socket) => {
+  const rawPathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+  const pathname =
+    BASE_PATH && (rawPathname === BASE_PATH || rawPathname.startsWith(BASE_PATH + "/"))
+      ? rawPathname.slice(BASE_PATH.length) || "/"
+      : rawPathname;
+  if (pathname === "/ws/device") {
+    attachDeviceWebSocket(req, socket);
+  } else {
+    socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+    socket.destroy();
+  }
+});
+
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught exception (process kept alive):", err);
+  logWire({ dir: "EVENT", event: "uncaught_exception", error: String(err?.message || err) });
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled rejection (process kept alive):", reason);
+  logWire({ dir: "EVENT", event: "unhandled_rejection", error: String(reason) });
+});
+process.on("SIGTERM", () => {
+  try { saveOAuthState(); } catch {}
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+});
+
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`Phone Station v2 MCP Gateway listening on http://127.0.0.1:${PORT}`);
+  console.log(`  MCP endpoint:    http://127.0.0.1:${PORT}/mcp (auth=${REQUIRE_AUTH})`);
+  console.log(`  Device WS hub:   ws://127.0.0.1:${PORT}/ws/device`);
+  console.log(`  Device token:    ${DEVICE_TOKEN_PATH}`);
+  console.log(`  OAuth state:     ${OAUTH_STATE_PATH}`);
+});
