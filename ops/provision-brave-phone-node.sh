@@ -72,6 +72,7 @@ if [ -n "$SSH_HOST" ]; then
     [ -f "$ROOT_ASSETS/Persona_Sofia_ES.jpg" ] && scp -q "$ROOT_ASSETS/Persona_Sofia_ES.jpg" "$SSH_HOST:/sdcard/Pictures/RootationRef/02_Persona_Sofia_ES.jpg"
     [ -f "$ROOT_ASSETS/Persona_Carlos_ES.jpg" ] && scp -q "$ROOT_ASSETS/Persona_Carlos_ES.jpg" "$SSH_HOST:/sdcard/Pictures/RootationRef/03_Persona_Carlos_ES.jpg"
     [ -f "$ROOT_ASSETS/persona_maya_en.jpg" ] && scp -q "$ROOT_ASSETS/persona_maya_en.jpg" "$SSH_HOST:/sdcard/Pictures/RootationRef/04_Persona_Maya_EN.jpg"
+    [ -f "$ROOT_ASSETS/Persona_Lupita_ES.jpg" ] && scp -q "$ROOT_ASSETS/Persona_Lupita_ES.jpg" "$SSH_HOST:/sdcard/Pictures/RootationRef/05_Persona_Lupita_ES.jpg"
     for mv in "$ROOT_ASSETS"/IMG_*.MOV; do
       [ -f "$mv" ] && scp -q "$mv" "$SSH_HOST:~/rootation/assets/"
     done

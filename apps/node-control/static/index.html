@@ -647,7 +647,13 @@
                   </div>
                 </div>
                 <div class="tool-body">
-                  <div class="field-row">
+                  <div class="field-row" style="gap:10px;flex-wrap:wrap">
+                    <label class="field-label" for="b2-flow-persona" style="margin:0">Locked Persona + Jar</label>
+                    <select id="b2-flow-persona" class="field-select">
+                      <option value="sofia" selected>Sofía Bienestar (Exploit)</option>
+                      <option value="carlos">Carlos Rutina Real (Exploit)</option>
+                      <option value="lupita">Doña Lupita Sin Filtro (Crazy Lab)</option>
+                    </select>
                     <label class="field-label" for="b2-flow-role" style="margin:0">Clip role</label>
                     <select id="b2-flow-role" class="field-select">
                       <option value="hook">Hook (0–8s)</option>
@@ -2465,6 +2471,68 @@
           </div>
 
           <!-- A/B Experiments Scorecard Table -->
+          <!-- Multi-Page Barbell Roster + Doña Lupita Crazy Lab Studio -->
+          <div class="ops-grid">
+            <section class="panel" aria-labelledby="b9-pages-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b9-pages-heading">Active Pages on This Phone (Barbell Strategy)</h2>
+                  <span class="panel-sub">Exploit (Sofía + Carlos) &amp; Explore Crazy Lab (Doña Lupita) rotating cleanly under _BRAVE_LOCK</span>
+                </div>
+                <span class="state-chip ok" id="b9-pages-active-chip">2 Active</span>
+              </div>
+              <div class="tool-body">
+                <div class="dna-obj-list" id="b9-pages-list"></div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="b9-lab-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b9-lab-heading">Doña Lupita Sin Filtro — Crazy Lab Studio</h2>
+                  <span class="panel-sub">Test wild viral scenarios at $0 -> generate in Flow (Lupita + Real Jar locked) -> graduate winners to Sofía &amp; Carlos</span>
+                </div>
+                <span class="state-chip ok" id="b9-lab-grad-chip">0 graduated</span>
+              </div>
+              <div class="tool-body">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                  <div>
+                    <label class="field-label" for="b9-lab-format">Wild Scenario Archetype</label>
+                    <select id="b9-lab-format" class="field-select" style="width:100%">
+                      <option value="auto">Auto-Pick Wildest Format</option>
+                      <option value="telenovela_drama">Telenovela Slap-Drama</option>
+                      <option value="midnight_fridge_ambush">10 PM Fridge Ambush</option>
+                      <option value="supplement_courtroom">Judge Lupita Courtroom</option>
+                      <option value="talking_object_clash">Arguing With Costco Receipt</option>
+                      <option value="costco_aisle_ambush">Store Aisle Intervention</option>
+                      <option value="abuela_energy_flex">67yo Abuela Dance Flex</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="b9-lab-custom">Custom Crazy Idea (optional · any language)</label>
+                    <input id="b9-lab-custom" type="text" class="auth-input" style="font-family:var(--font-sans);margin:0" placeholder="e.g. catches son eating pan dulce with broom">
+                  </div>
+                </div>
+                <div class="tool-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="b9-btn-gen-lab">Generate Crazy Lab Idea ($0)</button>
+                </div>
+                <div id="b9-lab-result" class="draft-subcard" hidden>
+                  <div class="hot-lead-top">
+                    <strong id="b9-lab-title" style="font-size:13.5px">—</strong>
+                    <span class="state-chip ok" id="b9-lab-lint">Flow PASS</span>
+                  </div>
+                  <div id="b9-lab-hook" style="font-size:13px;font-weight:600;margin-top:6px"></div>
+                  <div id="b9-lab-visual" style="font-size:12px;color:var(--ink-muted);margin-top:4px"></div>
+                  <div id="b9-lab-why" style="font-size:11.5px;color:var(--accent);margin-top:4px"></div>
+                  <div class="tool-actions" style="margin-top:8px">
+                    <button type="button" class="btn btn-primary btn-sm" id="b9-lab-send-flow">Send -> Flow (Lupita + Jar)</button>
+                    <button type="button" class="btn btn-sm" id="b9-lab-graduate">Graduate Winner -> Sofía &amp; Carlos</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
           <section class="panel" aria-labelledby="b9-exps-heading">
             <div class="panel-head">
               <div>

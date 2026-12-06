@@ -46,8 +46,9 @@ import block10_safety
 import block11_fleet
 import block12_chronicle
 import buyer_memory
+import pages_registry
 
-APP_VERSION = "2.1.0-flight-recorder"
+APP_VERSION = "2.2.0-multipage-lab"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -988,6 +989,7 @@ def watchdog_loop() -> None:
             in_flow_grace = (
                 (time.time() < _WATCHDOG_STATE.get("flow_grace_until", 0.0))
                 or block2_ai.get_flow_job().get("running")
+                or block7_publisher._PUB_JOB.get("running")
                 or (fg_pkg in ("com.android.chrome", "com.google.android.photopicker", "com.google.android.documentsui"))
             )
             if guards.get("auto_refocus_brave") and not in_flow_grace and meta["ps_ok"] and meta["a11y_ok"] and not meta["dev_locked"] and meta["screen_on"]:
@@ -1210,6 +1212,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, block10_safety.collect_block10_status(collect_runtime_snapshot(False)))
             return
+        if path == "/api/v1/pages":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "pages": pages_registry.load_pages()})
+            return
         if path == "/api/v1/block11/status":
             if not self._require_auth():
                 return
@@ -1425,6 +1432,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 spoken_line=str(body.get("spoken_line") or ""),
                 visual_prompt=str(body.get("visual_prompt") or ""),
                 role=str(body.get("role") or "hook"),
+                page_key=str(body.get("page_key") or ""),
                 on_event=append_event,
             )
             self._send_json(HTTPStatus.OK, {"result": res, "block2": block2_ai.collect_block2_status()})
@@ -1638,6 +1646,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 filename=str(body.get("filename") or ""),
                 caption=str(body.get("caption") or ""),
                 mode=str(body.get("mode") or "draft_only"),
+                page_key=str(body.get("page_key") or ""),
                 on_event=append_event,
             )
             self._send_json(HTTPStatus.OK, {"result": res, "block7": block7_publisher.collect_block7_status()})
@@ -1647,9 +1656,10 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 filename=str(body.get("filename") or ""),
                 caption=str(body.get("caption") or ""),
                 scheduled_ts=float(body.get("scheduled_ts") or (time.time() + 3600)),
+                page_key=str(body.get("page_key") or ""),
             )
             if res.get("ok"):
-                append_event("ok", f"Block 7 scheduled '{res['item']['filename']}' for {res['item']['scheduled_human']}")
+                append_event("ok", f"Block 7 scheduled '{res['item']['filename']}' ({res['item'].get('page_name', '')}) for {res['item']['scheduled_human']}")
             self._send_json(HTTPStatus.OK, {"result": res, "block7": block7_publisher.collect_block7_status()})
             return
         if path == "/api/v1/block7/unschedule":
@@ -1729,6 +1739,35 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             t.start()
             time.sleep(0.15)
             self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True, "dry_run": dry_run}, "block9": block9_strategist.collect_block9_status()})
+            return
+        if path == "/api/v1/block9/crazy-lab-brief":
+            res = block9_strategist.generate_crazy_lab_brief(
+                wild_format=str(body.get("wild_format") or "auto"),
+                custom_idea=str(body.get("custom_idea") or ""),
+                page_key=str(body.get("page_key") or "lupita"),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Block 9 Crazy Lab drafted '{res['title']}' for {res['page_name']} ({res['archetype_label']})")
+            self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
+            return
+        if path == "/api/v1/block9/graduate-lab":
+            res = block9_strategist.graduate_lab_winner(
+                title=str(body.get("title") or ""),
+                hook=str(body.get("hook") or ""),
+                angle=str(body.get("angle") or ""),
+                visual_prompt=str(body.get("visual_prompt") or ""),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Block 9 GRADUATED Lab winner '{body.get('title')}' -> Sofía & Carlos ({res['gene_id']})")
+            self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
+            return
+        if path == "/api/v1/pages/update":
+            pk = str(body.get("page_key") or "")
+            res = pages_registry.update_page(pk, body if isinstance(body, dict) else {})
+            if res.get("ok"):
+                pg = res["page"]
+                append_event("ok", f"Multi-Page config updated: {pg['page_name']} (enabled={pg['enabled']}, mode={pg['mode']}, asset_id={pg['asset_id'] or 'pending'})")
+            self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
             return
         if path == "/api/v1/block10/emergency-stop":
             res = block10_safety.emergency_stop_all(

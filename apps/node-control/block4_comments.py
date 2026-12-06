@@ -29,6 +29,7 @@ from typing import Any
 import block2_ai
 import block3_closer
 import buyer_memory
+import pages_registry
 
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
 POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
@@ -36,6 +37,24 @@ BRAVE_PKG = os.environ.get("ROOTATION_ANDROID_BROWSER", "com.brave.browser")
 DEFAULT_ASSET_ID = os.environ.get("ROOTATION_ASSET_ID", "1538603465993151")
 DEFAULT_PAGE_NAME = os.environ.get("ROOTATION_PAGE_NAME", "Sofía Bienestar")
 BIO_LINK = os.environ.get("ROOTATION_BIO_LINK", "https://linktw.in/lpsneg")
+_CUR_PAGE: dict[str, Any] | None = None
+_PAGE_ROTATE_IDX = 0
+
+
+def _cur_aid() -> str:
+    return str((_CUR_PAGE or {}).get("asset_id") or DEFAULT_ASSET_ID)
+
+
+def _cur_page() -> str:
+    return str((_CUR_PAGE or {}).get("page_name") or DEFAULT_PAGE_NAME)
+
+
+def _cur_bio() -> str:
+    return str((_CUR_PAGE or {}).get("bio_link") or BIO_LINK)
+
+
+def _cur_voice() -> str:
+    return str((_CUR_PAGE or {}).get("voice_style") or "a warm US Hispanic wellness creator (45+)")
 
 COMMENT_HOT_RE = re.compile(
     r"(precio|cu[aá]nto|cuestan|comprar|consigo|necesito|quiero|d[oó]nde|amazon|amason|"
@@ -182,8 +201,9 @@ def get_auto_status() -> dict[str, Any]:
     }
 
 
-def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False) -> dict[str, Any]:
-    """Run one safe, anti-ban autonomous Comments + C2DM sweep (max 1 hot commenter, 10-18s human jitter)."""
+def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False, page: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run one safe, anti-ban autonomous Comments + C2DM sweep (supports Multi-Page rotation)."""
+    global _CUR_PAGE
     def log(lvl: str, msg: str) -> None:
         if callable(on_event):
             try:
@@ -210,10 +230,12 @@ def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False) -> dic
 
     pub_sent: list[str] = []
     c2dm_sent: list[str] = []
+    _CUR_PAGE = page
     try:
         _AUTO_STATE["running_sweep"] = True
         _AUTO_STATE["state"] = "scanning"
         _AUTO_STATE["current_author"] = ""
+        _AUTO_STATE["active_page_name"] = _cur_page()
         _AUTO_STATE["last_error"] = ""
         _AUTO_STATE["sweeps_total"] += 1
 
@@ -315,7 +337,11 @@ def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False) -> dic
                     _AUTO_STATE["auto_c2dm_total"] += 1
                     log("ok", f"Auto-Comments SENT Header-Locked C2DM to {author} ({c_res.get('latency_ms')}ms)")
                 else:
-                    log("warn", f"Auto-Comments C2DM skipped for {author}: {c_res.get('error')}")
+                    err_s = str(c_res.get("error") or "")
+                    if "no 'send message' button" in err_s.lower():
+                        # Self-healing skip cache: stop retrying commenters who lack C2DM button for 12h
+                        _AUTO_STATE["recent_fail_authors"][author.lower()] = time.time() + 43200.0
+                    log("warn", f"Auto-Comments C2DM skipped for {author}: {err_s}")
 
             if not did_pub and not did_c2dm:
                 _AUTO_STATE["recent_fail_authors"][author.lower()] = time.time()
@@ -343,6 +369,7 @@ def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False) -> dic
         log("warn", f"Auto-Comments error: {str(e)[:140]}")
         return {"ok": False, "error": str(e)[:180]}
     finally:
+        _CUR_PAGE = None
         _AUTO_STATE["running_sweep"] = False
         _AUTO_STATE["current_author"] = ""
         _AUTO_STATE["last_sweep_ts"] = time.time()
@@ -351,7 +378,8 @@ def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False) -> dic
 
 
 def auto_comments_daemon_loop(on_event: Any = None) -> None:
-    """Staggered 24/7 anti-ban background loop for Facebook Comments & C2DM (never clashes with Block 3)."""
+    """Staggered 24/7 anti-ban background loop for Facebook Comments & C2DM (rotates across all active pages)."""
+    global _PAGE_ROTATE_IDX
     # Staggered boot delay (75s) so Block 3 runs first and loops stay out-of-phase
     for _ in range(37):
         time.sleep(2.0)
@@ -359,7 +387,10 @@ def auto_comments_daemon_loop(on_event: Any = None) -> None:
         cfg = load_auto_config()
         interval = cfg["sweep_interval_sec"] + random.randint(0, 45)
         if not cfg["paused"]:
-            run_auto_comments_sweep(on_event=on_event, force=False)
+            active_pages = pages_registry.get_active_pages()
+            pg = active_pages[_PAGE_ROTATE_IDX % len(active_pages)]
+            _PAGE_ROTATE_IDX += 1
+            run_auto_comments_sweep(on_event=on_event, force=False, page=pg)
         _AUTO_STATE["next_sweep_ts"] = time.time() + interval
         waited = 0
         while waited < interval:
@@ -439,8 +470,8 @@ def get_comment_rates(db_path: Path | None = None) -> dict[str, Any]:
 
 def score_comment(author: str, text: str, *, already_c2dm: bool = False, already_replied: bool = False) -> dict[str, Any]:
     t = (text or "").strip()
-    if author.strip().lower() == DEFAULT_PAGE_NAME.lower():
-        return {"score": 0, "tier": "page", "c2dm_eligible": False, "needs_reply": False, "reason": "Sofía's own comment"}
+    if author.strip().lower() == _cur_page().lower():
+        return {"score": 0, "tier": "page", "c2dm_eligible": False, "needs_reply": False, "reason": f"{_cur_page()}'s own comment"}
     if already_c2dm and already_replied:
         return {"score": 10, "tier": "handled", "c2dm_eligible": False, "needs_reply": False, "reason": "Public + C2DM already sent"}
     if COMMENT_LOW_RE.match(t):
@@ -508,7 +539,7 @@ def parse_comment_posts(snap: dict[str, Any]) -> list[dict[str, Any]]:
                     "title": title[:110],
                     "snippet": snippet[:120],
                     "day": day,
-                    "has_new": not snippet.startswith(DEFAULT_PAGE_NAME),
+                    "has_new": not snippet.startswith(_cur_page()),
                 })
         i += 1
     return posts
@@ -552,7 +583,11 @@ def parse_post_comments(
                 elif prev.get("role") == "button":
                     if re.match(r"^\d+[smhdw]$", plbl) and not age:
                         age = plbl
-                    elif not author and plbl not in ("Newest\ufeff", "View more comments", "Play", "Settings", "Captions"):
+                    elif (
+                        not author
+                        and plbl not in ("Newest\ufeff", "View more comments", "Play", "Settings", "Captions")
+                        and not any(bad in plbl.lower() for bad in ("view information about", "identity badge", "top fan", "most relevant", "all comments", "hide or report"))
+                    ):
                         author = plbl
                         break
 
@@ -583,7 +618,7 @@ def parse_post_comments(
 
 def _snap_comments_page(navigate: bool = False) -> dict[str, Any]:
     if navigate:
-        url = f"https://business.facebook.com/latest/inbox/facebook?asset_id={DEFAULT_ASSET_ID}"
+        url = f"https://business.facebook.com/latest/inbox/facebook?asset_id={_cur_aid()}"
         _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG, "url": url}, timeout=10.0)
         time.sleep(3.5)
     ok, _, _, data = _http_json("GET", f"{PHONE_STATION_URL}/snapshot", timeout=10.0)
@@ -592,6 +627,7 @@ def _snap_comments_page(navigate: bool = False) -> dict[str, Any]:
 
 def scan_facebook_comments(post_ref: str = "") -> dict[str, Any]:
     """Scan Facebook Reels posts & comments directly in Brave (read-only, acquires _BRAVE_LOCK)."""
+    aid = _cur_aid()
     with block3_closer._BRAVE_LOCK:
         snap = _snap_comments_page(navigate=False)
         url = block3_closer.extract_url_bar(snap) if snap.get("ok") else ""
@@ -601,7 +637,7 @@ def scan_facebook_comments(post_ref: str = "") -> dict[str, Any]:
             and not m_open
             and (snap.get("package") or "").lower() == BRAVE_PKG
             and "inbox/facebook" in url
-            and DEFAULT_ASSET_ID[:12] in url
+            and aid[:12] in url
         )
         if not on_fb_comments:
             snap = _snap_comments_page(navigate=True)
@@ -614,7 +650,7 @@ def scan_facebook_comments(post_ref: str = "") -> dict[str, Any]:
                 snap = _snap_comments_page(navigate=False)
 
         block3_closer.assert_brave_valid(snap)
-        verified_aid = block3_closer.verify_asset_id(snap, DEFAULT_ASSET_ID)
+        verified_aid = block3_closer.verify_asset_id(snap, aid)
 
         posts = parse_comment_posts(snap)
         rates = get_comment_rates()
@@ -689,13 +725,13 @@ def draft_comment_and_c2dm(author: str, comment_text: str) -> dict[str, Any]:
     mem_block = buyer_memory.format_memory_and_persona_for_prompt(author)
 
     dual_prompt = (
-        f"You are {DEFAULT_PAGE_NAME}, a warm US Hispanic wellness creator (45+).\n"
+        f"You are {_cur_page()} ({_cur_voice()}).\n"
         f"{mem_block}\n"
         f"Commenter: {author}\n"
         f"Their Facebook Reel comment: \"{comment_text}\"\n\n"
         "Generate TWO coordinated Spanish replies in this EXACT two-line format:\n"
         "PUBLIC: <ONE warm short sentence <= 115 chars replying publicly on the Reel. ZERO URLs, ZERO links, ZERO domains! Answer briefly (2 sugar-free berberine + Ceylon cinnamon gummies with dinner, Amazon EE. UU.) and invite them to check Messenger or bio link.>\n"
-        f"C2DM: <2-3 warm friendly US Spanish sentences <= 320 chars for private Messenger. Mention daily sugar-free berberine + Ceylon cinnamon wellness supplement (2 gummies with dinner), sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, English listing 'Rootation Berberine Gummies', no phone sales). Include raw URL cleanly (no Markdown): {BIO_LINK}>\n\n"
+        f"C2DM: <2-3 warm friendly US Spanish sentences <= 320 chars for private Messenger. Mention daily sugar-free berberine + Ceylon cinnamon wellness supplement (2 gummies with dinner), sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, English listing 'Rootation Berberine Gummies', no phone sales). Include raw URL cleanly (no Markdown): {_cur_bio()}>\n\n"
         "STRICT SAFETY RULES FOR BOTH: NEVER use medical words (medicina, medicamento, cura, curan, sana, diabetes, insulina). Output ONLY the PUBLIC: and C2DM: lines."
     )
 
@@ -734,6 +770,7 @@ def draft_comment_and_c2dm(author: str, comment_text: str) -> dict[str, Any]:
 
 def _ensure_commenter_visible(author: str) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     """Ensure Brave is on Facebook Comments with `author` visible (recovers cleanly if Block 3 Auto-Closer ran during draft)."""
+    aid = _cur_aid()
     snap = _snap_comments_page(navigate=False)
     url = block3_closer.extract_url_bar(snap) if snap.get("ok") else ""
     m_open = any("Reply in Messenger" in (e.get("label") or "") for e in (snap.get("elements") or []))
@@ -742,11 +779,11 @@ def _ensure_commenter_visible(author: str) -> tuple[dict[str, Any], str, dict[st
         and not m_open
         and (snap.get("package") or "").lower() == BRAVE_PKG
         and "inbox/facebook" in url
-        and DEFAULT_ASSET_ID[:12] in url
+        and aid[:12] in url
     )
     if on_fb:
         block3_closer.assert_brave_valid(snap)
-        verified_aid = block3_closer.verify_asset_id(snap, DEFAULT_ASSET_ID)
+        verified_aid = block3_closer.verify_asset_id(snap, aid)
         comments = parse_post_comments(snap)
         target = next((c for c in comments if c["author"].lower() == author.strip().lower()), None)
         if target:
@@ -763,7 +800,7 @@ def _ensure_commenter_visible(author: str) -> tuple[dict[str, Any], str, dict[st
         snap = _snap_comments_page(navigate=False)
 
     block3_closer.assert_brave_valid(snap)
-    verified_aid = block3_closer.verify_asset_id(snap, DEFAULT_ASSET_ID)
+    verified_aid = block3_closer.verify_asset_id(snap, aid)
     comments = parse_post_comments(snap)
     target = next((c for c in comments if c["author"].lower() == author.strip().lower()), None)
     if target:

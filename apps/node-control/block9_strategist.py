@@ -27,6 +27,7 @@ import block6_factory
 import block7_publisher
 import block8_insights
 import buyer_memory
+import pages_registry
 
 ROOTATION_DIR = Path(os.environ.get("ROOTATION_DIR", str(Path.home() / "rootation")))
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
@@ -34,9 +35,43 @@ EXPERIMENTS_FILE = ROOTATION_DIR / "experiments.json"
 CUSTOM_EXPS_FILE = DATA_DIR / "block9_experiments.json"
 GENE_OVERRIDES_FILE = DATA_DIR / "block9_gene_overrides.json"
 LAST_BRIEF_FILE = DATA_DIR / "block9_last_brief.json"
+LAST_LAB_BRIEF_FILE = DATA_DIR / "block9_last_lab_brief.json"
 AUTOPILOT_CFG_FILE = DATA_DIR / "block9_autopilot.json"
 AUTOPILOT_LOG_FILE = DATA_DIR / "block9_autopilot_log.json"
 POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
+
+CRAZY_LAB_ARCHETYPES: list[dict[str, str]] = [
+    {
+        "id": "telenovela_drama",
+        "label": "Telenovela Slap-Drama",
+        "vibe": "Over-the-top 8s Mexican telenovela dramatic shock, gasping and tossing giant chalky pill bottles into the trash while revealing the burgundy Rootation jar like a secret weapon.",
+    },
+    {
+        "id": "midnight_fridge_ambush",
+        "label": "10 PM Fridge Ambush",
+        "vibe": "Catching someone sneaking pan dulce at 10 PM with a flashlight like a funny abuelita detective, teasing them mercilessly and handing over 2 berry gummies instead.",
+    },
+    {
+        "id": "supplement_courtroom",
+        "label": "Judge Lupita Courtroom",
+        "vibe": "Doña Lupita slamming a wooden spoon like a courtroom gavel sentencing $100 Costco bitter horse-pills to life in the trash can, holding up the burgundy Rootation jar.",
+    },
+    {
+        "id": "talking_object_clash",
+        "label": "Arguing With Costco Receipt",
+        "vibe": "Hilarious kitchen argument where Doña Lupita shakes a long crumpled $120 Costco receipt and roasts it to its face before holding up the single burgundy Rootation jar.",
+    },
+    {
+        "id": "costco_aisle_ambush",
+        "label": "Store Aisle Intervention",
+        "vibe": "Chaotic candid handheld supermarket intervention — Doña Lupita grabbing the camera like hidden footage warning '¡Mija, suelta ese bote!' while raising the burgundy Rootation jar.",
+    },
+    {
+        "id": "abuela_energy_flex",
+        "label": "67yo Abuela Dance Flex",
+        "vibe": "Joyful high-energy 67-year-old abuelita doing a cheeky little post-dinner kitchen dance step showing off her real burgundy Rootation jar (9.9M-view joyful senior energy looper).",
+    },
+]
 
 FLOW_CLIP_COST = 24
 DEFAULT_AUTOPILOT_CFG: dict[str, Any] = {
@@ -757,12 +792,174 @@ def build_block9_humanized(bneck: dict[str, Any], strat: dict[str, Any], brief: 
     }
 
 
+def generate_crazy_lab_brief(
+    *,
+    wild_format: str = "auto",
+    custom_idea: str = "",
+    page_key: str = "lupita",
+    lab_brief_file: Path | None = None,
+) -> dict[str, Any]:
+    """Generate a wild, pattern-interrupting Creative Sandbox Reel brief for Doña Lupita Sin Filtro ($0 Pocket AI)."""
+    pg = pages_registry.get_page(page_key or "lupita")
+    fmt_pick = next((a for a in CRAZY_LAB_ARCHETYPES if a["id"] == wild_format), None)
+    if not fmt_pick:
+        fmt_pick = CRAZY_LAB_ARCHETYPES[int(time.time() // 60) % len(CRAZY_LAB_ARCHETYPES)]
+
+    idea_line = f"OWNER CUSTOM WILD IDEA TO INCORPORATE: {custom_idea.strip()[:220]}\n" if (custom_idea or "").strip() else ""
+    prompt = (
+        f"You are the Crazy Creative Director for '{pg['page_name']}' ({pg['voice_style']}).\n"
+        "This is our WILD VIRAL LAB PAGE on US Hispanic Facebook Reels — we test hilarious, unforgettable, zero-filter 8-second micro-scenarios!\n"
+        f"SELECTED WILD ARCHETYPE: {fmt_pick['label']} — {fmt_pick['vibe']}\n"
+        f"{idea_line}\n"
+        "Create ONE hilarious, viral, pattern-interrupting 8-second Doña Lupita scenario in this EXACT 5-line format:\n"
+        "TITLE: <catchy 4-6 word title>\n"
+        "ANGLE: <1 short phrase naming the crazy viral mechanic>\n"
+        "HOOK: <ONE hilarious punchy US Spanish 8s spoken line by Doña Lupita ('Mija'/'Hijo'), STRICTLY 12-16 words MAX (NEVER over 17 words!), ZERO medical words (no medicina/cura/diabetes/insulina), high shareability!>\n"
+        "VISUAL: <1-sentence candid handheld iPhone English Google Flow prompt referencing the exact fiery 67-year-old Mexican-American grandmother from the attached persona ingredient holding the exact matte burgundy Rootation Berberine Gummies jar from the attached jar ingredient upright at chest-high eye-level, natural lighting, NO glossy/cinematic words>\n"
+        "WHY_VIRAL: <1 crisp sentence explaining why US Latino viewers will share/tag their mom/aunt>\n"
+        "Output ONLY those 5 tagged lines."
+    )
+    t0 = time.monotonic()
+    req = urllib.request.Request(
+        f"{POCKET_AI_URL}/generate",
+        data=json.dumps({"prompt": prompt, "max_tokens": 260}).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45.0) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as e:
+        return {"ok": False, "error": f"Pocket AI unreachable: {e}"}
+    if not isinstance(data, dict) or not data.get("ok"):
+        return {"ok": False, "error": f"Pocket AI error: {data}"}
+
+    raw_txt = str(data.get("text") or "")
+    out = {"title": "", "angle": "", "hook": "", "visual": "", "why_viral": ""}
+    for line in raw_txt.splitlines():
+        up = line.strip()
+        for k in ("TITLE", "ANGLE", "HOOK", "VISUAL", "WHY_VIRAL"):
+            if up.upper().startswith(k + ":"):
+                out[k.lower()] = block2_ai.sanitize_plain_text(up.split(":", 1)[1].strip().strip('"'))
+                break
+
+    if not out["hook"]:
+        return {"ok": False, "error": "Pocket AI did not return a valid HOOK line", "raw": raw_txt[:220]}
+
+    lint = block2_ai.lint_flow_prompt(spoken_line=out["hook"], visual_prompt=out["visual"], role="hook")
+    brief = {
+        "ok": True,
+        "page_key": pg["page_key"],
+        "page_name": pg["page_name"],
+        "persona_asset": pg["persona_asset"],
+        "archetype_id": fmt_pick["id"],
+        "archetype_label": fmt_pick["label"],
+        "title": out["title"] or f"Lupita Lab: {fmt_pick['label']}",
+        "angle": out["angle"] or fmt_pick["label"],
+        "hook": out["hook"],
+        "visual_prompt": out["visual"],
+        "why_viral": out["why_viral"] or "Unfiltered abuelita humor drives mass family sharing on US Hispanic Facebook.",
+        "lint": lint,
+        "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+        "created_at": time.time(),
+    }
+    _write_json(lab_brief_file or LAST_LAB_BRIEF_FILE, brief)
+    return brief
+
+
+def graduate_lab_winner(
+    *,
+    title: str,
+    hook: str,
+    angle: str = "",
+    visual_prompt: str = "",
+    gene_overrides_file: Path | None = None,
+    custom_exps_file: Path | None = None,
+) -> dict[str, Any]:
+    """
+    Graduate a validated Crazy Lab winner (Doña Lupita) directly into BOTH
+    Sofía Bienestar (warm friend voice) and Carlos Rutina Real (buddy dad voice)
+    + lock it as a WINNING gene in Block 9 Gene Memory!
+    """
+    t = (title or "").strip()
+    h = (hook or "").strip()
+    if not t or not h:
+        return {"ok": False, "error": "title and hook are required to graduate a Lab winner"}
+
+    # 1. Lock winning gene in Gene Memory
+    slug = re.sub(r"[^a-z0-9]+", "_", (angle or t).lower()).strip("_")[:36] or "lupita_hook"
+    gene_id = f"lab_graduated::{slug}"
+    update_gene_status(gene_id, "WINNING", gene_overrides_file=gene_overrides_file)
+
+    # 2. Adapt the winning viral angle into Sofía (Amiga) & Carlos (Compa) voices at $0 (with clean deterministic fallback)
+    sofia_hook = h
+    carlos_hook = h
+    try:
+        adapt_prompt = (
+            f"A wild viral Reel hook just WON on our test page Doña Lupita Sin Filtro:\n"
+            f"WINNING HOOK: \"{h}\"\nANGLE: {angle or t}\n\n"
+            "Adapt this EXACT winning emotional hook into two brand-consistent 8s US Spanish hooks (STRICTLY 12-16 words MAX each, ZERO medical words):\n"
+            "SOFIA: <Warm 48yo best-friend tone ('Amiga'), natural Miami/US Spanish>\n"
+            "CARLOS: <Down-to-earth 50yo dad/buddy tone ('Compa'), Mexican-American US Spanish>\n"
+            "Output ONLY the SOFIA: and CARLOS: lines."
+        )
+        req = urllib.request.Request(
+            f"{POCKET_AI_URL}/generate",
+            data=json.dumps({"prompt": adapt_prompt, "max_tokens": 160}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=30.0) as resp:
+            adata = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(adata, dict) and adata.get("ok"):
+                for line in str(adata.get("text") or "").splitlines():
+                    up = line.strip()
+                    if up.upper().startswith("SOFIA:"):
+                        sofia_hook = block2_ai.sanitize_plain_text(up.split(":", 1)[1].strip().strip('"'))
+                    elif up.upper().startswith("CARLOS:"):
+                        carlos_hook = block2_ai.sanitize_plain_text(up.split(":", 1)[1].strip().strip('"'))
+    except Exception:
+        pass
+
+    # 3. Create ready-to-run experiments for Sofía & Carlos in Block 9 ledger
+    exp_s = create_phone_experiment(
+        title=f"[Graduated -> Sofía] {t}",
+        target_bottleneck="Graduated from Doña Lupita Lab",
+        isolated_variable=angle or t,
+        arm_a_hook=sofia_hook,
+        arm_b_hook=h,
+        visual_prompt=visual_prompt,
+        prediction="Graduated Lab viral mechanic adapted to Sofía Bienestar warm voice.",
+        custom_exps_file=custom_exps_file,
+    )
+    exp_c = create_phone_experiment(
+        title=f"[Graduated -> Carlos] {t}",
+        target_bottleneck="Graduated from Doña Lupita Lab",
+        isolated_variable=angle or t,
+        arm_a_hook=carlos_hook,
+        arm_b_hook=h,
+        visual_prompt=visual_prompt,
+        prediction="Graduated Lab viral mechanic adapted to Carlos Rutina Real buddy voice.",
+        custom_exps_file=custom_exps_file,
+    )
+    return {
+        "ok": True,
+        "gene_id": gene_id,
+        "sofia_hook": sofia_hook,
+        "carlos_hook": carlos_hook,
+        "sofia_exp": exp_s.get("experiment"),
+        "carlos_exp": exp_c.get("experiment"),
+    }
+
+
 def collect_block9_status() -> dict[str, Any]:
     b8 = block8_insights.collect_block8_status()
     bneck = diagnose_bottleneck(b8["funnel"])
     strat = load_strategy_state()
     brief = _read_json(LAST_BRIEF_FILE, None)
+    lab_brief = _read_json(LAST_LAB_BRIEF_FILE, None)
     ap = get_autopilot_status()
+    pages = pages_registry.load_pages()
     return {
         "ok": True,
         "block": 9,
@@ -773,5 +970,11 @@ def collect_block9_status() -> dict[str, Any]:
         "experiments": strat["experiments"][:15],
         "last_brief": brief,
         "autopilot": ap,
+        "pages": pages,
+        "crazy_lab": {
+            "archetypes": CRAZY_LAB_ARCHETYPES,
+            "last_brief": lab_brief,
+            "graduated_genes": sum(1 for g in strat["genes"]["winning"] if str(g.get("gene_id") or "").startswith("lab_graduated::")),
+        },
         "humanized": build_block9_humanized(bneck, strat, brief, ap),
     }

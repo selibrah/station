@@ -34,6 +34,7 @@ import block2_ai
 import block3_closer
 import block6_factory
 import buyer_memory
+import pages_registry
 
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
 POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
@@ -45,7 +46,7 @@ DOWNLOADS_DIR = Path(os.environ.get("ANDROID_DOWNLOADS_DIR", "/sdcard/Download")
 SCHEDULE_FILE = DATA_DIR / "block7_schedule.json"
 PUBLISHER_CFG_FILE = DATA_DIR / "block7_config.json"
 
-MAX_REELS_PER_DAY = 3
+MAX_REELS_PER_DAY = 6
 
 FORBIDDEN_URL_RE = re.compile(
     r"(https?://|www\.|linktw\.in|linktwin\.co|amzn\.to|bit\.ly|amazon\.[a-z]{2,})",
@@ -231,14 +232,16 @@ def preflight_reel_for_publish(filename: str, caption: str, *, db_path: Path | N
     }
 
 
-def draft_reel_caption_ai(filename: str, angle: str = "") -> dict[str, Any]:
+def draft_reel_caption_ai(filename: str, angle: str = "", page_key: str = "") -> dict[str, Any]:
     """Draft a compliant, high-converting US Spanish Facebook Reel caption at $0 via Pocket AI."""
+    pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
+    pg = pages_registry.get_page(pk)
     dna = buyer_memory.build_clientele_dna()
     top_obj = (dna.get("top_objections") or [{}])[0].get("label", "") if dna.get("top_objections") else ""
     hint = angle.strip() or filename.replace("_", " ").replace(".mp4", "")
 
     prompt = (
-        f"You are {DEFAULT_PAGE_NAME}, a warm US Hispanic wellness creator (45+) publishing a Facebook Reel for US Latino buyers.\n"
+        f"You are {pg['page_name']} ({pg['voice_style']}), publishing a Facebook Reel for US Latino buyers.\n"
         f"Video topic / filename: {hint}\n"
         f"{f'Top real audience question: {top_obj}' if top_obj else ''}\n\n"
         "Write ONE engaging US Spanish Facebook Reel caption (2-3 short lines, <= 260 chars).\n"
@@ -317,6 +320,7 @@ def enqueue_scheduled_reel(
     caption: str,
     scheduled_ts: float,
     *,
+    page_key: str = "",
     sched_file: Path | None = None,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -324,11 +328,16 @@ def enqueue_scheduled_reel(
     if not pre["ok"]:
         return {"ok": False, "error": "; ".join(pre["errors"])}
 
+    pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
+    pg = pages_registry.get_page(pk)
     items = load_schedule(sched_file)
     item_id = f"pub_{int(time.time())}_{len(items)+1}"
     rec = {
         "id": item_id,
         "filename": filename,
+        "page_key": pg["page_key"],
+        "page_name": pg["page_name"],
+        "asset_id": pg["asset_id"],
         "caption": caption.strip(),
         "scheduled_ts": float(scheduled_ts),
         "scheduled_human": time.strftime("%m-%d %H:%M UTC", time.gmtime(float(scheduled_ts))),
@@ -389,11 +398,17 @@ def start_publish_job(
     filename: str,
     caption: str,
     mode: str = "draft_only",
+    page_key: str = "",
     on_event: Any = None,
 ) -> dict[str, Any]:
     """Launch background Brave Reels Composer job (`draft_only` or `publish_now`) under shared _BRAVE_LOCK."""
     if mode not in ("draft_only", "publish_now"):
         return {"ok": False, "error": "mode must be 'draft_only' or 'publish_now'"}
+
+    pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
+    pg = pages_registry.get_page(pk)
+    target_aid = str(pg.get("asset_id") or "").strip() or DEFAULT_ASSET_ID
+    target_page_name = str(pg.get("page_name") or DEFAULT_PAGE_NAME)
 
     pre = preflight_reel_for_publish(filename, caption)
     if not pre["ok"]:
@@ -408,7 +423,9 @@ def start_publish_job(
             "running": True,
             "state": "running",
             "mode": mode,
-            "stage": "Waiting for Brave lock & staging MP4...",
+            "page_key": pk,
+            "page_name": target_page_name,
+            "stage": f"Waiting for Brave lock & staging MP4 for {target_page_name}...",
             "file": filename,
             "started_at": time.time(),
             "finished_at": 0.0,
@@ -428,8 +445,8 @@ def start_publish_job(
             staged = stage_reel_for_brave(filename)
 
             with block3_closer._BRAVE_LOCK:
-                _PUB_JOB["stage"] = "Opening Meta Business Suite Reels Composer in Brave..."
-                url = f"https://business.facebook.com/latest/reels_composer?asset_id={DEFAULT_ASSET_ID}"
+                _PUB_JOB["stage"] = f"Opening Reels Composer for {target_page_name} in Brave..."
+                url = f"https://business.facebook.com/latest/reels_composer?asset_id={target_aid}"
                 _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG, "url": url}, timeout=10.0)
                 time.sleep(5.5)
 
@@ -441,13 +458,13 @@ def start_publish_job(
                     snap = _snap()
 
                 block3_closer.assert_brave_valid(snap)
-                verified_aid = block3_closer.verify_asset_id(snap, DEFAULT_ASSET_ID)
+                verified_aid = block3_closer.verify_asset_id(snap, target_aid)
                 els = snap.get("elements") or []
 
-                # STRICT PAGE-LOCK: Verify 'Sofía Bienestar' appears in Post to / header
-                has_page = any(DEFAULT_PAGE_NAME.lower() in (e.get("label") or "").lower() for e in els)
+                # STRICT PAGE-LOCK: Verify target page name appears in Post to / header
+                has_page = any(target_page_name.lower() in (e.get("label") or "").lower() for e in els)
                 if not has_page:
-                    raise block3_closer.CloserSafetyAbort(f"PAGE-LOCK ABORT: '{DEFAULT_PAGE_NAME}' not confirmed in Reels Composer")
+                    raise block3_closer.CloserSafetyAbort(f"PAGE-LOCK ABORT: '{target_page_name}' not confirmed in Reels Composer")
 
                 # 1. Paste compliant Spanish caption into 'Let viewers know what your reel is about'
                 _PUB_JOB["stage"] = "Pasting compliant #ad Spanish caption..."
@@ -471,15 +488,39 @@ def start_publish_job(
 
                 picker_snap = _snap()
                 p_els = picker_snap.get("elements") or []
-                # Look for exact filename (stem or full name) or first selectable video item in Android picker
+                # If Android Photo Picker opened, switch to More -> Browse... (DocumentsUI) to select exact filename deterministically
+                if "photopicker" in (picker_snap.get("package") or "").lower():
+                    more_ref = _find_ref(p_els, role="button", exact="More")
+                    if more_ref:
+                        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": more_ref}, timeout=10.0)
+                        time.sleep(1.0)
+                        sm = _snap()
+                        br_ref = _find_ref(sm.get("elements") or [], role="button", contains="Browse")
+                        if br_ref:
+                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": br_ref}, timeout=10.0)
+                            time.sleep(1.8)
+                            picker_snap = _snap()
+                            p_els = picker_snap.get("elements") or []
+
+                # Prefer exact filename item_root tile in DocumentsUI, then fallback to filename/video match
+                tile_ref = next(
+                    (
+                        f"@{e['ref']}"
+                        for e in p_els
+                        if (staged.name in (e.get("label") or "") or staged.stem[:24] in (e.get("label") or ""))
+                        and e.get("resource_id") == "item_root"
+                    ),
+                    None,
+                )
                 pick_ref = (
-                    _find_ref(p_els, contains=staged.name)
+                    tile_ref
+                    or _find_ref(p_els, contains=staged.name)
                     or _find_ref(p_els, contains=staged.stem[:24])
-                    or _find_ref(p_els, role="button", contains="video")
+                    or _find_ref(p_els, role="button", contains="Video taken on")
                 )
                 if pick_ref:
                     _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": pick_ref}, timeout=10.0)
-                    time.sleep(2.0)
+                    time.sleep(2.5)
                     # Some Android pickers show a 'Done' / 'Select' / 'Add' confirmation button
                     p2 = _snap()
                     done_ref = (
@@ -573,10 +614,10 @@ def start_publish_job(
                 _PUB_JOB.update({
                     "running": False,
                     "state": "done",
-                    "stage": f"Published '{filename}' to {DEFAULT_PAGE_NAME}!",
+                    "stage": f"Published '{filename}' to {target_page_name}!",
                     "finished_at": time.time(),
                 })
-                log("ok", f"Block 7 PUBLISHED Reel '{filename}' to {DEFAULT_PAGE_NAME} (ai_label={ai_label_set})")
+                log("ok", f"Block 7 PUBLISHED Reel '{filename}' to {target_page_name} (ai_label={ai_label_set})")
         except Exception as e:
             _PUB_JOB.update({
                 "running": False,
@@ -608,7 +649,7 @@ def auto_publisher_daemon_loop(on_event: Any = None) -> None:
                     if rates["allowed"] and not busy:
                         due["status"] = "publishing"
                         save_schedule(items)
-                        res = start_publish_job(filename=due["filename"], caption=due["caption"], mode="publish_now", on_event=on_event)
+                        res = start_publish_job(filename=due["filename"], caption=due["caption"], mode="publish_now", page_key=str(due.get("page_key") or ""), on_event=on_event)
                         if res.get("started"):
                             while _PUB_JOB["running"]:
                                 time.sleep(2.0)

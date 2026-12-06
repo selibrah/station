@@ -1247,9 +1247,10 @@
   document.getElementById('btn-retry-conn').addEventListener('click', () => refreshRuntime(true, false));
   document.getElementById('peek-recheck').addEventListener('click', () => refreshRuntime(true, false));
 
-  // Block 2 Generate & Download (24 cr) with mandatory confirmation & pre-flight lint
+  // Block 2 Generate & Download (24 cr) with mandatory confirmation, pre-flight lint & Persona+Jar Lock
   document.getElementById('b2-btn-gen-flow')?.addEventListener('click', () => {
     const role = document.getElementById('b2-flow-role').value;
+    const page_key = document.getElementById('b2-flow-persona')?.value || 'sofia';
     const spoken_line = document.getElementById('b2-flow-spoken').value.trim();
     const visual_prompt = document.getElementById('b2-flow-visual').value.trim();
     if (!spoken_line || !visual_prompt) {
@@ -1257,15 +1258,15 @@
       return;
     }
     openConfirm(
-      'Generate & Download 9:16 video in Google Flow (24 credits)?',
-      'Runs zero-cost pre-flight linter first. If it passes, S20 FE Chrome will generate a 9:16 8s Omni 1.2 Flash video and download the 720p MP4 automatically.',
+      `Generate Ingredients-locked 9:16 video for ${page_key.toUpperCase()} (24 credits)?`,
+      'Locks the real matte-burgundy Rootation Jar + selected Persona Ingredient (fail-closed: 0 cr spent if Ingredients fail to attach), renders 9:16 8s 720p in Chrome, and returns focus to Brave automatically.',
       'Generate (24 cr)',
       async () => {
         try {
-          const res = await api('POST', 'api/v1/block2/generate-flow', { role, spoken_line, visual_prompt });
+          const res = await api('POST', 'api/v1/block2/generate-flow', { role, page_key, spoken_line, visual_prompt });
           renderBlock2(res.block2);
           if (res.result.ok) {
-            notify('Flow generation started on S20 FE (~45–60s)');
+            notify(`Ingredients-locked Flow started for ${page_key} (~70s)`);
           } else {
             notify(res.result.error || 'Pre-flight lint failed — 0 credits spent');
           }
@@ -3502,6 +3503,100 @@
       tr.children[3].textContent = `${ex.variants_count || 0} arms · ${(ex.top_views || 0).toLocaleString()} top views`;
       eBody.appendChild(tr);
     }
+
+    // Multi-Page Barbell Roster (Sofía + Carlos + Doña Lupita Lab)
+    const pList = document.getElementById('b9-pages-list');
+    if (pList) {
+      const pages = b9.pages || [];
+      const activeCnt = pages.filter((p) => p.enabled && p.asset_id).length;
+      const chip = document.getElementById('b9-pages-active-chip');
+      if (chip) chip.textContent = `${activeCnt} Active`;
+      pList.innerHTML = '';
+      for (const pg of pages) {
+        const div = document.createElement('div');
+        div.className = 'dna-obj-item';
+        const modeChip = pg.mode === 'crazy_lab' ? 'CRAZY LAB' : 'EXPLOIT';
+        div.innerHTML = `
+          <div class="dna-obj-top">
+            <strong style="font-size:13px"></strong>
+            <div style="display:flex;gap:6px;align-items:center">
+              <span class="state-chip ${pg.enabled ? 'ok' : 'warn'}" style="font-size:11px"></span>
+              <input type="checkbox" switch class="b9-page-toggle">
+            </div>
+          </div>
+          <div class="mono" style="font-size:11.5px;color:var(--ink-muted);margin-top:3px"></div>
+          <div class="b9-aid-row" style="display:flex;gap:6px;margin-top:6px;align-items:center"></div>
+        `;
+        div.querySelector('strong').textContent = `${pg.page_name} (${modeChip})`;
+        div.querySelector('.state-chip').textContent = pg.enabled ? 'ACTIVE' : (pg.asset_id ? 'PAUSED' : 'NEED ASSET ID');
+        const sw = div.querySelector('.b9-page-toggle');
+        sw.checked = Boolean(pg.enabled);
+        sw.addEventListener('change', async () => {
+          try {
+            const res = await api('POST', 'api/v1/pages/update', { page_key: pg.page_key, enabled: sw.checked });
+            if (!res.result?.ok) {
+              sw.checked = !sw.checked;
+              notify(res.result?.error || 'Could not update page');
+            } else {
+              renderBlock9(res.block9);
+              notify(`${pg.page_name}: ${sw.checked ? 'ACTIVE' : 'PAUSED'}`);
+            }
+          } catch (err) {
+            sw.checked = !sw.checked;
+            if (err.message !== 'AUTH_REQUIRED') notify(`Page toggle error: ${err.message}`);
+          }
+        });
+        div.querySelector('.mono').textContent = `asset_id: ${pg.asset_id || 'not set'} · ref: ${pg.persona_asset} · ${pg.bio_link}`;
+
+        if (!pg.asset_id) {
+          const row = div.querySelector('.b9-aid-row');
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.className = 'auth-input';
+          inp.style.cssText = 'margin:0;flex:1;font-family:var(--font-mono);font-size:12px;padding:6px 8px';
+          inp.placeholder = 'Paste Facebook Business Suite asset_id...';
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-sm btn-primary';
+          btn.textContent = 'Activate';
+          btn.addEventListener('click', async () => {
+            const aid = inp.value.trim();
+            if (!aid) return notify('Paste numeric asset_id from business.facebook.com/?asset_id=...');
+            try {
+              const res = await api('POST', 'api/v1/pages/update', { page_key: pg.page_key, asset_id: aid, enabled: true });
+              if (res.result?.ok) {
+                renderBlock9(res.block9);
+                notify(`${pg.page_name} ACTIVATED live!`);
+              } else {
+                notify(res.result?.error || 'Invalid asset_id');
+              }
+            } catch (err) {
+              if (err.message !== 'AUTH_REQUIRED') notify(`Activate error: ${err.message}`);
+            }
+          });
+          row.appendChild(inp);
+          row.appendChild(btn);
+        }
+        pList.appendChild(div);
+      }
+    }
+
+    // Doña Lupita Crazy Lab Studio Card
+    const lab = b9.crazy_lab || {};
+    const gChip = document.getElementById('b9-lab-grad-chip');
+    if (gChip) gChip.textContent = `${lab.graduated_genes || 0} graduated`;
+    const lb = lab.last_brief;
+    const lBox = document.getElementById('b9-lab-result');
+    if (lBox && lb && lb.hook) {
+      lBox.hidden = false;
+      document.getElementById('b9-lab-title').textContent = `${lb.title} · ${lb.archetype_label}`;
+      const lc = document.getElementById('b9-lab-lint');
+      lc.textContent = lb.lint?.ok ? `Flow PASS (${lb.lint.word_count}w)` : 'Check words';
+      lc.className = `state-chip ${lb.lint?.ok ? 'ok' : 'warn'}`;
+      document.getElementById('b9-lab-hook').textContent = `“${lb.hook}”`;
+      document.getElementById('b9-lab-visual').textContent = lb.visual_prompt || '';
+      document.getElementById('b9-lab-why').textContent = `Viral trigger: ${lb.why_viral || ''}`;
+    }
   }
 
   async function refreshBlock9(silent = true) {
@@ -3611,6 +3706,57 @@
   document.getElementById('b9-peek-send-b')?.addEventListener('click', () => sendHookToBlock2Flow(latestBlock9?.last_brief?.arm_b_hook, latestBlock9?.last_brief?.visual_prompt));
   document.getElementById('b9-ctrl-send-a')?.addEventListener('click', () => sendHookToBlock2Flow(latestBlock9?.last_brief?.arm_a_hook, latestBlock9?.last_brief?.visual_prompt));
   document.getElementById('b9-ctrl-send-b')?.addEventListener('click', () => sendHookToBlock2Flow(latestBlock9?.last_brief?.arm_b_hook, latestBlock9?.last_brief?.visual_prompt));
+
+  document.getElementById('b9-btn-gen-lab')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      notify('Cooking wild Doña Lupita scenario ($0)...');
+      const res = await api('POST', 'api/v1/block9/crazy-lab-brief', {
+        wild_format: document.getElementById('b9-lab-format')?.value || 'auto',
+        custom_idea: document.getElementById('b9-lab-custom')?.value?.trim() || '',
+        page_key: 'lupita',
+      });
+      renderBlock9(res.block9);
+      if (res.result?.ok) notify(`Crazy Lab ready: ${res.result.title}`);
+      else notify(res.result?.error || 'Crazy Lab error');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Crazy Lab error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('b9-lab-send-flow')?.addEventListener('click', () => {
+    const lb = latestBlock9?.crazy_lab?.last_brief;
+    if (!lb?.hook) return;
+    const perSel = document.getElementById('b2-flow-persona');
+    if (perSel) perSel.value = 'lupita';
+    sendHookToBlock2Flow(lb.hook, lb.visual_prompt);
+  });
+
+  document.getElementById('b9-lab-graduate')?.addEventListener('click', async (e) => {
+    const lb = latestBlock9?.crazy_lab?.last_brief;
+    if (!lb?.hook) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      notify('Graduating winning Lab mechanic to Sofía & Carlos...');
+      const res = await api('POST', 'api/v1/block9/graduate-lab', {
+        title: lb.title,
+        hook: lb.hook,
+        angle: lb.angle,
+        visual_prompt: lb.visual_prompt,
+      });
+      renderBlock9(res.block9);
+      if (res.result?.ok) notify(`GRADUATED -> Sofía & Carlos (${res.result.gene_id})!`);
+      else notify(res.result?.error || 'Graduation failed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Graduate error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
   document.getElementById('block-9-view')?.addEventListener('click', async (e) => {
     const gBtn = e.target.closest('[data-b9-gene]');
     if (!gBtn) return;

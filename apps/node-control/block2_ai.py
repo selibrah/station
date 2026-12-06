@@ -36,6 +36,25 @@ PERSONA_FLOW_ASSETS = {
     "sofia": "02_Persona_Sofia_ES.jpg",
     "carlos": "03_Persona_Carlos_ES.jpg",
     "maya": "04_Persona_Maya_EN.jpg",
+    "lupita": "05_Persona_Lupita_ES.jpg",
+}
+PERSONA_VISUAL_VOICES = {
+    "sofia": (
+        "the exact woman from the attached persona ingredient",
+        "Immediate warm natural US Spanish female voice right on frame one, zero pause",
+    ),
+    "carlos": (
+        "the exact 50-year-old Hispanic man from the attached persona ingredient",
+        "Immediate crisp natural Mexican-American US Spanish male voice right on frame one, zero pause",
+    ),
+    "lupita": (
+        "the exact fiery expressive 67-year-old Mexican-American grandmother from the attached persona ingredient",
+        "Immediate lively hilarious unfiltered Mexican-American abuelita Spanish voice right on frame one, zero pause",
+    ),
+    "maya": (
+        "the exact woman from the attached persona ingredient",
+        "Immediate warm natural American English female voice right on frame one, zero pause",
+    ),
 }
 FLOW_PERSONA_ASSET = os.environ.get(
     "ROOTATION_FLOW_PERSONA_ASSET",
@@ -449,11 +468,15 @@ def build_block2_humanized(pocket: dict[str, Any], flow: dict[str, Any]) -> dict
 
 
 def inspect_product_lock() -> dict[str, Any]:
-    """Verify real Rootation jar & persona reference images are staged on-phone for Ingredients-to-Video."""
+    """Verify real Rootation jar & all persona reference images are staged on-phone for Ingredients-to-Video."""
     jar_p = FLOW_REF_DIR / FLOW_JAR_ASSET
     per_p = FLOW_REF_DIR / FLOW_PERSONA_ASSET
     jar_ok = jar_p.is_file() and jar_p.stat().st_size > 10_000
     per_ok = per_p.is_file() and per_p.stat().st_size > 10_000
+    personas_staged = {
+        k: (FLOW_REF_DIR / fn).is_file() and (FLOW_REF_DIR / fn).stat().st_size > 10_000
+        for k, fn in PERSONA_FLOW_ASSETS.items()
+    }
     return {
         "enforced": True,
         "mode": "FAIL_CLOSED_INGREDIENTS_ONLY",
@@ -463,6 +486,7 @@ def inspect_product_lock() -> dict[str, Any]:
         "jar_staged": jar_ok,
         "persona_asset": FLOW_PERSONA_ASSET,
         "persona_staged": per_ok,
+        "personas_staged": personas_staged,
         "ready": jar_ok and per_ok,
     }
 
@@ -716,18 +740,20 @@ def _ensure_flow_ingredients_attached(required_assets: list[str]) -> int:
     return sum(1 for e in els if e.get("label") == "Ingredient")
 
 
-def build_product_locked_prompt(visual_prompt: str, spoken_line: str) -> str:
-    """Ensure every Flow prompt explicitly grounds the attached matte-burgundy Rootation jar & persona."""
+def build_product_locked_prompt(visual_prompt: str, spoken_line: str, page_key: str = "") -> str:
+    """Ensure every Flow prompt explicitly grounds the attached matte-burgundy Rootation jar & target persona."""
+    pk = (page_key or PAGE_KEY or "sofia").strip().lower()
+    subject_desc, voice_desc = PERSONA_VISUAL_VOICES.get(pk, PERSONA_VISUAL_VOICES["sofia"])
     vis = visual_prompt.strip()
     low = vis.lower()
     if "attached" not in low or "rootation" not in low:
         vis = (
-            "Using the exact woman from the attached persona ingredient holding the exact matte burgundy "
+            f"Using {subject_desc} holding the exact matte burgundy "
             "Rootation Berberine Gummies jar from the attached jar ingredient upright at chest-high upper-frame "
             "level so the white 'rootation' and 'berberine gummies' label stays sharp and readable: "
             + vis
         )
-    return f'{vis} Immediate warm natural US Spanish voice right on frame one, zero pause: "{spoken_line.strip()}"'
+    return f'{vis} {voice_desc}: "{spoken_line.strip()}"'
 
 
 def _flow_generate_worker(full_prompt: str, on_event: Any = None, required_assets: list[str] | None = None) -> None:
@@ -911,27 +937,34 @@ def start_flow_generate_job(
     visual_prompt: str,
     role: str = "hook",
     on_event: Any = None,
+    page_key: str = "",
 ) -> dict[str, Any]:
     lint = lint_flow_prompt(spoken_line=spoken_line, visual_prompt=visual_prompt, role=role)
     if not lint["ok"]:
         return {"ok": False, "error": "Pre-flight lint failed — 0 credits spent", "lint": lint}
 
+    pk = (page_key or PAGE_KEY or "sofia").strip().lower()
+    persona_asset = PERSONA_FLOW_ASSETS.get(pk, FLOW_PERSONA_ASSET)
+    req_assets = [FLOW_JAR_ASSET, persona_asset]
+
     with _FLOW_JOB_LOCK:
         if _FLOW_JOB["running"]:
             return {"ok": False, "error": "A Flow generation job is already running", "job": dict(_FLOW_JOB)}
-        full_prompt = build_product_locked_prompt(visual_prompt, spoken_line)
+        full_prompt = build_product_locked_prompt(visual_prompt, spoken_line, page_key=pk)
         _FLOW_JOB.update({
             "running": True,
             "state": "running",
-            "stage": "Starting Ingredients-locked Google Flow job...",
+            "stage": f"Starting Ingredients-locked Google Flow job ({pk}: {persona_asset} + jar)...",
             "started_at": time.time(),
             "finished_at": 0.0,
             "prompt": full_prompt,
+            "page_key": pk,
+            "required_assets": req_assets,
             "file_path": "",
             "file_size_mb": 0.0,
             "error": "",
         })
 
-    t = threading.Thread(target=_flow_generate_worker, args=(full_prompt, on_event), daemon=True, name="flow-gen-job")
+    t = threading.Thread(target=_flow_generate_worker, args=(full_prompt, on_event, req_assets), daemon=True, name="flow-gen-job")
     t.start()
     return {"ok": True, "lint": lint, "job": get_flow_job()}

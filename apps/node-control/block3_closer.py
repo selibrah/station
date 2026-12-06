@@ -28,6 +28,7 @@ from typing import Any
 
 import block2_ai
 import buyer_memory
+import pages_registry
 
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
 POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
@@ -35,6 +36,24 @@ BRAVE_PKG = os.environ.get("ROOTATION_ANDROID_BROWSER", "com.brave.browser")
 DEFAULT_ASSET_ID = os.environ.get("ROOTATION_ASSET_ID", "1538603465993151")
 DEFAULT_PAGE_NAME = os.environ.get("ROOTATION_PAGE_NAME", "Sofía Bienestar")
 BIO_LINK = os.environ.get("ROOTATION_BIO_LINK", "https://linktw.in/lpsneg")
+_CUR_PAGE: dict[str, Any] | None = None
+_PAGE_ROTATE_IDX = 0
+
+
+def _cur_aid() -> str:
+    return str((_CUR_PAGE or {}).get("asset_id") or DEFAULT_ASSET_ID)
+
+
+def _cur_page() -> str:
+    return str((_CUR_PAGE or {}).get("page_name") or DEFAULT_PAGE_NAME)
+
+
+def _cur_bio() -> str:
+    return str((_CUR_PAGE or {}).get("bio_link") or BIO_LINK)
+
+
+def _cur_voice() -> str:
+    return str((_CUR_PAGE or {}).get("voice_style") or "a warm, authentic US Hispanic wellness creator (45+)")
 STATE_DB = Path(os.environ.get("BRAVE_STATE_DB", str(Path.home() / "rootation-sofia" / "brave_transport.db")))
 CLOSER_PAUSE_FILE = Path(os.environ.get("CLOSER_PAUSE_FILE", str(Path.home() / "rootation" / "monitor" / ".closer_paused")))
 AUTO_CFG_FILE = Path(os.environ.get("CLOSER_AUTO_CFG_FILE", str(Path.home() / "station-node-control" / "data" / "closer_auto.json")))
@@ -272,8 +291,9 @@ def _is_phone_busy_with_chrome_or_locked() -> tuple[bool, str]:
     return False, ""
 
 
-def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False) -> dict[str, Any]:
-    """Execute one safe, bounded autonomous DM Closer sweep inside Brave."""
+def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Execute one safe, bounded autonomous DM Closer sweep inside Brave (supports Multi-Page rotation)."""
+    global _CUR_PAGE
     def log(lvl: str, msg: str) -> None:
         if callable(on_event):
             try:
@@ -296,10 +316,13 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False) -> dict[
 
     sent_buyers: list[str] = []
     skipped_reasons: list[str] = []
+    _CUR_PAGE = page
+    pg_lbl = _cur_page()
     try:
         _AUTO_STATE["running_sweep"] = True
         _AUTO_STATE["state"] = "scanning"
         _AUTO_STATE["current_buyer"] = ""
+        _AUTO_STATE["active_page_name"] = pg_lbl
         _AUTO_STATE["last_error"] = ""
         _AUTO_STATE["sweeps_total"] += 1
 
@@ -402,6 +425,7 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False) -> dict[
         log("warn", f"Auto-Closer error: {str(e)[:140]}")
         return {"ok": False, "error": str(e)[:180], "sent_buyers": sent_buyers}
     finally:
+        _CUR_PAGE = None
         _AUTO_STATE["running_sweep"] = False
         _AUTO_STATE["current_buyer"] = ""
         _AUTO_STATE["last_sweep_ts"] = time.time()
@@ -432,7 +456,8 @@ def get_auto_status() -> dict[str, Any]:
 
 
 def auto_closer_daemon_loop(on_event: Any = None) -> None:
-    """24/7 background thread on S20 FE: sleeps when paused, wakes every sweep_interval_sec when active."""
+    """24/7 background thread on S20 FE: rotates cleanly across all enabled pages (Sofía, Carlos, Doña Lupita)."""
+    global _PAGE_ROTATE_IDX
     time.sleep(12.0)
     while True:
         try:
@@ -445,7 +470,10 @@ def auto_closer_daemon_loop(on_event: Any = None) -> None:
             if _AUTO_STATE["next_sweep_ts"] == 0.0:
                 _AUTO_STATE["next_sweep_ts"] = now + 10.0
             if now >= _AUTO_STATE["next_sweep_ts"]:
-                run_auto_closer_sweep(on_event=on_event, force=False)
+                active_pages = pages_registry.get_active_pages()
+                pg = active_pages[_PAGE_ROTATE_IDX % len(active_pages)]
+                _PAGE_ROTATE_IDX += 1
+                run_auto_closer_sweep(on_event=on_event, force=False, page=pg)
             else:
                 time.sleep(5.0)
         except Exception:
@@ -643,7 +671,7 @@ def verify_header_lock(thread: dict[str, Any], expected_buyer: str, expected_pre
 
 def _snap_brave(ensure_open: bool = False, navigate_inbox: bool = False) -> dict[str, Any]:
     if navigate_inbox:
-        url = f"https://business.facebook.com/latest/inbox/all?asset_id={DEFAULT_ASSET_ID}"
+        url = f"https://business.facebook.com/latest/inbox/all?asset_id={_cur_aid()}"
         _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG, "url": url}, timeout=10.0)
         time.sleep(2.5)
     elif ensure_open:
@@ -654,13 +682,15 @@ def _snap_brave(ensure_open: bool = False, navigate_inbox: bool = False) -> dict
 
 
 def scan_brave_inbox(ensure_open: bool = True) -> dict[str, Any]:
+    aid = _cur_aid()
+    pname = _cur_page()
     snap = _snap_brave(ensure_open=ensure_open, navigate_inbox=False)
     url = extract_url_bar(snap) if snap.get("ok") else ""
     on_sofia_inbox = (
         snap.get("ok")
         and (snap.get("package") or "").lower() == BRAVE_PKG
         and "business.facebook.com/latest/inbox" in url
-        and DEFAULT_ASSET_ID[:12] in url
+        and aid[:12] in url
     )
     if ensure_open and not on_sofia_inbox:
         snap = _snap_brave(navigate_inbox=True)
@@ -674,10 +704,10 @@ def scan_brave_inbox(ensure_open: bool = True) -> dict[str, Any]:
             snap = _snap_brave(ensure_open=False)
 
     assert_brave_valid(snap)
-    verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
+    verified_aid = verify_asset_id(snap, aid)
     rates = get_rate_stats("direct_dm")
     threads = parse_inbox_threads(snap, rates["recent_buyers_24h"])
-    active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
+    active = parse_active_thread(snap, pname)
 
     # If Brave is showing a single-thread view (0 inbox rows), swipe right once; if still 0, navigate to clean inbox/all URL
     if not threads:
@@ -698,7 +728,7 @@ def scan_brave_inbox(ensure_open: bool = True) -> dict[str, Any]:
             time.sleep(1.5)
             snap = _snap_brave(ensure_open=False)
         assert_brave_valid(snap)
-        verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
+        verified_aid = verify_asset_id(snap, aid)
 
     # Enrich each scanned lead with persistent Buyer Memory, Recurring Persona & Human-Takeover Auto-Mute
     enriched_threads: list[dict[str, Any]] = []
@@ -772,11 +802,11 @@ def enrich_active_buyer_profile(buyer: str) -> dict[str, Any]:
 
     snap = _snap_brave(ensure_open=False)
     assert_brave_valid(snap)
-    verify_asset_id(snap, DEFAULT_ASSET_ID)
+    verify_asset_id(snap, _cur_aid())
     _CLOSER_CACHE["last_enrich_ts"] = now
 
     bio = extract_profile_sidebar_bio(snap, buyer)
-    active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
+    active = parse_active_thread(snap, _cur_page())
     prof = buyer_memory.ingest_buyer_touchpoint(
         buyer,
         inbound_messages=active.get("buyer_messages") or [],
@@ -800,7 +830,9 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
     if (snap.get("package") or "").lower() != BRAVE_PKG:
         snap = _snap_brave(ensure_open=True)
     assert_brave_valid(snap)
-    verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
+    aid = _cur_aid()
+    pname = _cur_page()
+    verified_aid = verify_asset_id(snap, aid)
 
     # Tap buyer thread and verify Header-Lock (with 1 automatic clean-reload retry if a new message shifted rows mid-tap)
     locked_buyer = ""
@@ -814,15 +846,15 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
             time.sleep(2.0)
             snap = _snap_brave(ensure_open=False)
             assert_brave_valid(snap)
-            verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
+            verified_aid = verify_asset_id(snap, aid)
 
-        active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
+        active = parse_active_thread(snap, pname)
         if not active["reply_ref"] and not active["buyer_messages"]:
             _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "left"}, timeout=6.0)
             time.sleep(0.9)
             snap = _snap_brave(ensure_open=False)
             assert_brave_valid(snap)
-            active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
+            active = parse_active_thread(snap, pname)
 
         try:
             locked_buyer = verify_header_lock(active, target_buyer, expected_preview=preview)
@@ -839,7 +871,7 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
                     time.sleep(1.5)
                     snap = _snap_brave(ensure_open=False)
                 assert_brave_valid(snap)
-                verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
+                verified_aid = verify_asset_id(snap, aid)
             else:
                 raise
     # Burst-group all consecutive buyer messages + sidebar bio into persistent Buyer Memory & Persona classifier
@@ -859,15 +891,15 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
     page_block = "\n".join(f"- Sofía already sent: {m}" for m in (active["page_messages"] or [])[-2:]) or "- (none)"
 
     prompt = (
-        f"You are {DEFAULT_PAGE_NAME}, a warm, authentic US Hispanic wellness creator (45+) answering a Messenger DM.\n"
+        f"You are {_cur_page()} ({_cur_voice()}) answering a Messenger DM.\n"
         f"{memory_block}\n\n"
-        f"What Sofía already sent earlier (DO NOT repeat verbatim):\n{page_block}\n"
+        f"What {_cur_page()} already sent earlier (DO NOT repeat verbatim):\n{page_block}\n"
         f"Latest burst of messages from the buyer (reply to ALL points in ONE unified warm message):\n{buyer_block}\n\n"
         "STRICT RULES:\n"
         "1. Reply in natural, friendly US Spanish (2-3 short sentences max, <= 340 chars). Follow the PERSONA PLAYBOOK and OWNER HANDLING PLAYBOOK above.\n"
         "2. NEVER make medical claims AND NEVER write the words 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', or 'insulina' (not even in negation). Frame positively as 'un suplemento diario sin azúcar de berberina con canela de Ceilán (2 gomitas con la cena) para apoyar tu rutina de bienestar'.\n"
         "3. Clarify it is sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, listed in English as 'Rootation Berberine Gummies'; if they mention no credit card, clearly explain Amazon Gift Cards bought with cash at Walmart/Walgreens/CVS/7-Eleven) and we do NOT sell by phone.\n"
-        f"4. Include the official raw URL cleanly (NO Markdown, NO brackets, NO bold asterisks): {BIO_LINK}\n"
+        f"4. Include the official raw URL cleanly (NO Markdown, NO brackets, NO bold asterisks): {_cur_bio()}\n"
         "5. Output ONLY the exact plain-text message to send."
     )
 
@@ -917,8 +949,8 @@ def send_approved_dm(buyer: str, text: str) -> dict[str, Any]:
     # Fresh fail-closed re-verification right before typing/sending!
     snap = _snap_brave(ensure_open=False)
     assert_brave_valid(snap)
-    verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
-    active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
+    verified_aid = verify_asset_id(snap, _cur_aid())
+    active = parse_active_thread(snap, _cur_page())
     cached_preview = ""
     if _CLOSER_CACHE.get("active_draft") and _CLOSER_CACHE["active_draft"].get("header_lock_buyer", "").lower() == buyer.strip().lower():
         msgs = _CLOSER_CACHE["active_draft"].get("buyer_messages") or []

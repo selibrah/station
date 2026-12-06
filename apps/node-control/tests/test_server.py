@@ -525,7 +525,7 @@ class TestNodeControlBlock1(unittest.TestCase):
         db_p = Path(self.tmp.name) / "b7_pub.db"
         conn = block7_publisher.init_publish_db(db_p)
         now = time.time()
-        for idx in range(3):
+        for idx in range(block7_publisher.MAX_REELS_PER_DAY):
             conn.execute(
                 "INSERT INTO published_reels(ts, asset_id, page_name, filename, caption, mode, ai_label_set, verified) VALUES(?,?,?,?,?,?,1,1)",
                 (now - idx * 600, "1538603465993151", "Sofía Bienestar", f"reel_{idx}.mp4", "Hola #ad", "publish_now"),
@@ -533,7 +533,7 @@ class TestNodeControlBlock1(unittest.TestCase):
         conn.commit()
         conn.close()
         rates = block7_publisher.get_publish_rates(db_p)
-        self.assertEqual(rates["day_count"], 3)
+        self.assertEqual(rates["day_count"], block7_publisher.MAX_REELS_PER_DAY)
         self.assertFalse(rates["allowed"])
 
     def test_block8_meta_overview_parser_funnel_and_history(self):
@@ -840,6 +840,43 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertTrue(lock_info["enforced"])
         self.assertEqual(lock_info["mode"], "FAIL_CLOSED_INGREDIENTS_ONLY")
         self.assertEqual(lock_info["jar_asset"], "01_Rootation_Jar_Official.jpg")
+
+    def test_multipage_registry_and_crazy_lab_graduation(self):
+        import pages_registry
+        import block9_strategist
+
+        pf = Path(self.tmp.name) / "pages.json"
+        pages = pages_registry.load_pages(pf)
+        self.assertEqual([p["page_key"] for p in pages], ["sofia", "carlos", "lupita"])
+        active = pages_registry.get_active_pages(pf)
+        self.assertEqual([p["page_key"] for p in active], ["sofia", "carlos"])
+
+        # Enabling Lupita without asset_id fails closed; setting valid asset_id auto-enables
+        bad = pages_registry.update_page("lupita", {"enabled": True}, pages_file=pf)
+        self.assertFalse(bad["ok"])
+        ok = pages_registry.update_page("lupita", {"asset_id": "1999888777666555"}, pages_file=pf)
+        self.assertTrue(ok["ok"])
+        self.assertTrue(ok["page"]["enabled"])
+        self.assertEqual(len(pages_registry.get_active_pages(pf)), 3)
+
+        # Filename page inference
+        self.assertEqual(pages_registry.infer_page_key_from_filename("EXP007_Carlos_Arm1_Costco100_Bio150.mp4"), "carlos")
+        self.assertEqual(pages_registry.infer_page_key_from_filename("LUPITA_Lab_Telenovela.mp4"), "lupita")
+
+        # Crazy Lab graduation promotes WINNING gene + creates Sofía & Carlos experiments
+        go_f = Path(self.tmp.name) / "genes.json"
+        ce_f = Path(self.tmp.name) / "exps.json"
+        grad = block9_strategist.graduate_lab_winner(
+            title="10 PM Fridge Ambush",
+            hook="¡Mija, suelta ese pan dulce a las diez! Mejor toma dos gomitas.",
+            angle="Midnight Fridge Ambush",
+            gene_overrides_file=go_f,
+            custom_exps_file=ce_f,
+        )
+        self.assertTrue(grad["ok"])
+        self.assertTrue(grad["gene_id"].startswith("lab_graduated::"))
+        self.assertIn("[Graduated -> Sofía]", grad["sofia_exp"]["title"])
+        self.assertIn("[Graduated -> Carlos]", grad["carlos_exp"]["title"])
 
 
 if __name__ == "__main__":
