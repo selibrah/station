@@ -42,9 +42,10 @@ import block6_factory
 import block7_publisher
 import block8_insights
 import block9_strategist
+import block10_safety
 import buyer_memory
 
-APP_VERSION = "1.10.1-block9-autopilot"
+APP_VERSION = "1.11.0-block10-safety"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1123,7 +1124,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9]})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1182,6 +1183,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, block9_strategist.collect_block9_status())
+            return
+        if path == "/api/v1/block10/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block10_safety.collect_block10_status(collect_runtime_snapshot(False)))
             return
         if path == "/api/v1/block6/thumb":
             if not self._require_auth():
@@ -1656,6 +1662,33 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             t.start()
             time.sleep(0.15)
             self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True, "dry_run": dry_run}, "block9": block9_strategist.collect_block9_status()})
+            return
+        if path == "/api/v1/block10/emergency-stop":
+            res = block10_safety.emergency_stop_all(
+                reason=str(body.get("reason") or "Manual Emergency Kill-Switch"),
+                on_event=append_event,
+            )
+            self._send_json(HTTPStatus.OK, {"result": res, "block10": block10_safety.collect_block10_status(collect_runtime_snapshot(False))})
+            return
+        if path == "/api/v1/block10/resume-all":
+            res = block10_safety.resume_all_loops(
+                include_autopilot=bool(body.get("include_autopilot", True)),
+                on_event=append_event,
+            )
+            self._send_json(HTTPStatus.OK, {"result": res, "block10": block10_safety.collect_block10_status(collect_runtime_snapshot(False))})
+            return
+        if path == "/api/v1/block10/toggle-loop":
+            res = block10_safety.toggle_single_loop(
+                loop_id=str(body.get("loop_id") or ""),
+                enabled=bool(body.get("enabled", False)),
+                on_event=append_event,
+            )
+            self._send_json(HTTPStatus.OK, {"result": res, "block10": block10_safety.collect_block10_status(collect_runtime_snapshot(False))})
+            return
+        if path == "/api/v1/block10/run-audit":
+            res = block10_safety.run_full_safety_audit()
+            append_event("ok" if res["ok"] else "warn", f"Block 10 Safety Audit: {res['passed']}/{res['total']} checks passed ({res['latency_ms']} ms)")
+            self._send_json(HTTPStatus.OK, {"result": res, "block10": block10_safety.collect_block10_status(collect_runtime_snapshot(False))})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})

@@ -103,8 +103,8 @@
             <li><button type="button" class="block-btn" data-block="7"><span>7. Reels Auto-Publisher</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="8"><span>8. Insights &amp; Telemetry</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="9"><span>9. Growth Strategist</span><span class="block-pill">Live</span></button></li>
-            <li class="block-item"><span>10. Safety &amp; Watchdog</span><span class="block-pill">Next</span></li>
-            <li class="block-item"><span>11. Multi-Phone Fleet</span><span class="block-pill">Soon</span></li>
+            <li><button type="button" class="block-btn" data-block="10"><span>10. Safety &amp; Watchdog</span><span class="block-pill">Live</span></button></li>
+            <li class="block-item"><span>11. Multi-Phone Fleet</span><span class="block-pill">Next</span></li>
           </ul>
         </div>
       </div>
@@ -128,6 +128,7 @@
         <button type="button" class="block-strip-btn" data-block="7">7. Auto-Publisher</button>
         <button type="button" class="block-strip-btn" data-block="8">8. Insights</button>
         <button type="button" class="block-strip-btn" data-block="9">9. Strategist</button>
+        <button type="button" class="block-strip-btn" data-block="10">10. Safety</button>
       </nav>
 
       <!-- Top Mode Switcher + Live Sync Indicator -->
@@ -2485,6 +2486,133 @@
           </section>
         </div>
       </div><!-- /block-9-view -->
+
+      <!-- BLOCK 10 CONTAINER: MASTER SAFETY COCKPIT, WATCHDOG & EMERGENCY KILL-SWITCH -->
+      <div id="block-10-view" hidden>
+        <!-- BLOCK 10: EASY PEEK -->
+        <div id="panel-b10-peek" class="peek-wrap">
+          <section class="peek-hero" id="b10-peek-hero">
+            <div class="peek-hero-copy">
+              <span class="status-badge" id="b10-peek-badge">
+                <span class="led" id="b10-peek-led" style="margin-top:0" aria-hidden="true"></span>
+                <span id="b10-peek-badge-text">Checking Safety Shields...</span>
+              </span>
+              <h1 class="peek-verdict" id="b10-peek-verdict">Auditing all 5 autonomous loops &amp; anti-ban ceilings...</h1>
+              <p class="peek-explain" id="b10-peek-explain">One-tap Emergency Kill-Switch, live anti-ban rate gauges, SQLite health, and daemon matrix.</p>
+            </div>
+            <div class="peek-cta-stack">
+              <button type="button" class="btn btn-danger btn-lg" id="b10-peek-kill-btn">Emergency Stop All</button>
+              <button type="button" class="btn btn-primary" id="b10-peek-audit-btn">Run System Audit</button>
+              <button type="button" class="btn btn-sm" id="b10-peek-open-control">Open Safety Cockpit</button>
+            </div>
+          </section>
+
+          <section class="peek-grid" aria-label="Humanized Safety status">
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Composite safety score</span>
+                <span class="state-chip" id="b10-pk-score-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b10-pk-score-human">Calculating live score...</p>
+              <p class="peek-card-why" id="b10-pk-score-why">Tracks locks, caps, thermal sensors, and audit status.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Autonomous 24/7 loops</span>
+                <span class="state-chip" id="b10-pk-loops-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b10-pk-loops-human">Inspecting active daemons...</p>
+              <p class="peek-card-why" id="b10-pk-loops-why">Controls Blocks 3, 4, 7, 8, and 9 from one place.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Anti-ban rate ceilings</span>
+                <span class="state-chip" id="b10-pk-caps-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b10-pk-caps-human">Checking hourly/daily caps...</p>
+              <p class="peek-card-why" id="b10-pk-caps-why">Hard SQLite caps prevent Meta spam flags automatically.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Hardware &amp; VIP alerts</span>
+                <span class="state-chip" id="b10-pk-hardware-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b10-pk-hardware-human">Checking battery, temp &amp; VIPs...</p>
+              <p class="peek-card-why" id="b10-pk-hardware-why">Fail-closed thermal &amp; checkpoint protection across the phone.</p>
+            </article>
+          </section>
+
+          <div class="peek-footer-bar">
+            <span id="b10-peek-footer">Syncing Safety Cockpit...</span>
+            <div class="peek-footer-actions">
+              <button type="button" class="btn btn-sm" id="b10-peek-refresh">Refresh</button>
+              <button type="button" class="btn btn-sm" id="b10-peek-goto-ctrl-2">Daemon Matrix &amp; Audit</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 10: FULL CONTROL & QUICK FIX -->
+        <div id="panel-b10-control" class="control-wrap" hidden>
+          <!-- Master Emergency Kill-Switch Strip -->
+          <section class="panel" aria-labelledby="b10-kill-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b10-kill-heading">Master Kill-Switch &amp; Live System Audit</h2>
+                <span class="panel-sub" id="b10-kill-sub">Instantly halt or resume all 5 autonomous loops across Blocks 3, 4, 7, 8 &amp; 9</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm btn-primary" id="b10-ctrl-audit">Run 6-Point System Audit</button>
+                <button type="button" class="btn btn-sm" id="b10-ctrl-resume">Resume All 5 Loops</button>
+                <button type="button" class="btn btn-sm btn-danger" id="b10-ctrl-kill">EMERGENCY STOP ALL</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Split: 5 Autonomous Daemons Switchboard + Live Anti-Ban Rate Gauges -->
+          <div class="ops-grid">
+            <section class="panel" aria-labelledby="b10-loops-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b10-loops-heading">Autonomous 24/7 Daemons Matrix</h2>
+                  <span class="panel-sub">Toggle any background loop independently on your Galaxy S20 FE</span>
+                </div>
+                <span class="mono" id="b10-brave-lock-pill">Brave Lock: Idle</span>
+              </div>
+              <div class="guard-list" id="b10-loops-list"></div>
+            </section>
+
+            <section class="panel" aria-labelledby="b10-caps-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b10-caps-heading">Live Anti-Ban Rate Ceilings (SQLite)</h2>
+                  <span class="panel-sub">Real-time consumption against hard Meta &amp; budget limits</span>
+                </div>
+                <span class="state-chip ok" id="b10-score-pill">100/100</span>
+              </div>
+              <div class="tool-body">
+                <div class="dna-bars" id="b10-rate-bars"></div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Zero-Trust 6-Point System Audit Results -->
+          <section class="panel" aria-labelledby="b10-audit-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b10-audit-heading">Zero-Trust System Audit (Endpoints, SQLite, Storage &amp; 150% Link)</h2>
+                <span class="panel-sub" id="b10-audit-sub">Tap Run 6-Point System Audit to probe live health across every subsystem</span>
+              </div>
+              <span class="state-chip ok" id="b10-audit-chip">—</span>
+            </div>
+            <div class="tool-body">
+              <div class="dna-obj-list" id="b10-audit-checks"></div>
+            </div>
+          </section>
+        </div>
+      </div><!-- /block-10-view -->
     </main>
   </div>
 

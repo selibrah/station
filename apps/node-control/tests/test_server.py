@@ -673,6 +673,39 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertFalse(ok_cr_cap)
         self.assertIn("credit cap", reason2)
 
+    def test_block10_safety_score_and_halt_state(self):
+        import block10_safety
+
+        safe = block10_safety.compute_safety_score(
+            halted=False,
+            rates=[{"name": "DM", "allowed": True, "value": "2/12"}],
+            vip_count=0,
+            audit={"passed": 6, "total": 6},
+            runtime_level="ok",
+        )
+        self.assertEqual(safe["score"], 100)
+        self.assertEqual(safe["threat"], "SAFE")
+
+        halted = block10_safety.compute_safety_score(
+            halted=True,
+            rates=[],
+            vip_count=0,
+            audit=None,
+            runtime_level="ok",
+        )
+        self.assertEqual(halted["score"], 0)
+        self.assertEqual(halted["threat"], "HALTED")
+
+        warn = block10_safety.compute_safety_score(
+            halted=False,
+            rates=[{"name": "C2DM", "allowed": False, "value": "6/6"}],
+            vip_count=2,
+            audit={"passed": 5, "total": 6},
+            runtime_level="warn",
+        )
+        self.assertLess(warn["score"], 85)
+        self.assertIn(warn["threat"], ("CAUTION", "ALERT"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""
+block10_safety.py — Block 10: Master Safety Cockpit, Watchdog, Kill-Switch & Monitor Consolidation
+
+Unifies ALL safety invariants, anti-ban ceilings, daemon switches, hardware/thermal guards,
+SQLite integrity checks, and 1-tap Emergency Kill-Switch across Blocks 1–9 on the Galaxy S20 FE.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import block2_ai
+import block3_closer
+import block4_comments
+import block5_links
+import block7_publisher
+import block8_insights
+import block9_strategist
+import buyer_memory
+
+DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
+SAFETY_STATE_FILE = DATA_DIR / "block10_safety_state.json"
+PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
+POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
+LEGACY_MONITOR_URL = os.environ.get("ROOTATION_MONITOR_URL", "http://127.0.0.1:8787").rstrip("/")
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        pass
+    return default
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _probe_http(url: str, timeout: float = 3.0) -> tuple[bool, float, Any]:
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            ms = round((time.monotonic() - t0) * 1000, 1)
+            try:
+                return True, ms, json.loads(raw)
+            except Exception:
+                return True, ms, raw[:120]
+    except Exception as e:
+        return False, round((time.monotonic() - t0) * 1000, 1), str(e)[:120]
+
+
+def load_safety_state(state_file: Path | None = None) -> dict[str, Any]:
+    raw = _read_json(state_file or SAFETY_STATE_FILE, {})
+    if not isinstance(raw, dict):
+        raw = {}
+    return {
+        "emergency_halted": bool(raw.get("emergency_halted", False)),
+        "halt_reason": str(raw.get("halt_reason") or ""),
+        "halt_ts": float(raw.get("halt_ts") or 0.0),
+        "last_audit": raw.get("last_audit"),
+    }
+
+
+def save_safety_state(updates: dict[str, Any], state_file: Path | None = None) -> dict[str, Any]:
+    cur = load_safety_state(state_file)
+    cur.update(updates)
+    _write_json(state_file or SAFETY_STATE_FILE, cur)
+    return cur
+
+
+def emergency_stop_all(reason: str = "Manual Emergency Kill-Switch activated", *, on_event: Any = None, state_file: Path | None = None) -> dict[str, Any]:
+    """Atomically pause ALL 5 autonomous loops across Blocks 3, 4, 7, 8, and 9."""
+    block3_closer.set_closer_paused(True)
+    block4_comments.set_comments_paused(True)
+    block7_publisher.save_config({"scheduler_paused": True})
+    block8_insights.save_config({"auto_sync_enabled": False})
+    block9_strategist.save_autopilot_config({"enabled": False})
+    st = save_safety_state(
+        {"emergency_halted": True, "halt_reason": reason[:160], "halt_ts": time.time()},
+        state_file=state_file,
+    )
+    if callable(on_event):
+        try:
+            on_event("fault", f"EMERGENCY KILL-SWITCH: All 5 autonomous loops PAUSED ({reason})")
+        except Exception:
+            pass
+    return {"ok": True, "halted": True, "state": st}
+
+
+def resume_all_loops(*, include_autopilot: bool = True, on_event: Any = None, state_file: Path | None = None) -> dict[str, Any]:
+    """Safely resume all autonomous loops and clear Emergency Halt flag."""
+    block3_closer.set_closer_paused(False)
+    block4_comments.set_comments_paused(False)
+    block7_publisher.save_config({"scheduler_paused": False})
+    block8_insights.save_config({"auto_sync_enabled": True})
+    if include_autopilot:
+        block9_strategist.save_autopilot_config({"enabled": True})
+    st = save_safety_state({"emergency_halted": False, "halt_reason": "", "halt_ts": 0.0}, state_file=state_file)
+    if callable(on_event):
+        try:
+            on_event("ok", f"Safety Cockpit RESUMED autonomous loops (autopilot={include_autopilot})")
+        except Exception:
+            pass
+    return {"ok": True, "halted": False, "state": st}
+
+
+def toggle_single_loop(loop_id: str, enabled: bool, *, on_event: Any = None) -> dict[str, Any]:
+    lid = (loop_id or "").strip().lower()
+    en = bool(enabled)
+    if lid == "block3_dm":
+        block3_closer.set_closer_paused(not en)
+    elif lid == "block4_comments":
+        block4_comments.set_comments_paused(not en)
+    elif lid == "block7_scheduler":
+        block7_publisher.save_config({"scheduler_paused": not en})
+    elif lid == "block8_telemetry":
+        block8_insights.save_config({"auto_sync_enabled": en})
+    elif lid == "block9_autopilot":
+        block9_strategist.save_autopilot_config({"enabled": en})
+    else:
+        return {"ok": False, "error": f"Unknown loop_id: {loop_id}"}
+
+    if en:
+        save_safety_state({"emergency_halted": False, "halt_reason": ""})
+    if callable(on_event):
+        try:
+            on_event("ok" if en else "warn", f"Block 10 Safety Cockpit set {lid} -> {'ACTIVE' if en else 'PAUSED'}")
+        except Exception:
+            pass
+    return {"ok": True, "loop_id": lid, "enabled": en}
+
+
+def run_full_safety_audit(*, state_file: Path | None = None, db_path: Path | None = None) -> dict[str, Any]:
+    """Execute a live zero-trust system audit across hardware, endpoints, SQLite integrity, disk, and 150% link."""
+    t0 = time.monotonic()
+    checks: list[dict[str, Any]] = []
+
+    # 1. Phone Station APK & Accessibility
+    ps_ok, ps_ms, ps_data = _probe_http(f"{PHONE_STATION_URL}/ping", timeout=3.0)
+    a11y_ok = bool(ps_ok and isinstance(ps_data, dict) and ps_data.get("a11y_connected"))
+    unlocked = bool(ps_ok and isinstance(ps_data, dict) and not ps_data.get("device_locked"))
+    checks.append({
+        "id": "phone_station",
+        "name": "Phone Station APK & Accessibility",
+        "ok": ps_ok and a11y_ok and unlocked,
+        "detail": f"{ps_ms}ms · A11y={'ON' if a11y_ok else 'OFF'} · {'Unlocked' if unlocked else 'LOCKED'}" if ps_ok else "Unreachable",
+    })
+
+    # 2. Pocket Station AI ($0 cookies)
+    ai_ok, ai_ms, ai_data = _probe_http(f"{POCKET_AI_URL}/health", timeout=3.0)
+    ck_ok = bool(ai_ok and isinstance(ai_data, dict) and ai_data.get("cookies_ready"))
+    checks.append({
+        "id": "pocket_ai",
+        "name": "Pocket Station AI (:19830 · $0)",
+        "ok": ai_ok and ck_ok,
+        "detail": f"{ai_ms}ms · cookies={'ready' if ck_ok else 'missing'}" if ai_ok else "Unreachable",
+    })
+
+    # 3. SQLite DB Integrity (PRAGMA quick_check)
+    db_ok = False
+    db_detail = ""
+    try:
+        conn = block3_closer.init_db(db_path)
+        res = conn.execute("PRAGMA quick_check").fetchone()
+        conn.close()
+        db_ok = bool(res and str(res[0]).lower() == "ok")
+        db_detail = "PRAGMA quick_check: ok" if db_ok else str(res)
+    except Exception as e:
+        db_detail = str(e)[:80]
+    checks.append({"id": "sqlite", "name": "SQLite Database Integrity", "ok": db_ok, "detail": db_detail})
+
+    # 4. Phone Storage Free Space
+    try:
+        du = shutil.disk_usage(str(DATA_DIR))
+        free_gb = round(du.free / (1024**3), 2)
+        disk_ok = free_gb >= 2.0
+        disk_detail = f"{free_gb} GB free"
+    except Exception:
+        disk_ok, disk_detail = True, "n/a"
+    checks.append({"id": "storage", "name": "On-Phone Storage Headroom", "ok": disk_ok, "detail": disk_detail})
+
+    # 5. Primary 150% Bio Link Live Check
+    lnk = block5_links.verify_shortlink_health(block5_links.PRIMARY_BIO_URL, timeout=8.0)
+    checks.append({
+        "id": "bio_link",
+        "name": "150% Bio Deep-Link (lpsneg)",
+        "ok": bool(lnk.get("ok")),
+        "detail": f"HTTP {lnk.get('status')} · {lnk.get('latency_ms')}ms" if lnk.get("ok") else (lnk.get("error") or "Failed"),
+    })
+
+    # 6. Legacy Monitor :8787 check (informational)
+    mon_ok, mon_ms, _ = _probe_http(f"{LEGACY_MONITOR_URL}/api/status", timeout=2.0)
+    checks.append({
+        "id": "legacy_monitor",
+        "name": "Legacy Rootation Monitor (:8787)",
+        "ok": True,  # Consolidated into Node Control :19840; informational only
+        "detail": f"Online ({mon_ms}ms) — consolidated in Node Control" if mon_ok else "Retired / consolidated into :19840",
+    })
+
+    passed = sum(1 for c in checks if c["ok"])
+    audit = {
+        "ok": passed == len(checks),
+        "ts": time.time(),
+        "time_human": time.strftime("%m-%d %H:%M:%S", time.localtime()),
+        "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+        "passed": passed,
+        "total": len(checks),
+        "checks": checks,
+    }
+    save_safety_state({"last_audit": audit}, state_file=state_file)
+    return audit
+
+
+def compute_safety_score(
+    *,
+    halted: bool,
+    rates: list[dict[str, Any]],
+    vip_count: int,
+    audit: dict[str, Any] | None,
+    runtime_level: str = "ok",
+) -> dict[str, Any]:
+    """Deterministic 0..100 Safety Score & Threat Verdict."""
+    score = 100
+    notes: list[str] = []
+    if halted:
+        return {"score": 0, "threat": "HALTED", "level": "fault", "notes": ["Emergency Kill-Switch active — all automation paused"]}
+    if runtime_level == "fault":
+        score -= 35
+        notes.append("Hardware/Brave runtime fault active")
+    elif runtime_level == "warn":
+        score -= 10
+        notes.append("Runtime notice active (check Block 1)")
+
+    for r in rates:
+        if not r.get("allowed", True):
+            score -= 10
+            notes.append(f"{r['name']} ceiling reached ({r['value']})")
+
+    if vip_count > 0:
+        score -= min(15, vip_count * 5)
+        notes.append(f"{vip_count} VIP/Complaint alert(s) waiting for owner review")
+
+    if audit and audit.get("total"):
+        failed = int(audit["total"]) - int(audit.get("passed") or 0)
+        if failed > 0:
+            score -= failed * 15
+            notes.append(f"{failed} safety audit check(s) failed")
+
+    score = max(0, min(100, score))
+    level = "ok" if score >= 85 else ("warn" if score >= 60 else "fault")
+    threat = "SAFE" if score >= 85 else ("CAUTION" if score >= 60 else "ALERT")
+    return {"score": score, "threat": threat, "level": level, "notes": notes}
+
+
+def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, state_file: Path | None = None, db_path: Path | None = None) -> dict[str, Any]:
+    st = load_safety_state(state_file)
+    b3_auto = block3_closer.get_auto_status()
+    b3_rate = block3_closer.get_rate_stats("direct_dm", db_path=db_path)
+    b4_auto = block4_comments.get_auto_status()
+    b4_rate = block4_comments.get_comment_rates(db_path=db_path)
+    b7_cfg = block7_publisher.load_config()
+    b7_rate = block7_publisher.get_publish_rates(db_path=db_path)
+    b8_cfg = block8_insights.load_config()
+    b9_ap = block9_strategist.get_autopilot_status()
+    dna = buyer_memory.build_clientele_dna(db_path=db_path)
+    ledger = block2_ai.inspect_flow_ledger()
+
+    loops = [
+        {
+            "id": "block3_dm",
+            "name": "Block 3 · 24/7 DM Auto-Closer",
+            "enabled": not b3_auto["paused"],
+            "running": bool(b3_auto["running_sweep"]),
+            "cadence": f"Every {b3_auto['config']['sweep_interval_sec']//60}m (max {b3_auto['config']['max_per_sweep']}/sweep)",
+            "summary": b3_auto.get("last_summary") or "Ready",
+        },
+        {
+            "id": "block4_comments",
+            "name": "Block 4 · 24/7 Anti-Ban Comments & C2DM",
+            "enabled": not b4_auto["paused"],
+            "running": bool(b4_auto["running_sweep"]),
+            "cadence": f"Every {b4_auto['config']['sweep_interval_sec']//60}m (max {b4_auto['config']['max_per_sweep']}/sweep)",
+            "summary": b4_auto.get("last_summary") or "Ready",
+        },
+        {
+            "id": "block7_scheduler",
+            "name": "Block 7 · US Prime-Time Reels Scheduler",
+            "enabled": not b7_cfg["scheduler_paused"],
+            "running": False,
+            "cadence": "12:00 PM & 7:30 PM EST slots",
+            "summary": f"{len([x for x in block7_publisher.load_schedule() if x.get('status') == 'scheduled'])} Reels queued",
+        },
+        {
+            "id": "block8_telemetry",
+            "name": "Block 8 · Unified Telemetry Auto-Sync",
+            "enabled": bool(b8_cfg["auto_sync_enabled"]),
+            "running": bool(block8_insights._SYNC_STATE.get("running")),
+            "cadence": f"Every {b8_cfg['interval_sec']//3600}h",
+            "summary": f"Syncs completed: {block8_insights._SYNC_STATE.get('syncs_total', 0)}",
+        },
+        {
+            "id": "block9_autopilot",
+            "name": "Block 9 · Full Autonomous Reels Autopilot",
+            "enabled": bool(b9_ap["enabled"]),
+            "running": bool(b9_ap["running"]),
+            "cadence": f"Cap {b9_ap['config']['max_reels_per_day']} Reel / {b9_ap['config']['max_credits_per_day']} cr/day",
+            "summary": b9_ap.get("stage_detail") or "Standing by",
+        },
+    ]
+
+    c2 = b4_rate["c2dm"]
+    pb = b4_rate["public_comment"]
+    ap_u = b9_ap["usage"]
+    ap_c = b9_ap["config"]
+    rate_gauges = [
+        {"name": "Direct Messenger DMs (hr)", "used": b3_rate["hr_count"], "max": b3_rate["max_hr"], "value": f"{b3_rate['hr_count']}/{b3_rate['max_hr']} hr ({b3_rate['day_count']}/{b3_rate['max_day']} day)", "allowed": b3_rate["allowed"]},
+        {"name": "Cold Comment-to-DM / C2DM (hr)", "used": c2["hr_count"], "max": c2["max_hr"], "value": f"{c2['hr_count']}/{c2['max_hr']} hr ({c2['day_count']}/{c2['max_day']} day)", "allowed": c2["allowed"]},
+        {"name": "Public 0-Link Comments (hr)", "used": pb["hr_count"], "max": pb["max_hr"], "value": f"{pb['hr_count']}/{pb['max_hr']} hr ({pb['day_count']}/{pb['max_day']} day)", "allowed": pb["allowed"]},
+        {"name": "Reels Published (day)", "used": b7_rate["day_count"], "max": b7_rate["max_day"], "value": f"{b7_rate['day_count']}/{b7_rate['max_day']} day", "allowed": b7_rate["allowed"]},
+        {"name": "Autopilot Flow Credits (day)", "used": ap_u["credits_24h"], "max": ap_c["max_credits_per_day"], "value": f"{ap_u['credits_24h']}/{ap_c['max_credits_per_day']} cr (Bal {ledger.get('live_balance', 0):,} cr)", "allowed": (ap_u["credits_24h"] + 24) <= ap_c["max_credits_per_day"]},
+    ]
+
+    rt_level = ((runtime_snapshot or {}).get("humanized") or {}).get("level") or "ok"
+    vip_alerts = dna.get("vip_alerts") or []
+    score_info = compute_safety_score(
+        halted=st["emergency_halted"],
+        rates=rate_gauges,
+        vip_count=len(vip_alerts),
+        audit=st.get("last_audit"),
+        runtime_level=rt_level,
+    )
+
+    active_loops = sum(1 for l in loops if l["enabled"])
+    brave_busy = block3_closer._BRAVE_LOCK.locked()
+    batt = ((runtime_snapshot or {}).get("hardware") or {}).get("battery") or {}
+
+    c_score = {
+        "chip": f"{score_info['score']}/100 · {score_info['threat']}",
+        "level": score_info["level"],
+        "headline": "All anti-ban shields, locks & hardware sensors are healthy." if score_info["level"] == "ok" else ("; ".join(score_info["notes"]) or "Check Safety Cockpit"),
+        "detail": f"Brave shared lock: {'ACTIVE' if brave_busy else 'Idle'} · 0% Mac Facebook footprint.",
+    }
+    c_loops = {
+        "chip": f"{active_loops}/{len(loops)} active",
+        "level": "fault" if st["emergency_halted"] else ("ok" if active_loops > 0 else "warn"),
+        "headline": f"{active_loops} of {len(loops)} autonomous 24/7 loops currently active." if not st["emergency_halted"] else "EMERGENCY HALT ACTIVE — all 5 loops paused.",
+        "detail": "Toggle any individual daemon or use the 1-tap Emergency Kill-Switch.",
+    }
+    c_caps = {
+        "chip": "All within cap" if all(g["allowed"] for g in rate_gauges) else "Cap resting",
+        "level": "ok" if all(g["allowed"] for g in rate_gauges) else "warn",
+        "headline": f"DM {b3_rate['hr_count']}/12 · C2DM {c2['hr_count']}/6 · Pub {pb['hr_count']}/15 · Reels {b7_rate['day_count']}/3.",
+        "detail": "SQLite ceilings physically block bursts so Meta never flags Sofía's page.",
+    }
+    c_hw = {
+        "chip": f"{batt.get('percentage', '?')}% · {batt.get('temperature', '?')}°C" if batt.get("available") else "Watchdog ON",
+        "level": "ok" if rt_level == "ok" else rt_level,
+        "headline": f"VIP escalations: {len(vip_alerts)} · Last audit: {(st.get('last_audit') or {}).get('time_human') or 'Tap Run Audit'}.",
+        "detail": "Auto-pauses fail-closed on >=41°C thermal spike, screen lock, or Meta checkpoint.",
+    }
+
+    humanized = {
+        "level": score_info["level"],
+        "badge": f"Safety {score_info['score']}/100 · {score_info['threat']}",
+        "verdict": "EMERGENCY HALT ACTIVE — All 5 autonomous loops are paused." if st["emergency_halted"] else f"Safety Score {score_info['score']}/100 — {active_loops}/{len(loops)} autonomous loops protected & within anti-ban caps.",
+        "explain": st["halt_reason"] if st["emergency_halted"] else "One-tap Emergency Kill-Switch, live anti-ban rate gauges, SQLite health, and daemon matrix.",
+        "cards": {"score": c_score, "loops": c_loops, "caps": c_caps, "hardware": c_hw},
+        "footer": f"Safety {score_info['score']}/100 · Active Loops {active_loops}/{len(loops)} · Kill-Switch Ready",
+    }
+
+    return {
+        "ok": True,
+        "block": 10,
+        "timestamp": time.time(),
+        "safety_state": st,
+        "score": score_info,
+        "brave_lock_held": brave_busy,
+        "loops": loops,
+        "rate_gauges": rate_gauges,
+        "vip_alerts": vip_alerts,
+        "humanized": humanized,
+    }

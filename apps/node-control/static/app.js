@@ -26,6 +26,7 @@
   let latestBlock7 = null;
   let latestBlock8 = null;
   let latestBlock9 = null;
+  let latestBlock10 = null;
   let b6PreviewBeats = [];
   let b5FilterMode = 'sofia';
   let lastGeneratedDnaHook = null;
@@ -148,20 +149,20 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..9)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..10)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
     document.getElementById('tab-control').setAttribute('aria-selected', String(!isPeek));
 
-    for (let i = 1; i <= 9; i++) {
+    for (let i = 1; i <= 10; i++) {
       const v = document.getElementById(`block-${i}-view`);
       if (v) v.hidden = activeBlock !== i;
     }
 
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
-    for (let i = 2; i <= 9; i++) {
+    for (let i = 2; i <= 10; i++) {
       const pk = document.getElementById(`panel-b${i}-peek`);
       const ct = document.getElementById(`panel-b${i}-control`);
       if (pk) pk.hidden = !isPeek;
@@ -180,7 +181,7 @@
   }
 
   function setBlock(num) {
-    activeBlock = num >= 1 && num <= 9 ? num : 1;
+    activeBlock = num >= 1 && num <= 10 ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
@@ -192,13 +193,14 @@
     if (activeBlock === 7) refreshBlock7(true);
     if (activeBlock === 8) refreshBlock8(true);
     if (activeBlock === 9) refreshBlock9(true);
+    if (activeBlock === 10) refreshBlock10(true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
   document.getElementById('tab-control').addEventListener('click', () => setMode('control'));
   document.getElementById('peek-open-control').addEventListener('click', () => setMode('control'));
   document.getElementById('peek-goto-control-2').addEventListener('click', () => setMode('control'));
-  for (let i = 2; i <= 9; i++) {
+  for (let i = 2; i <= 10; i++) {
     document.getElementById(`b${i}-peek-open-control`)?.addEventListener('click', () => setMode('control'));
     document.getElementById(`b${i}-peek-goto-ctrl-2`)?.addEventListener('click', () => setMode('control'));
   }
@@ -212,7 +214,7 @@
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
     const savedBlk = Number(localStorage.getItem('snc_block'));
-    if (savedBlk >= 1 && savedBlk <= 9) activeBlock = savedBlk;
+    if (savedBlk >= 1 && savedBlk <= 10) activeBlock = savedBlk;
   } catch (_) {}
   syncVisibility();
 
@@ -3610,6 +3612,176 @@
     }
   });
 
+  // ---- BLOCK 10: MASTER SAFETY COCKPIT, WATCHDOG & EMERGENCY KILL-SWITCH ----
+  function renderBlock10(b10) {
+    latestBlock10 = b10;
+    const h = b10.humanized;
+    const st = b10.safety_state || {};
+    const sc = b10.score || { score: 100, threat: 'SAFE', level: 'ok' };
+    const halted = Boolean(st.emergency_halted);
+
+    // Easy Peek Hero
+    document.getElementById('b10-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b10-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b10-peek-led').className = `led ${h.level}`;
+    document.getElementById('b10-peek-badge-text').textContent = h.badge;
+    document.getElementById('b10-peek-verdict').textContent = h.verdict;
+    document.getElementById('b10-peek-explain').textContent = h.explain;
+    document.getElementById('b10-peek-footer').textContent = h.footer;
+
+    const pKill = document.getElementById('b10-peek-kill-btn');
+    if (pKill) {
+      pKill.textContent = halted ? 'Resume All 5 Loops' : 'Emergency Stop All';
+      pKill.className = halted ? 'btn btn-primary btn-lg' : 'btn btn-danger btn-lg';
+    }
+
+    for (const k of ['score', 'loops', 'caps', 'hardware']) {
+      const c = h.cards[k];
+      const chip = document.getElementById(`b10-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b10-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b10-pk-${k}-why`).textContent = c.detail;
+    }
+
+    // Full Control: Score & Brave Lock Pill
+    const sp = document.getElementById('b10-score-pill');
+    sp.textContent = `${sc.score}/100 · ${sc.threat}`;
+    sp.className = `state-chip ${sc.level}`;
+    document.getElementById('b10-brave-lock-pill').textContent = b10.brave_lock_held ? 'Brave Lock: ACTIVE' : 'Brave Lock: Idle';
+
+    // 5-Loop Daemon Matrix Switches
+    const lWrap = document.getElementById('b10-loops-list');
+    lWrap.innerHTML = '';
+    for (const lp of b10.loops || []) {
+      const label = document.createElement('label');
+      label.className = 'guard-row';
+      label.innerHTML = `
+        <span>
+          <span class="guard-title"></span>
+          <span class="guard-hint"></span>
+        </span>
+        <input type="checkbox" switch data-b10-loop="">
+      `;
+      label.querySelector('.guard-title').textContent = lp.running ? `${lp.name} (WORKING)` : lp.name;
+      label.querySelector('.guard-hint').textContent = `${lp.cadence} · ${lp.summary}`;
+      const sw = label.querySelector('input');
+      sw.checked = Boolean(lp.enabled);
+      sw.dataset.b10Loop = lp.id;
+      lWrap.appendChild(label);
+    }
+
+    // Anti-Ban Rate Gauges
+    const rWrap = document.getElementById('b10-rate-bars');
+    rWrap.innerHTML = '';
+    for (const g of b10.rate_gauges || []) {
+      const pct = g.max ? Math.min(100, Math.round((g.used / g.max) * 100)) : 0;
+      const row = document.createElement('div');
+      row.className = 'dna-bar-row';
+      row.innerHTML = `<div class="dna-bar-head"><span></span><span class="mono"></span></div><div class="meter-track"><div class="meter-fill ${g.allowed ? '' : 'warn'}" style="width:${Math.max(4, pct)}%"></div></div>`;
+      row.querySelector('.dna-bar-head').children[0].textContent = g.name;
+      row.querySelector('.dna-bar-head').children[1].textContent = g.value;
+      rWrap.appendChild(row);
+    }
+
+    // 6-Point System Audit Results
+    const aud = st.last_audit;
+    const aChip = document.getElementById('b10-audit-chip');
+    const aList = document.getElementById('b10-audit-checks');
+    aList.innerHTML = '';
+    if (aud && aud.checks) {
+      document.getElementById('b10-audit-sub').textContent = `Last audited at ${aud.time_human} (${aud.latency_ms} ms)`;
+      aChip.textContent = `${aud.passed}/${aud.total} PASS`;
+      aChip.className = `state-chip ${aud.ok ? 'ok' : 'warn'}`;
+      for (const ck of aud.checks) {
+        const div = document.createElement('div');
+        div.className = 'dna-obj-item';
+        div.innerHTML = `<div class="dna-obj-top"><strong style="font-size:13px"></strong><span class="state-chip ${ck.ok ? 'ok' : 'fault'}"></span></div>`;
+        div.querySelector('strong').textContent = ck.name;
+        div.querySelector('.state-chip').textContent = ck.detail;
+        aList.appendChild(div);
+      }
+    } else {
+      aChip.textContent = 'Not run';
+      aChip.className = 'state-chip';
+      aList.innerHTML = '<span style="font-size:13px;color:var(--ink-muted)">Tap Run 6-Point System Audit to verify Phone Station, Pocket AI, SQLite integrity, storage &amp; 150% Bio link.</span>';
+    }
+  }
+
+  async function refreshBlock10(silent = true) {
+    try {
+      const b10 = await api('GET', 'api/v1/block10/status');
+      renderBlock10(b10);
+      if (!silent) notify('Safety Cockpit refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 10 error: ${err.message}`);
+    }
+  }
+
+  function confirmEmergencyKill() {
+    openConfirm(
+      'EMERGENCY STOP ALL 5 AUTONOMOUS LOOPS?',
+      'Immediately pauses Block 3 (DM Closer), Block 4 (Auto-Comments/C2DM), Block 7 (Reels Scheduler), Block 8 (Telemetry Sync), and Block 9 (Full Autopilot).',
+      'HALT ALL AUTOMATION',
+      async () => {
+        try {
+          const res = await api('POST', 'api/v1/block10/emergency-stop', { reason: 'Owner pressed Emergency Kill-Switch' });
+          renderBlock10(res.block10);
+          notify('EMERGENCY STOP: All 5 autonomous loops PAUSED');
+        } catch (err) {
+          if (err.message !== 'AUTH_REQUIRED') notify(`Stop failed: ${err.message}`);
+        }
+      }
+    );
+  }
+
+  async function runResumeAll() {
+    try {
+      const res = await api('POST', 'api/v1/block10/resume-all', { include_autopilot: true });
+      renderBlock10(res.block10);
+      notify('All 5 autonomous 24/7 loops RESUMED cleanly');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Resume failed: ${err.message}`);
+    }
+  }
+
+  async function runBlock10Audit(btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    try {
+      notify('Running 6-point zero-trust safety audit on Galaxy S20 FE...');
+      const res = await api('POST', 'api/v1/block10/run-audit', {});
+      renderBlock10(res.block10);
+      notify(`Safety Audit: ${res.result.passed}/${res.result.total} checks passed (${res.result.latency_ms}ms)`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Audit failed: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  document.getElementById('b10-peek-kill-btn')?.addEventListener('click', () => {
+    if (latestBlock10?.safety_state?.emergency_halted) runResumeAll();
+    else confirmEmergencyKill();
+  });
+  document.getElementById('b10-ctrl-kill')?.addEventListener('click', confirmEmergencyKill);
+  document.getElementById('b10-ctrl-resume')?.addEventListener('click', runResumeAll);
+  document.getElementById('b10-peek-audit-btn')?.addEventListener('click', (e) => runBlock10Audit(e.currentTarget));
+  document.getElementById('b10-ctrl-audit')?.addEventListener('click', (e) => runBlock10Audit(e.currentTarget));
+  document.getElementById('b10-peek-refresh')?.addEventListener('click', () => refreshBlock10(false));
+
+  document.getElementById('b10-loops-list')?.addEventListener('change', async (e) => {
+    const sw = e.target.closest('input[data-b10-loop]');
+    if (!sw) return;
+    try {
+      const res = await api('POST', 'api/v1/block10/toggle-loop', { loop_id: sw.dataset.b10Loop, enabled: sw.checked });
+      renderBlock10(res.block10);
+      notify(`${sw.dataset.b10Loop}: ${sw.checked ? 'ACTIVE' : 'PAUSED'}`);
+    } catch (err) {
+      sw.checked = !sw.checked;
+      if (err.message !== 'AUTH_REQUIRED') notify(`Toggle error: ${err.message}`);
+    }
+  });
+
   // Live polling (pauses when tab is hidden to save mobile battery; faster polling during render jobs)
   function startPolling() {
     stopPolling();
@@ -3624,6 +3796,7 @@
         if (activeBlock === 7 || latestBlock7?.publish_job?.running) refreshBlock7(true);
         if (activeBlock === 8) refreshBlock8(true);
         if (activeBlock === 9 || latestBlock9?.autopilot?.running) refreshBlock9(true);
+        if (activeBlock === 10) refreshBlock10(true);
       }
     }, 6000);
   }
@@ -3641,6 +3814,7 @@
       if (activeBlock === 7) refreshBlock7(true);
       if (activeBlock === 8) refreshBlock8(true);
       if (activeBlock === 9) refreshBlock9(true);
+      if (activeBlock === 10) refreshBlock10(true);
       startPolling();
     } else {
       stopPolling();
@@ -3656,5 +3830,6 @@
   refreshBlock7(true);
   refreshBlock8(true);
   refreshBlock9(true);
+  refreshBlock10(true);
   startPolling();
 })();
