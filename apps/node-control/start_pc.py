@@ -25,6 +25,7 @@ from typing import Any
 APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 import node_platform  # noqa: E402
+import pc_tunnel_setup  # noqa: E402
 
 
 def _port_open(port: int, host: str = "127.0.0.1") -> bool:
@@ -93,24 +94,52 @@ def main() -> None:
 
     print(f"=== Station Node Control PC Launcher ({node_platform.os_summary()}) ===", flush=True)
 
+    tunnel_cfg = pc_tunnel_setup.load_tunnel_config(data_dir / "pc_tunnel.json")
+    proxy_url = pc_tunnel_setup.build_proxy_url(tunnel_cfg)
+    tunnel_locked = bool(tunnel_cfg.get("enabled") and proxy_url)
+    if tunnel_locked:
+        t_port = int(tunnel_cfg.get("proxy_port") or 10808)
+        if tunnel_cfg.get("phone_transport") == "usb_adb" and shutil.which("adb"):
+            print(f"[tunnel] Forwarding USB ADB tcp:{t_port} -> tcp:{t_port}...", flush=True)
+            try:
+                subprocess.run(
+                    ["adb", "forward", f"tcp:{t_port}", f"tcp:{t_port}"],
+                    check=False,
+                    timeout=5.0,
+                )
+            except Exception as e:
+                print(f"[warn] adb forward failed: {e}", flush=True)
+        print(
+            f"[tunnel] Desktop Brave (:{args.brave_cdp}) LOCKED inside 4G Phone Tunnel -> {proxy_url} (zero DNS leak; Chrome :{args.chrome_cdp} stays on fast Wi-Fi)",
+            flush=True,
+        )
+
     # 1. Launch isolated Desktop Brave & Chrome with CDP ports enabled
     if not args.no_browsers:
         brave_exe = node_platform.find_brave_exe()
         if brave_exe and not _port_open(args.brave_cdp):
             prof = data_dir / "pc_brave_profile"
             prof.mkdir(parents=True, exist_ok=True)
-            print(f"[1/4] Starting Desktop Brave (CDP :{args.brave_cdp})...", flush=True)
-            procs.append((
-                "brave",
-                _spawn([
-                    brave_exe,
-                    f"--remote-debugging-port={args.brave_cdp}",
-                    f"--user-data-dir={prof}",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                    "https://business.facebook.com/latest/inbox/all",
-                ], env=env),
-            ))
+            brave_cmd = [
+                brave_exe,
+                f"--remote-debugging-port={args.brave_cdp}",
+                f"--user-data-dir={prof}",
+                "--no-first-run",
+                "--no-default-browser-check",
+            ]
+            if tunnel_locked:
+                brave_cmd.extend([
+                    f"--proxy-server={proxy_url}",
+                    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+                ])
+            brave_cmd.append("https://business.facebook.com/latest/inbox/all")
+            print(
+                f"[1/4] Starting Desktop Brave (CDP :{args.brave_cdp}"
+                + (f", 4G Tunnel: {proxy_url}" if tunnel_locked else "")
+                + ")...",
+                flush=True,
+            )
+            procs.append(("brave", _spawn(brave_cmd, env=env)))
         elif not brave_exe:
             print("[warn] Brave not found — install Brave Browser for Facebook Business Suite automation.", flush=True)
 

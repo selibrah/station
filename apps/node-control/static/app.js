@@ -18,6 +18,7 @@
   }
 
   let latestRuntime = null;
+  let latestSetup = null;
   let latestBlock2 = null;
   let latestBlock3 = null;
   let latestBlock4 = null;
@@ -35,6 +36,10 @@
   let b6PreviewBeats = [];
   let b5FilterMode = 'sofia';
   let lastGeneratedDnaHook = null;
+  let b0TunnelDirty = false;
+  let b0FbActionMsg = null;
+  let b0FlowActionMsg = null;
+  let b0ActivateActionMsg = null;
   let activeBlock = 1;
   let currentMode = 'peek';
   let pendingConfirmAction = null;
@@ -154,13 +159,13 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..12)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (0..12)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
     document.getElementById('tab-control').setAttribute('aria-selected', String(!isPeek));
 
-    for (let i = 1; i <= 12; i++) {
+    for (let i = 0; i <= 12; i++) {
       const v = document.getElementById(`block-${i}-view`);
       if (v) v.hidden = activeBlock !== i;
     }
@@ -186,10 +191,11 @@
   }
 
   function setBlock(num) {
-    activeBlock = num >= 1 && num <= 12 ? num : 1;
+    activeBlock = num >= 0 && num <= 12 ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
+    if (activeBlock === 0) refreshSetupWizard(true);
     if (activeBlock === 2) refreshBlock2(true);
     if (activeBlock === 3) refreshBlock3(true);
     if (activeBlock === 4) refreshBlock4(true);
@@ -220,8 +226,11 @@
   try {
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
-    const savedBlk = Number(localStorage.getItem('snc_block'));
-    if (savedBlk >= 1 && savedBlk <= 12) activeBlock = savedBlk;
+    const rawBlk = localStorage.getItem('snc_block');
+    if (rawBlk !== null) {
+      const savedBlk = Number(rawBlk);
+      if (Number.isInteger(savedBlk) && savedBlk >= 0 && savedBlk <= 12) activeBlock = savedBlk;
+    }
   } catch (_) {}
   syncVisibility();
 
@@ -1230,6 +1239,7 @@
   // Wire buttons
   function refreshActiveBlockNow() {
     refreshRuntime(true, false);
+    if (activeBlock === 0) refreshSetupWizard(true);
     if (activeBlock === 2) refreshBlock2(true);
     if (activeBlock === 3) refreshBlock3(true);
     if (activeBlock === 4) refreshBlock4(true);
@@ -4515,12 +4525,504 @@
     }
   });
 
+  // ---- BLOCK 0: QUICK SETUP WIZARD (4 EASY STEPS) ----
+  function syncB0TunnelFields(setup, forceSync = false) {
+    const tun = setup?.tunnel || {};
+    const elEnabled = document.getElementById('b0-tun-enabled');
+    const elFailClosed = document.getElementById('b0-tun-fail-closed');
+    const elMode = document.getElementById('b0-tun-mode');
+    const elTransport = document.getElementById('b0-tun-transport');
+    const elHost = document.getElementById('b0-tun-host');
+    const elPort = document.getElementById('b0-tun-port');
+    if (!elEnabled || !elMode || !elTransport || !elHost || !elPort) return;
+
+    const editing = [elEnabled, elFailClosed, elMode, elTransport, elHost, elPort].includes(document.activeElement);
+    if (forceSync || (!b0TunnelDirty && !editing)) {
+      elEnabled.checked = Boolean(tun.enabled);
+      if (elFailClosed) elFailClosed.checked = tun.fail_closed !== false;
+      elMode.value = tun.mode || 'socks5_proxy';
+      elTransport.value = tun.phone_transport || 'tailscale';
+      elHost.value = tun.proxy_host || '';
+      elPort.value = String(tun.proxy_port || 10808);
+      b0TunnelDirty = false;
+    }
+    elHost.placeholder = elTransport.value === 'usb_adb' ? '127.0.0.1 (USB ADB)' : '100.x.x.x (Phone Tailscale IP)';
+  }
+
+  function renderB0IpReadout(setup) {
+    const box = document.getElementById('b0-ip-readout');
+    if (!box) return;
+    box.replaceChildren();
+
+    const tun = setup?.tunnel || {};
+    const lc = tun.last_check;
+    if (!lc) {
+      const hint = document.createElement('div');
+      hint.style.fontSize = '13px';
+      hint.style.color = 'var(--ink-secondary)';
+      hint.textContent = 'Not tested yet — save your 4G tunnel settings, then click "Test 4G IP (Leak Check)" to verify your Home Wi-Fi IP is hidden.';
+      box.appendChild(hint);
+      if (setup?.proxy_url) {
+        const sub = document.createElement('div');
+        sub.style.marginTop = '4px';
+        sub.style.fontSize = '12px';
+        sub.style.fontFamily = 'var(--font-mono)';
+        sub.style.color = 'var(--ink-muted)';
+        sub.textContent = `Configured proxy: ${setup.proxy_url}`;
+        box.appendChild(sub);
+      }
+      return;
+    }
+
+    const level = lc.level || (lc.isolated ? 'ok' : 'fault');
+    const topRow = document.createElement('div');
+    topRow.style.display = 'flex';
+    topRow.style.flexWrap = 'wrap';
+    topRow.style.alignItems = 'center';
+    topRow.style.justifyContent = 'space-between';
+    topRow.style.gap = '8px';
+    topRow.style.marginBottom = '10px';
+
+    const badge = document.createElement('span');
+    badge.className = `state-chip ${level}`;
+    badge.textContent = lc.badge || (lc.isolated ? '4G IP Isolated — Home IP Hidden' : 'Home IP Exposed / Check Failed');
+    topRow.appendChild(badge);
+
+    if (setup?.proxy_url) {
+      const proxyTag = document.createElement('span');
+      proxyTag.style.fontSize = '12px';
+      proxyTag.style.fontFamily = 'var(--font-mono)';
+      proxyTag.style.color = 'var(--ink-muted)';
+      proxyTag.textContent = setup.proxy_url;
+      topRow.appendChild(proxyTag);
+    }
+    box.appendChild(topRow);
+
+    const grid = document.createElement('div');
+    grid.style.display = 'grid';
+    grid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(180px, 1fr))';
+    grid.style.gap = '10px';
+
+    const homeBox = document.createElement('div');
+    homeBox.style.padding = '10px 12px';
+    homeBox.style.borderRadius = '8px';
+    homeBox.style.background = 'var(--surface-inset)';
+    homeBox.style.border = '1px solid var(--border-hairline)';
+    const homeLbl = document.createElement('div');
+    homeLbl.className = 'spec-label';
+    homeLbl.textContent = 'Home Wi-Fi IP';
+    const homeVal = document.createElement('div');
+    homeVal.style.fontFamily = 'var(--font-mono)';
+    homeVal.style.fontWeight = '700';
+    homeVal.style.fontSize = '15px';
+    homeVal.style.marginTop = '2px';
+    homeVal.textContent = lc.home_ip || 'Unknown';
+    homeBox.append(homeLbl, homeVal);
+
+    const tunBox = document.createElement('div');
+    tunBox.style.padding = '10px 12px';
+    tunBox.style.borderRadius = '8px';
+    tunBox.style.background = lc.isolated ? 'var(--signal-ok-bg)' : 'var(--signal-warn-bg)';
+    tunBox.style.border = '1px solid var(--border-hairline)';
+    const tunLbl = document.createElement('div');
+    tunLbl.className = 'spec-label';
+    tunLbl.textContent = '4G Brave Tunnel IP';
+    const tunVal = document.createElement('div');
+    tunVal.style.fontFamily = 'var(--font-mono)';
+    tunVal.style.fontWeight = '700';
+    tunVal.style.fontSize = '15px';
+    tunVal.style.marginTop = '2px';
+    tunVal.textContent = lc.tunnel_ip || 'Not reachable';
+    const tunSub = document.createElement('div');
+    tunSub.style.fontSize = '12px';
+    tunSub.style.color = 'var(--ink-secondary)';
+    tunSub.style.marginTop = '2px';
+    tunSub.textContent = [lc.carrier, lc.city].filter(Boolean).join(' · ') || 'Carrier / city pending';
+    tunBox.append(tunLbl, tunVal, tunSub);
+
+    grid.append(homeBox, tunBox);
+    box.appendChild(grid);
+
+    if (lc.message) {
+      const msg = document.createElement('div');
+      msg.style.marginTop = '8px';
+      msg.style.fontSize = '13px';
+      msg.style.color = 'var(--ink-secondary)';
+      msg.textContent = lc.message;
+      box.appendChild(msg);
+    }
+  }
+
+  function renderB0PhoneGuides(setup) {
+    const wrap = document.getElementById('b0-phone-guides');
+    if (!wrap) return;
+    wrap.replaceChildren();
+
+    const guides = Array.isArray(setup?.phone_guides) ? setup.phone_guides : [];
+    if (!guides.length) {
+      const empty = document.createElement('div');
+      empty.style.fontSize = '13px';
+      empty.style.color = 'var(--ink-muted)';
+      empty.textContent = 'No extra phone instructions required for this device.';
+      wrap.appendChild(empty);
+      return;
+    }
+
+    for (const g of guides) {
+      const card = document.createElement('div');
+      card.className = 'peek-card';
+      card.style.padding = '12px 14px';
+
+      const title = document.createElement('div');
+      title.className = 'peek-card-title';
+      title.style.color = 'var(--ink-primary)';
+      title.textContent = g.title || 'Step';
+      card.appendChild(title);
+
+      if (g.detail) {
+        const detail = document.createElement('div');
+        detail.className = 'peek-card-why';
+        detail.style.fontSize = '13px';
+        detail.textContent = g.detail;
+        card.appendChild(detail);
+      }
+
+      if (g.command) {
+        const cmdRow = document.createElement('div');
+        cmdRow.style.display = 'flex';
+        cmdRow.style.alignItems = 'center';
+        cmdRow.style.gap = '8px';
+        cmdRow.style.marginTop = '4px';
+
+        const code = document.createElement('code');
+        code.style.flex = '1 1 auto';
+        code.style.padding = '6px 8px';
+        code.style.borderRadius = '6px';
+        code.style.background = 'var(--surface-inset)';
+        code.style.border = '1px solid var(--border-hairline)';
+        code.style.fontFamily = 'var(--font-mono)';
+        code.style.fontSize = '12px';
+        code.style.wordBreak = 'break-all';
+        code.textContent = g.command;
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'btn btn-sm';
+        copyBtn.textContent = 'Copy';
+        copyBtn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(g.command);
+            notify('Command copied');
+          } catch (_) {
+            notify('Select and copy the command manually');
+          }
+        });
+
+        cmdRow.append(code, copyBtn);
+        card.appendChild(cmdRow);
+      }
+      wrap.appendChild(card);
+    }
+  }
+
+  function renderB0Pages(setup) {
+    const sel = document.getElementById('b0-fb-page');
+    if (!sel || document.activeElement === sel) return;
+    const pages = Array.isArray(setup?.pages) ? setup.pages : [];
+    if (!pages.length) return;
+
+    const currentVal = sel.value || 'sofia';
+    sel.replaceChildren();
+    for (const p of pages) {
+      const opt = document.createElement('option');
+      opt.value = p.page_key;
+      const suffix = p.asset_id ? ` · ID ${p.asset_id}` : '';
+      opt.textContent = `${p.page_name || p.page_key} (${p.page_key})${suffix}`;
+      sel.appendChild(opt);
+    }
+    if ([...sel.options].some((o) => o.value === currentVal)) {
+      sel.value = currentVal;
+    }
+  }
+
+  function renderB0FinalSummary(setup) {
+    const wrap = document.getElementById('b0-final-summary');
+    if (!wrap) return;
+    wrap.replaceChildren();
+
+    const steps = setup?.steps || {};
+    const defs = [
+      { key: 'tunnel', title: '1. 4G Phone Tunnel' },
+      { key: 'facebook', title: '2. Facebook Account' },
+      { key: 'flow', title: '3. Google Flow & Real Jar' },
+      { key: 'ready', title: '4. 24/7 Activation' },
+    ];
+
+    for (const d of defs) {
+      const st = steps[d.key] || {};
+      const ok = Boolean(st.ok);
+      const item = document.createElement('article');
+      item.className = 'peek-card';
+      item.style.padding = '12px 14px';
+
+      const top = document.createElement('div');
+      top.className = 'peek-card-top';
+
+      const title = document.createElement('span');
+      title.className = 'peek-card-title';
+      title.textContent = d.title;
+
+      const chip = document.createElement('span');
+      chip.className = `state-chip ${ok ? 'ok' : 'warn'}`;
+      chip.textContent = st.label || (ok ? 'Ready' : 'Pending');
+
+      top.append(title, chip);
+      item.appendChild(top);
+
+      const detail = document.createElement('p');
+      detail.className = 'peek-card-why';
+      detail.textContent = st.detail || (ok ? 'Verified and ready.' : 'Waiting for completion.');
+      item.appendChild(detail);
+
+      wrap.appendChild(item);
+    }
+  }
+
+  function renderSetupWizard(setup, forceSync = false) {
+    if (!setup) return;
+    latestSetup = setup;
+
+    const passed = Number(setup.steps_passed ?? 0);
+    const total = Number(setup.steps_total ?? 4);
+    const steps = setup.steps || {};
+    const readyOk = Boolean(steps.ready?.ok) && passed >= total;
+    const lcLevel = setup.tunnel?.last_check?.level;
+    const heroLevel = readyOk ? 'ok' : (lcLevel === 'fault' ? 'fault' : 'warn');
+
+    const hero = document.getElementById('b0-hero');
+    if (hero) hero.className = `peek-hero ${heroLevel}`;
+
+    const badge = document.getElementById('b0-progress-badge');
+    if (badge) {
+      badge.className = `status-badge ${heroLevel}`;
+      badge.textContent = `${passed} / ${total} Ready`;
+    }
+
+    const plat = document.getElementById('b0-platform-label');
+    if (plat) {
+      plat.className = 'state-chip';
+      plat.textContent = setup.platform?.os_label || (setup.platform?.is_pc ? 'Windows PC' : 'Android Phone');
+    }
+
+    document.querySelectorAll('[data-block="0"] .block-pill').forEach((pill) => {
+      pill.textContent = readyOk ? 'Ready' : `${passed}/${total}`;
+    });
+
+    const s1Chip = document.getElementById('b0-s1-chip');
+    if (s1Chip) {
+      const s1Ok = Boolean(steps.tunnel?.ok);
+      const s1Level = s1Ok ? 'ok' : (lcLevel === 'fault' ? 'fault' : 'warn');
+      s1Chip.className = `state-chip ${s1Level}`;
+      s1Chip.textContent = steps.tunnel?.label || (s1Ok ? 'Isolated' : 'Needs Setup');
+    }
+
+    const s2Chip = document.getElementById('b0-s2-chip');
+    if (s2Chip) {
+      const s2Ok = Boolean(steps.facebook?.ok);
+      s2Chip.className = `state-chip ${s2Ok ? 'ok' : 'warn'}`;
+      s2Chip.textContent = steps.facebook?.label || (s2Ok ? 'Connected' : 'Pending');
+    }
+
+    const s3Chip = document.getElementById('b0-s3-chip');
+    if (s3Chip) {
+      const s3Ok = Boolean(steps.flow?.ok);
+      s3Chip.className = `state-chip ${s3Ok ? 'ok' : 'warn'}`;
+      s3Chip.textContent = steps.flow?.label || (s3Ok ? 'Locked' : 'Pending');
+    }
+
+    const s4Chip = document.getElementById('b0-s4-chip');
+    if (s4Chip) {
+      const s4Ok = Boolean(steps.ready?.ok);
+      s4Chip.className = `state-chip ${s4Ok ? 'ok' : 'warn'}`;
+      s4Chip.textContent = steps.ready?.label || (s4Ok ? '24/7 Active' : 'Waiting');
+    }
+
+    syncB0TunnelFields(setup, forceSync);
+    renderB0IpReadout(setup);
+    renderB0PhoneGuides(setup);
+    renderB0Pages(setup);
+    renderB0FinalSummary(setup);
+
+    const fbMsg = document.getElementById('b0-fb-msg');
+    if (fbMsg) fbMsg.textContent = b0FbActionMsg || steps.facebook?.detail || 'Waiting for Facebook Page verification...';
+
+    const flowMsg = document.getElementById('b0-flow-msg');
+    if (flowMsg) flowMsg.textContent = b0FlowActionMsg || steps.flow?.detail || 'Waiting for Google Flow & jar verification...';
+
+    const actMsg = document.getElementById('b0-activate-msg');
+    if (actMsg) actMsg.textContent = b0ActivateActionMsg || steps.ready?.detail || 'Complete Steps 1–3 above, then press Activate Node 24/7.';
+  }
+
+  async function refreshSetupWizard(silent = true, forceSync = false) {
+    try {
+      const setup = await api('GET', 'api/v1/setup/status');
+      renderSetupWizard(setup, forceSync);
+      if (!silent) notify('Quick Setup status refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Setup status error: ${err.message}`);
+    }
+  }
+
+  function readB0TunnelPayload() {
+    const portNum = Number(document.getElementById('b0-tun-port')?.value || 10808);
+    return {
+      enabled: Boolean(document.getElementById('b0-tun-enabled')?.checked),
+      mode: document.getElementById('b0-tun-mode')?.value || 'socks5_proxy',
+      phone_transport: document.getElementById('b0-tun-transport')?.value || 'tailscale',
+      proxy_host: (document.getElementById('b0-tun-host')?.value || '').trim(),
+      proxy_port: Number.isFinite(portNum) && portNum > 0 ? portNum : 10808,
+      fail_closed: document.getElementById('b0-tun-fail-closed')?.checked !== false,
+    };
+  }
+
+  for (const id of ['b0-tun-enabled', 'b0-tun-fail-closed', 'b0-tun-mode', 'b0-tun-transport', 'b0-tun-host', 'b0-tun-port']) {
+    const el = document.getElementById(id);
+    el?.addEventListener('change', () => {
+      b0TunnelDirty = true;
+      if (id === 'b0-tun-transport') {
+        const hostEl = document.getElementById('b0-tun-host');
+        if (hostEl) {
+          hostEl.placeholder = el.value === 'usb_adb' ? '127.0.0.1 (USB ADB)' : '100.x.x.x (Phone Tailscale IP)';
+          if (el.value === 'usb_adb' && (!hostEl.value.trim() || hostEl.value.trim().startsWith('100.'))) {
+            hostEl.value = '127.0.0.1';
+          }
+        }
+      }
+    });
+    if (el?.tagName === 'INPUT' && el.type !== 'checkbox') {
+      el.addEventListener('input', () => { b0TunnelDirty = true; });
+    }
+  }
+
+  document.getElementById('b0-refresh-btn')?.addEventListener('click', () => refreshSetupWizard(false, true));
+
+  document.getElementById('b0-btn-save-tun')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/setup/tunnel-config', readB0TunnelPayload());
+      b0TunnelDirty = false;
+      renderSetupWizard(res.setup, true);
+      notify(res.result?.message || (res.result?.ok === false ? res.result?.error : '4G tunnel settings saved'));
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Save tunnel error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('b0-btn-test-tun')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      if (b0TunnelDirty) {
+        const saved = await api('POST', 'api/v1/setup/tunnel-config', readB0TunnelPayload());
+        b0TunnelDirty = false;
+        if (saved?.setup) renderSetupWizard(saved.setup, true);
+      }
+      const res = await api('POST', 'api/v1/setup/test-tunnel', {});
+      renderSetupWizard(res.setup, true);
+      notify(res.result?.message || res.result?.badge || res.result?.error || '4G IP leak check completed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`IP leak check error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('b0-btn-open-fb')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/setup/open-browser', { target: 'facebook' });
+      b0FbActionMsg = res.result?.message || res.result?.error || 'Opened Facebook in 4G Brave — sign in and open your Page in Business Suite.';
+      renderSetupWizard(res.setup);
+      notify(b0FbActionMsg);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Open Facebook error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('b0-btn-verify-fb')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const page_key = document.getElementById('b0-fb-page')?.value || 'sofia';
+      const res = await api('POST', 'api/v1/setup/verify-facebook', { page_key });
+      b0FbActionMsg = res.result?.message || res.result?.error || (res.result?.ok ? 'Facebook Page verified!' : 'Could not verify Facebook Page yet.');
+      renderSetupWizard(res.setup);
+      notify(b0FbActionMsg);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Verify Facebook error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('b0-btn-open-flow')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/setup/open-browser', { target: 'flow' });
+      b0FlowActionMsg = res.result?.message || res.result?.error || 'Opened Google Flow in Chrome — sign into Google.';
+      renderSetupWizard(res.setup);
+      notify(b0FlowActionMsg);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Open Google Flow error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('b0-btn-verify-flow')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/setup/verify-flow', {});
+      b0FlowActionMsg = res.result?.message || res.result?.error || (res.result?.ok ? 'Google Flow & real Rootation jar locked!' : 'Google Flow verification needs attention.');
+      renderSetupWizard(res.setup);
+      notify(b0FlowActionMsg);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Verify Flow error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('b0-btn-activate')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/setup/activate', {});
+      b0ActivateActionMsg = res.result?.message || res.result?.error || (res.result?.ok ? 'Node 24/7 activated!' : 'Check pending steps above before activating.');
+      renderSetupWizard(res.setup);
+      notify(b0ActivateActionMsg);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Activate error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // Live polling (pauses when tab is hidden to save mobile battery; faster polling during render jobs)
   function startPolling() {
     stopPolling();
     pollTimer = setInterval(() => {
       if (document.visibilityState === 'visible') {
         refreshRuntime(false, true);
+        if (activeBlock === 0) refreshSetupWizard(true);
         if (activeBlock === 2 || latestBlock2?.flow_job?.running) refreshBlock2(true);
         if (activeBlock === 3) refreshBlock3(true);
         if (activeBlock === 4) refreshBlock4(true);
@@ -4541,6 +5043,7 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       refreshRuntime(false, true);
+      if (activeBlock === 0) refreshSetupWizard(true);
       if (activeBlock === 2) refreshBlock2(true);
       if (activeBlock === 3) refreshBlock3(true);
       if (activeBlock === 4) refreshBlock4(true);
@@ -4559,6 +5062,7 @@
   });
 
   refreshRuntime(true, true);
+  refreshSetupWizard(true, true);
   refreshBlock2(true);
   refreshBlock3(true);
   refreshBlock4(true);

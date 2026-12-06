@@ -618,8 +618,10 @@ def parse_post_comments(
 
 def _snap_comments_page(navigate: bool = False) -> dict[str, Any]:
     if navigate:
-        url = f"https://business.facebook.com/latest/inbox/facebook?asset_id={_cur_aid()}"
+        aid = _cur_aid()
+        url = f"https://business.facebook.com/latest/inbox/facebook?asset_id={aid}"
         _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG, "url": url}, timeout=10.0)
+        block3_closer.note_navigated_asset_id(aid)
         time.sleep(3.5)
     ok, _, _, data = _http_json("GET", f"{PHONE_STATION_URL}/snapshot", timeout=10.0)
     return data if (ok and isinstance(data, dict)) else {"ok": False, "error": str(data)}
@@ -637,7 +639,7 @@ def scan_facebook_comments(post_ref: str = "") -> dict[str, Any]:
             and not m_open
             and (snap.get("package") or "").lower() == BRAVE_PKG
             and "inbox/facebook" in url
-            and aid[:12] in url
+            and block3_closer.url_matches_asset_id(url, aid)
         )
         if not on_fb_comments:
             snap = _snap_comments_page(navigate=True)
@@ -779,7 +781,7 @@ def _ensure_commenter_visible(author: str) -> tuple[dict[str, Any], str, dict[st
         and not m_open
         and (snap.get("package") or "").lower() == BRAVE_PKG
         and "inbox/facebook" in url
-        and aid[:12] in url
+        and block3_closer.url_matches_asset_id(url, aid)
     )
     if on_fb:
         block3_closer.assert_brave_valid(snap)

@@ -94,6 +94,7 @@
         <div class="rail-group">
           <h2 class="rail-section-title">System roadmap (12 blocks)</h2>
           <ul class="block-list">
+            <li><button type="button" class="block-btn" data-block="0"><span>0. Quick Setup</span><span class="block-pill" id="b0-nav-pill">Wizard</span></button></li>
             <li><button type="button" class="block-btn active" data-block="1"><span>1. Phone Runtime 24/7</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="2"><span>2. Pocket AI &amp; Flow</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="3"><span>3. Messenger DM Closer</span><span class="block-pill">Live</span></button></li>
@@ -120,6 +121,7 @@
     <main class="main" id="main-content">
       <!-- Quick Block Switcher Bar (1-thumb switching on mobile & desktop) -->
       <nav class="block-strip" aria-label="Active system block">
+        <button type="button" class="block-strip-btn" data-block="0">0. Quick Setup</button>
         <button type="button" class="block-strip-btn active" data-block="1">1. Runtime 24/7</button>
         <button type="button" class="block-strip-btn" data-block="2">2. Pocket AI &amp; Flow</button>
         <button type="button" class="block-strip-btn" data-block="3">3. DM Closer</button>
@@ -158,6 +160,162 @@
         </div>
         <button type="button" class="btn btn-sm" id="btn-retry-conn">Retry now</button>
       </section>
+
+      <!-- BLOCK 0 CONTAINER: Quick Setup Wizard (Always visible in Easy Peek & Full Control) -->
+      <div id="block-0-view" class="peek-wrap" hidden>
+        <section class="peek-hero warn" id="b0-hero">
+          <div class="peek-hero-copy">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+              <span class="status-badge warn" id="b0-progress-badge">0 / 4 Ready</span>
+              <span class="state-chip" id="b0-platform-label">Detecting device...</span>
+            </div>
+            <h1 class="peek-verdict">Quick Setup Wizard — Ready in 4 Clicks</h1>
+            <p class="peek-explain">
+              Follow these 4 simple steps to connect your 4G phone tunnel, sign into Facebook, verify Google Flow + the real Rootation jar, and turn on 24/7 mode — no terminal needed.
+            </p>
+          </div>
+          <div class="peek-cta-stack">
+            <button type="button" class="btn btn-primary btn-lg" id="b0-refresh-btn">Refresh Status</button>
+          </div>
+        </section>
+
+        <!-- Step 1: 4G Mobile Phone Tunnel -->
+        <section class="panel" aria-labelledby="b0-s1-heading">
+          <div class="panel-head">
+            <div>
+              <h2 id="b0-s1-heading">Step 1 · 4G Mobile Phone Tunnel (Hide Home IP)</h2>
+              <span class="panel-sub">Routes Facebook Brave ONLY through your phone's 4G/5G SIM data so your home Wi-Fi IP is never exposed</span>
+            </div>
+            <span class="state-chip warn" id="b0-s1-chip">Not tested</span>
+          </div>
+          <div class="tool-body">
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <label class="inline-switch">
+                <input type="checkbox" switch id="b0-tun-enabled">
+                <span>Route Facebook Brave ONLY through 4G Phone Tunnel</span>
+              </label>
+              <label class="inline-switch" style="font-weight:500;color:var(--ink-secondary);font-size:13px">
+                <input type="checkbox" switch id="b0-tun-fail-closed" checked>
+                <span>Fail-closed guard (block Facebook Brave if the 4G tunnel drops)</span>
+              </label>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
+              <div>
+                <label class="field-label" for="b0-tun-mode">Tunnel Mode</label>
+                <select id="b0-tun-mode" class="field-select" style="width:100%">
+                  <option value="socks5_proxy" selected>SOCKS5 Proxy (Recommended)</option>
+                  <option value="http_proxy">HTTP Proxy</option>
+                  <option value="tailscale_exit">Tailscale Exit Node</option>
+                  <option value="direct">Direct (No Tunnel)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="b0-tun-transport">Phone Connection</label>
+                <select id="b0-tun-transport" class="field-select" style="width:100%">
+                  <option value="tailscale" selected>Over Tailscale (Wireless)</option>
+                  <option value="usb_adb">USB Cable (127.0.0.1)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="b0-tun-host">Phone Proxy Host / IP</label>
+                <input id="b0-tun-host" type="text" class="auth-input" style="min-height:38px;padding:6px 10px;font-size:14px" placeholder="100.x.x.x or 127.0.0.1">
+              </div>
+              <div>
+                <label class="field-label" for="b0-tun-port">Proxy Port</label>
+                <input id="b0-tun-port" type="number" class="auth-input" style="min-height:38px;padding:6px 10px;font-size:14px" value="10808" min="1" max="65535" placeholder="10808">
+              </div>
+            </div>
+
+            <div class="tool-actions" style="justify-content:flex-start">
+              <button type="button" class="btn btn-primary" id="b0-btn-save-tun">Save 4G Tunnel</button>
+              <button type="button" class="btn" id="b0-btn-test-tun">Test 4G IP (Leak Check)</button>
+            </div>
+
+            <div id="b0-ip-readout" class="ai-result-panel" style="padding:12px 14px" aria-live="polite">
+              <div style="font-size:13px;color:var(--ink-secondary)">Click <strong>Test 4G IP (Leak Check)</strong> to compare your Home Wi-Fi IP vs your 4G Brave Tunnel IP.</div>
+            </div>
+
+            <div>
+              <div class="field-label" style="margin-bottom:6px">Phone 4G Setup Guide (Android Hotspot / Proxy)</div>
+              <div id="b0-phone-guides" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 2 & Step 3 -->
+        <div class="peek-grid">
+          <section class="panel" aria-labelledby="b0-s2-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b0-s2-heading">Step 2 · Connect Facebook Account (1-Click)</h2>
+                <span class="panel-sub">Opens 4G Brave &amp; locks your Page ID automatically</span>
+              </div>
+              <span class="state-chip warn" id="b0-s2-chip">Pending</span>
+            </div>
+            <div class="tool-body">
+              <p class="peek-card-why" style="margin:0">
+                1. Click <strong>Open Facebook</strong> below &rarr; sign into your Facebook account &amp; open your Page in Business Suite.<br>
+                2. Click <strong>Verify &amp; Auto-Detect Page ID</strong>.
+              </p>
+              <div>
+                <label class="field-label" for="b0-fb-page">Facebook Page Preset</label>
+                <select id="b0-fb-page" class="field-select" style="width:100%;margin-top:4px">
+                  <option value="sofia">Sofía Bienestar (sofia)</option>
+                  <option value="carlos">Carlos Vitalidad (carlos)</option>
+                  <option value="lupita">Doña Lupita Sin Filtro (lupita)</option>
+                </select>
+              </div>
+              <div class="tool-actions" style="justify-content:flex-start">
+                <button type="button" class="btn btn-primary" id="b0-btn-open-fb">1. Open Facebook (4G Brave)</button>
+                <button type="button" class="btn" id="b0-btn-verify-fb">2. Verify Facebook &amp; Auto-Detect ID</button>
+              </div>
+              <div id="b0-fb-msg" class="buyer-quote" style="min-height:40px" aria-live="polite">Waiting for Facebook Page verification...</div>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="b0-s3-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b0-s3-heading">Step 3 · Connect Google Flow &amp; Real Rootation Jar (1-Click)</h2>
+                <span class="panel-sub">Confirms Chrome login + real matte-burgundy jar lock</span>
+              </div>
+              <span class="state-chip warn" id="b0-s3-chip">Pending</span>
+            </div>
+            <div class="tool-body">
+              <p class="peek-card-why" style="margin:0">
+                1. Click <strong>Open Google Flow</strong> &rarr; sign into Google.<br>
+                2. Click <strong>Verify</strong> to confirm Chrome + real matte-burgundy Rootation jar are locked.
+              </p>
+              <div class="tool-actions" style="justify-content:flex-start">
+                <button type="button" class="btn btn-primary" id="b0-btn-open-flow">1. Open Google Flow (Chrome)</button>
+                <button type="button" class="btn" id="b0-btn-verify-flow">2. Verify Flow &amp; Real Jar</button>
+              </div>
+              <div id="b0-flow-msg" class="buyer-quote" style="min-height:40px" aria-live="polite">Waiting for Google Flow &amp; jar verification...</div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Step 4: Activate 24/7 System -->
+        <section class="panel" aria-labelledby="b0-s4-heading">
+          <div class="panel-head">
+            <div>
+              <h2 id="b0-s4-heading">Step 4 · Activate 24/7 System (1-Click)</h2>
+              <span class="panel-sub">Review all 4 readiness checks and start hands-free 24/7 operation</span>
+            </div>
+            <span class="state-chip warn" id="b0-s4-chip">Waiting</span>
+          </div>
+          <div class="tool-body">
+            <div id="b0-final-summary" class="peek-grid" style="gap:10px"></div>
+            <div class="tool-actions" style="justify-content:space-between;align-items:center">
+              <div id="b0-activate-msg" style="font-size:13.5px;color:var(--ink-secondary);flex:1 1 260px" aria-live="polite">
+                Complete Steps 1–3 above, then press Activate Node 24/7.
+              </div>
+              <button type="button" class="btn btn-primary btn-lg" id="b0-btn-activate">Activate Node 24/7</button>
+            </div>
+          </div>
+        </section>
+      </div><!-- /block-0-view -->
 
       <!-- BLOCK 1 CONTAINER -->
       <div id="block-1-view">

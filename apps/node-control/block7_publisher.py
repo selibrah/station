@@ -449,6 +449,7 @@ def start_publish_job(
                 _PUB_JOB["stage"] = f"Opening Reels Composer for {target_page_name} in Brave..."
                 url = f"https://business.facebook.com/latest/reels_composer?asset_id={target_aid}"
                 _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG, "url": url}, timeout=10.0)
+                block3_closer.note_navigated_asset_id(target_aid)
                 time.sleep(5.5)
 
                 snap = _snap()

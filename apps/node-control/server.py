@@ -48,8 +48,9 @@ import block12_chronicle
 import buyer_memory
 import node_platform
 import pages_registry
+import pc_tunnel_setup
 
-APP_VERSION = "2.3.0-hybrid-pc-fleet"
+APP_VERSION = "2.4.0-4g-tunnel-wizard"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1253,6 +1254,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, {"ok": True, "pages": pages_registry.load_pages()})
             return
+        if path == "/api/v1/setup/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, pc_tunnel_setup.collect_setup_status())
+            return
         if path == "/api/v1/block11/status":
             if not self._require_auth():
                 return
@@ -1914,6 +1920,42 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {"result": res, "block12": block12_chronicle.collect_block12_status(window=str(body.get("window") or "7d"))},
             )
+            return
+        if path == "/api/v1/setup/tunnel-config":
+            cfg = pc_tunnel_setup.save_tunnel_config(body if isinstance(body, dict) else {})
+            proxy_url = pc_tunnel_setup.build_proxy_url(cfg)
+            append_event(
+                "ok" if cfg.get("enabled") else "warn",
+                f"Setup Wizard updated 4G Tunnel: enabled={cfg.get('enabled')}, mode={cfg.get('mode')}, transport={cfg.get('phone_transport')}, proxy={proxy_url or 'direct'}",
+            )
+            self._send_json(HTTPStatus.OK, {"result": cfg, "setup": pc_tunnel_setup.collect_setup_status()})
+            return
+        if path == "/api/v1/setup/test-tunnel":
+            res = pc_tunnel_setup.test_tunnel_ip()
+            append_event(res.get("level", "warn"), f"4G Tunnel leak check: {res.get('message')}")
+            self._send_json(HTTPStatus.OK, {"result": res, "setup": pc_tunnel_setup.collect_setup_status()})
+            return
+        if path == "/api/v1/setup/open-browser":
+            target = str(body.get("target") or "facebook")
+            res = pc_tunnel_setup.open_setup_browser(target)
+            append_event("ok" if res.get("ok") else "warn", f"Setup Wizard open-browser ({target}): {res.get('message')}")
+            self._send_json(HTTPStatus.OK, {"result": res, "setup": pc_tunnel_setup.collect_setup_status()})
+            return
+        if path == "/api/v1/setup/verify-facebook":
+            page_key = str(body.get("page_key") or "")
+            res = pc_tunnel_setup.verify_facebook_setup(page_key)
+            append_event("ok" if res.get("ok") else "warn", f"Setup Wizard Facebook verify: {res.get('message')}")
+            self._send_json(HTTPStatus.OK, {"result": res, "setup": pc_tunnel_setup.collect_setup_status()})
+            return
+        if path == "/api/v1/setup/verify-flow":
+            res = pc_tunnel_setup.verify_flow_setup()
+            append_event("ok" if res.get("ok") else "warn", f"Setup Wizard Flow verify: {res.get('message')}")
+            self._send_json(HTTPStatus.OK, {"result": res, "setup": pc_tunnel_setup.collect_setup_status()})
+            return
+        if path == "/api/v1/setup/activate":
+            res = block10_safety.resume_all_loops(include_autopilot=True, on_event=append_event)
+            append_event("ok", "Quick Setup Wizard completed — Node activated 24/7")
+            self._send_json(HTTPStatus.OK, {"result": res, "setup": pc_tunnel_setup.collect_setup_status()})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})

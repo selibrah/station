@@ -522,15 +522,84 @@ def extract_url_bar(snap: dict[str, Any]) -> str:
     return m.group(1) if m else ""
 
 
+_LAST_NAVIGATED_ASSET_ID: str = ""
+
+
+def is_luhn_valid(digits: str) -> bool:
+    """Exact mirror of Phone Station SafetyPolicy.isLuhnValid (13..19 digits)."""
+    d = str(digits or "").strip()
+    if not (13 <= len(d) <= 19 and d.isdigit()):
+        return False
+    total = 0
+    double_digit = False
+    for ch in reversed(d):
+        v = ord(ch) - 48
+        if double_digit:
+            v *= 2
+            if v > 9:
+                v -= 9
+        total += v
+        double_digit = not double_digit
+    return (total % 10) == 0
+
+
+def note_navigated_asset_id(asset_id: str) -> None:
+    global _LAST_NAVIGATED_ASSET_ID
+    _LAST_NAVIGATED_ASSET_ID = str(asset_id or "").strip()
+
+
+def url_matches_asset_id(url: str, expected_asset_id: str) -> bool:
+    """True when Brave URL bar already reflects expected_asset_id (including Android Luhn redaction)."""
+    aid = str(expected_asset_id or "").strip()
+    if not aid or not url:
+        return False
+    if aid[:12] in url:
+        return True
+    if (
+        "business.facebook.com" in url.lower()
+        and "asset_id=[REDACTED_CARD]" in url
+        and is_luhn_valid(aid)
+        and _LAST_NAVIGATED_ASSET_ID == aid
+    ):
+        return True
+    return False
+
+
 def verify_asset_id(snap: dict[str, Any], expected_asset_id: str = DEFAULT_ASSET_ID) -> str:
     url = extract_url_bar(snap)
     m = re.search(r"asset_id=(\d+)", url)
-    if not m:
-        raise CloserSafetyAbort(f"asset_id missing in Brave URL bar ('{url}') — open Sofía's Inbox first")
-    found = m.group(1)
-    if not (found == expected_asset_id or (expected_asset_id.startswith(found) and len(found) >= 12)):
-        raise CloserSafetyAbort(f"ASSET_ID MISMATCH: found={found}, expected={expected_asset_id}")
-    return found
+    if m:
+        found = m.group(1)
+        if not (found == expected_asset_id or (expected_asset_id.startswith(found) and len(found) >= 12)):
+            raise CloserSafetyAbort(f"ASSET_ID MISMATCH: found={found}, expected={expected_asset_id}")
+        return found
+    # Phone Station Android APK redacts 13..19-digit Luhn-valid IDs (e.g. Carlos's 1503088536215663)
+    # to '[REDACTED_CARD]'. Accept fail-closed ONLY when:
+    #   1) URL is business.facebook.com with asset_id=[REDACTED_CARD]
+    #   2) expected_asset_id itself passes Luhn (non-Luhn pages like Sofia can NEVER match!)
+    #   3) No OTHER registered page appears in 'Seen by <OtherPage>' receipts on screen
+    if "business.facebook.com" in url.lower() and "asset_id=[REDACTED_CARD]" in url:
+        if not is_luhn_valid(expected_asset_id):
+            raise CloserSafetyAbort(
+                f"ASSET_ID MISMATCH: Brave URL shows Luhn-redacted '[REDACTED_CARD]', "
+                f"expected non-Luhn asset_id={expected_asset_id}"
+            )
+        other_names = {
+            (p.get("page_name") or "").strip().lower()
+            for p in pages_registry.load_pages()
+            if str(p.get("asset_id") or "").strip() != str(expected_asset_id).strip()
+            and (p.get("page_name") or "").strip()
+        }
+        for el in snap.get("elements") or []:
+            lbl = (el.get("label") or "").strip()
+            if el.get("role") == "image" and lbl.startswith("Seen by "):
+                who = lbl.replace("Seen by ", "", 1).split(" at ")[0].strip().lower()
+                if who in other_names:
+                    raise CloserSafetyAbort(
+                        f"PAGE-LOCK MISMATCH: Found 'Seen by {who}' on Luhn-redacted URL while expecting asset_id={expected_asset_id}"
+                    )
+        return expected_asset_id
+    raise CloserSafetyAbort(f"asset_id missing in Brave URL bar ('{url}') — open target Page Inbox first")
 
 
 def parse_inbox_threads(snap: dict[str, Any], recent_buyers_24h: set[str] | None = None) -> list[dict[str, Any]]:
@@ -673,8 +742,10 @@ def verify_header_lock(thread: dict[str, Any], expected_buyer: str, expected_pre
 
 def _snap_brave(ensure_open: bool = False, navigate_inbox: bool = False) -> dict[str, Any]:
     if navigate_inbox:
-        url = f"https://business.facebook.com/latest/inbox/all?asset_id={_cur_aid()}"
+        aid = _cur_aid()
+        url = f"https://business.facebook.com/latest/inbox/all?asset_id={aid}"
         _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG, "url": url}, timeout=10.0)
+        note_navigated_asset_id(aid)
         time.sleep(2.5)
     elif ensure_open:
         _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG}, timeout=6.0)
@@ -692,7 +763,7 @@ def scan_brave_inbox(ensure_open: bool = True) -> dict[str, Any]:
         snap.get("ok")
         and (snap.get("package") or "").lower() == BRAVE_PKG
         and "business.facebook.com/latest/inbox" in url
-        and aid[:12] in url
+        and url_matches_asset_id(url, aid)
     )
     if ensure_open and not on_sofia_inbox:
         snap = _snap_brave(navigate_inbox=True)

@@ -911,6 +911,91 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertEqual(pc_station_bridge._pkg_for("chrome"), "com.android.chrome")
         self.assertEqual(pc_station_bridge._pkg_for("brave"), "com.brave.browser")
 
+    def test_luhn_redacted_asset_id_fail_closed(self):
+        import block3_closer
+
+        sofia_aid = "1538603465993151"   # Luhn=False
+        carlos_aid = "1503088536215663"  # Luhn=True -> redacted by Phone Station APK
+        self.assertFalse(block3_closer.is_luhn_valid(sofia_aid))
+        self.assertTrue(block3_closer.is_luhn_valid(carlos_aid))
+
+        redacted_snap = {
+            "ok": True,
+            "package": "com.brave.browser",
+            "elements": [
+                {
+                    "role": "input",
+                    "resource_id": "url_bar",
+                    "label": "business.facebook.com/latest/inbox/all?asset_id=[REDACTED_CARD]&mailbox_id=[REDACTED_CARD]&selected_",
+                },
+                {"role": "image", "label": "Seen by Ale Mayli at Sat 19:21"},
+            ],
+        }
+        # Carlos (Luhn=True) passes cleanly on Luhn-redacted Business Suite URL
+        self.assertEqual(block3_closer.verify_asset_id(redacted_snap, carlos_aid), carlos_aid)
+
+        # Sofía (Luhn=False) MUST FAIL CLOSED on Luhn-redacted URL
+        with self.assertRaises(block3_closer.CloserSafetyAbort):
+            block3_closer.verify_asset_id(redacted_snap, sofia_aid)
+
+        # Cross-page leak guard: if 'Seen by Sofía Bienestar' appears while expecting Carlos -> FAIL CLOSED
+        cross_snap = {
+            "ok": True,
+            "package": "com.brave.browser",
+            "elements": [
+                {
+                    "role": "input",
+                    "resource_id": "url_bar",
+                    "label": "business.facebook.com/latest/inbox/all?asset_id=[REDACTED_CARD]",
+                },
+                {"role": "image", "label": "Seen by Sofía Bienestar at Sat 19:21"},
+            ],
+        }
+        with self.assertRaises(block3_closer.CloserSafetyAbort):
+            block3_closer.verify_asset_id(cross_snap, carlos_aid)
+
+        # url_matches_asset_id requires explicit note_navigated_asset_id for Luhn-redacted URLs
+        redacted_url = "business.facebook.com/latest/inbox/facebook?asset_id=[REDACTED_CARD]"
+        block3_closer.note_navigated_asset_id("")
+        self.assertFalse(block3_closer.url_matches_asset_id(redacted_url, carlos_aid))
+        block3_closer.note_navigated_asset_id(carlos_aid)
+        self.assertTrue(block3_closer.url_matches_asset_id(redacted_url, carlos_aid))
+        self.assertFalse(block3_closer.url_matches_asset_id(redacted_url, sofia_aid))
+
+    def test_pc_tunnel_setup_and_wizard_status(self):
+        import pc_tunnel_setup
+
+        cfg_f = Path(self.tmp.name) / "pc_tunnel.json"
+        saved = pc_tunnel_setup.save_tunnel_config(
+            {
+                "enabled": True,
+                "mode": "socks5_proxy",
+                "phone_transport": "tailscale",
+                "proxy_host": "100.88.77.66",
+                "proxy_port": 10808,
+                "fail_closed": True,
+            },
+            cfg_file=cfg_f,
+        )
+        self.assertTrue(saved["enabled"])
+        self.assertEqual(pc_tunnel_setup.build_proxy_url(saved), "socks5://100.88.77.66:10808")
+
+        http_cfg = pc_tunnel_setup.save_tunnel_config({"mode": "http_proxy", "proxy_port": 8080}, cfg_file=cfg_f)
+        self.assertEqual(pc_tunnel_setup.build_proxy_url(http_cfg), "http://100.88.77.66:8080")
+
+        off_cfg = pc_tunnel_setup.save_tunnel_config({"enabled": False}, cfg_file=cfg_f)
+        self.assertEqual(pc_tunnel_setup.build_proxy_url(off_cfg), "")
+
+        st = pc_tunnel_setup.collect_setup_status(cfg_file=cfg_f)
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["steps_total"], 4)
+        for key in ("tunnel", "facebook", "flow", "ready"):
+            self.assertIn("ok", st["steps"][key])
+            self.assertIn("label", st["steps"][key])
+            self.assertIn("detail", st["steps"][key])
+        self.assertTrue(all("detail" in g and "command" in g for g in st["phone_guides"]))
+        self.assertGreaterEqual(len(st["pages"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
