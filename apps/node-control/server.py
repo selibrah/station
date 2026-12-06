@@ -41,9 +41,10 @@ import block5_links
 import block6_factory
 import block7_publisher
 import block8_insights
+import block9_strategist
 import buyer_memory
 
-APP_VERSION = "1.9.0-block8-insights"
+APP_VERSION = "1.10.0-block9-strategist"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1122,7 +1123,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7, 8]})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1176,6 +1177,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, block8_insights.collect_block8_status())
+            return
+        if path == "/api/v1/block9/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block9_strategist.collect_block9_status())
             return
         if path == "/api/v1/block6/thumb":
             if not self._require_auth():
@@ -1601,6 +1607,35 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             saved = block8_insights.save_config({"auto_sync_enabled": bool(body.get("enabled", True))})
             append_event("ok", f"Block 8 3h Telemetry Auto-Sync {'ENABLED' if saved['auto_sync_enabled'] else 'PAUSED'}")
             self._send_json(HTTPStatus.OK, {"config": saved, "block8": block8_insights.collect_block8_status()})
+            return
+        if path == "/api/v1/block9/generate-brief":
+            res = block9_strategist.generate_ai_growth_brief()
+            if res.get("ok"):
+                append_event("ok", f"Block 9 generated $0 A/B brief: {res.get('title')} ({res.get('latency_ms')} ms)")
+            self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
+            return
+        if path == "/api/v1/block9/create-experiment":
+            res = block9_strategist.create_phone_experiment(
+                title=str(body.get("title") or ""),
+                target_bottleneck=str(body.get("target_bottleneck") or ""),
+                isolated_variable=str(body.get("isolated_variable") or ""),
+                arm_a_hook=str(body.get("arm_a_hook") or ""),
+                arm_b_hook=str(body.get("arm_b_hook") or ""),
+                visual_prompt=str(body.get("visual_prompt") or ""),
+                prediction=str(body.get("prediction") or ""),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Block 9 logged A/B experiment {res['experiment']['exp_id']}: {res['experiment']['title']}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
+            return
+        if path == "/api/v1/block9/update-gene":
+            res = block9_strategist.update_gene_status(
+                gene_id=str(body.get("gene_id") or ""),
+                status=str(body.get("status") or ""),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Block 9 updated gene '{res['gene_id']}' -> {res['status']}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})

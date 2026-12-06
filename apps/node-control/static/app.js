@@ -25,6 +25,7 @@
   let latestBlock6 = null;
   let latestBlock7 = null;
   let latestBlock8 = null;
+  let latestBlock9 = null;
   let b6PreviewBeats = [];
   let b5FilterMode = 'sofia';
   let lastGeneratedDnaHook = null;
@@ -147,37 +148,25 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..8)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..9)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
     document.getElementById('tab-control').setAttribute('aria-selected', String(!isPeek));
 
-    document.getElementById('block-1-view').hidden = activeBlock !== 1;
-    document.getElementById('block-2-view').hidden = activeBlock !== 2;
-    document.getElementById('block-3-view').hidden = activeBlock !== 3;
-    document.getElementById('block-4-view').hidden = activeBlock !== 4;
-    document.getElementById('block-5-view').hidden = activeBlock !== 5;
-    document.getElementById('block-6-view').hidden = activeBlock !== 6;
-    document.getElementById('block-7-view').hidden = activeBlock !== 7;
-    document.getElementById('block-8-view').hidden = activeBlock !== 8;
+    for (let i = 1; i <= 9; i++) {
+      const v = document.getElementById(`block-${i}-view`);
+      if (v) v.hidden = activeBlock !== i;
+    }
 
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
-    document.getElementById('panel-b2-peek').hidden = !isPeek;
-    document.getElementById('panel-b2-control').hidden = isPeek;
-    document.getElementById('panel-b3-peek').hidden = !isPeek;
-    document.getElementById('panel-b3-control').hidden = isPeek;
-    document.getElementById('panel-b4-peek').hidden = !isPeek;
-    document.getElementById('panel-b4-control').hidden = isPeek;
-    document.getElementById('panel-b5-peek').hidden = !isPeek;
-    document.getElementById('panel-b5-control').hidden = isPeek;
-    document.getElementById('panel-b6-peek').hidden = !isPeek;
-    document.getElementById('panel-b6-control').hidden = isPeek;
-    document.getElementById('panel-b7-peek').hidden = !isPeek;
-    document.getElementById('panel-b7-control').hidden = isPeek;
-    document.getElementById('panel-b8-peek').hidden = !isPeek;
-    document.getElementById('panel-b8-control').hidden = isPeek;
+    for (let i = 2; i <= 9; i++) {
+      const pk = document.getElementById(`panel-b${i}-peek`);
+      const ct = document.getElementById(`panel-b${i}-control`);
+      if (pk) pk.hidden = !isPeek;
+      if (ct) ct.hidden = isPeek;
+    }
 
     document.querySelectorAll('[data-block]').forEach((el) => {
       el.classList.toggle('active', Number(el.dataset.block) === activeBlock);
@@ -191,7 +180,7 @@
   }
 
   function setBlock(num) {
-    activeBlock = [1, 2, 3, 4, 5, 6, 7, 8].includes(num) ? num : 1;
+    activeBlock = num >= 1 && num <= 9 ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
@@ -202,26 +191,17 @@
     if (activeBlock === 6) refreshBlock6(true);
     if (activeBlock === 7) refreshBlock7(true);
     if (activeBlock === 8) refreshBlock8(true);
+    if (activeBlock === 9) refreshBlock9(true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
   document.getElementById('tab-control').addEventListener('click', () => setMode('control'));
   document.getElementById('peek-open-control').addEventListener('click', () => setMode('control'));
   document.getElementById('peek-goto-control-2').addEventListener('click', () => setMode('control'));
-  document.getElementById('b2-peek-open-control')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b2-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b3-peek-open-control')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b3-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b4-peek-open-control')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b4-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b5-peek-open-control')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b5-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b6-peek-open-control')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b6-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b7-peek-open-control')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b7-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b8-peek-open-control')?.addEventListener('click', () => setMode('control'));
-  document.getElementById('b8-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
+  for (let i = 2; i <= 9; i++) {
+    document.getElementById(`b${i}-peek-open-control`)?.addEventListener('click', () => setMode('control'));
+    document.getElementById(`b${i}-peek-goto-ctrl-2`)?.addEventListener('click', () => setMode('control'));
+  }
 
   document.addEventListener('click', (e) => {
     const blkBtn = e.target.closest('[data-block]');
@@ -232,7 +212,7 @@
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
     const savedBlk = Number(localStorage.getItem('snc_block'));
-    if ([1, 2, 3, 4, 5, 6, 7, 8].includes(savedBlk)) activeBlock = savedBlk;
+    if (savedBlk >= 1 && savedBlk <= 9) activeBlock = savedBlk;
   } catch (_) {}
   syncVisibility();
 
@@ -3306,6 +3286,216 @@
     }
   });
 
+  // ---- BLOCK 9: GROWTH STRATEGIST, GENE MEMORY & A/B EXPERIMENTS ----
+  function sendHookToBlock2Flow(spokenLine, visualPrompt) {
+    if (!spokenLine) return;
+    const spEl = document.getElementById('b2-flow-spoken');
+    const visEl = document.getElementById('b2-flow-visual');
+    const roleEl = document.getElementById('b2-flow-role');
+    if (spEl) { spEl.value = spokenLine; spEl.dispatchEvent(new Event('input')); }
+    if (visEl && visualPrompt) visEl.value = visualPrompt;
+    if (roleEl) roleEl.value = 'hook';
+    setBlock(2);
+    setMode('control');
+    notify('Loaded A/B Hook straight into Block 2 Google Flow Studio!');
+  }
+
+  function renderBlock9(b9) {
+    latestBlock9 = b9;
+    const h = b9.humanized;
+    const cnt = b9.counts || {};
+    const genes = b9.genes || { winning: [], blacklisted: [] };
+    const exps = b9.experiments || [];
+    const br = b9.last_brief;
+
+    // Easy Peek Hero
+    document.getElementById('b9-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b9-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b9-peek-led').className = `led ${h.level}`;
+    document.getElementById('b9-peek-badge-text').textContent = h.badge;
+    document.getElementById('b9-peek-verdict').textContent = h.verdict;
+    document.getElementById('b9-peek-explain').textContent = h.explain;
+    document.getElementById('b9-peek-footer').textContent = h.footer;
+
+    for (const k of ['bottleneck', 'genes', 'experiments', 'brief']) {
+      const c = h.cards[k];
+      const chip = document.getElementById(`b9-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b9-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b9-pk-${k}-why`).textContent = c.detail;
+    }
+
+    // Active AI A/B Brief (synced to Easy Peek + Full Control)
+    const pCard = document.getElementById('b9-peek-brief-card');
+    const cEmpty = document.getElementById('b9-ctrl-brief-empty');
+    const cBody = document.getElementById('b9-ctrl-brief-body');
+    if (br && br.ok) {
+      pCard.hidden = false;
+      cEmpty.hidden = true;
+      cBody.hidden = false;
+      const aL = br.lint_a || {};
+      const bL = br.lint_b || {};
+      const aTag = aL.ok ? `PASS (${aL.word_count}w)` : 'Check';
+      const bTag = bL.ok ? `PASS (${bL.word_count}w)` : 'Check';
+      document.getElementById('b9-peek-brief-title').textContent = br.title || 'Next A/B Brief';
+      document.getElementById('b9-peek-brief-meta').textContent = `Generated ${br.generated_at_human || ''} ($0) · Variable: ${br.isolated_variable || 'Hook angle'}`;
+      document.getElementById('b9-peek-brief-hyp').textContent = `Hypothesis: ${br.hypothesis || ''}`;
+      document.getElementById('b9-peek-a-lint').textContent = aTag;
+      document.getElementById('b9-peek-a-lint').className = `state-chip ${aL.ok ? 'ok' : 'warn'}`;
+      document.getElementById('b9-peek-a-text').textContent = br.arm_a_hook || '';
+      document.getElementById('b9-peek-b-lint').textContent = bTag;
+      document.getElementById('b9-peek-b-lint').className = `state-chip ${bL.ok ? 'ok' : 'warn'}`;
+      document.getElementById('b9-peek-b-text').textContent = br.arm_b_hook || '';
+
+      document.getElementById('b9-ctrl-brief-title').textContent = br.title || 'Next A/B Brief';
+      document.getElementById('b9-ctrl-brief-hyp').textContent = `${br.hypothesis || ''} (${br.isolated_variable || ''})`;
+      document.getElementById('b9-ctrl-a-lint').textContent = aTag;
+      document.getElementById('b9-ctrl-a-lint').className = `state-chip ${aL.ok ? 'ok' : 'warn'}`;
+      document.getElementById('b9-ctrl-a-text').textContent = br.arm_a_hook || '';
+      document.getElementById('b9-ctrl-b-lint').textContent = bTag;
+      document.getElementById('b9-ctrl-b-lint').className = `state-chip ${bL.ok ? 'ok' : 'warn'}`;
+      document.getElementById('b9-ctrl-b-text').textContent = br.arm_b_hook || '';
+      document.getElementById('b9-ctrl-visual').textContent = `Visual Prompt: ${br.visual_prompt || ''}`;
+    } else {
+      pCard.hidden = true;
+      cEmpty.hidden = false;
+      cBody.hidden = true;
+    }
+
+    // Full Control Vitals
+    document.getElementById('b9-v-win-val').textContent = `${cnt.winning_genes || 0} genes`;
+    document.getElementById('b9-v-kill-val').textContent = `${cnt.blacklisted_genes || 0} banned`;
+    document.getElementById('b9-v-exp-chip').textContent = `${cnt.running || 0} running`;
+    document.getElementById('b9-v-exp-val').textContent = `${cnt.experiments || 0} exps`;
+    document.getElementById('b9-v-exp-sub').textContent = `${cnt.variants || 0} tracked video variants`;
+    document.getElementById('b9-v-ev-val').textContent = `${cnt.snapshots || 0} snaps`;
+    document.getElementById('b9-v-ev-sub').textContent = `${cnt.decisions || 0} logged verdicts`;
+
+    // Gene Memory Lists
+    const renderGeneList = (elId, list, isKill) => {
+      const el = document.getElementById(elId);
+      el.innerHTML = '';
+      for (const g of (list || []).slice(0, 6)) {
+        const div = document.createElement('div');
+        div.className = 'dna-obj-item';
+        div.innerHTML = `
+          <div class="dna-obj-top">
+            <strong style="font-size:12.5px"></strong>
+            <div style="display:flex;gap:6px;align-items:center">
+              <span class="state-chip ${isKill ? 'fault' : 'ok'}"></span>
+              <button type="button" class="btn btn-sm" data-b9-gene="1"></button>
+            </div>
+          </div>
+          <span class="mono" style="font-size:11.5px;color:var(--ink-muted)"></span>
+        `;
+        div.querySelector('strong').textContent = `${g.gene_key}: ${g.gene_value}`;
+        div.querySelector('.state-chip').textContent = `${g.wins || 0}W / ${g.kills || 0}K`;
+        div.querySelector('.mono').textContent = g.avg_hold_3s_pct ? `Avg 3s Hold: ${g.avg_hold_3s_pct}%` : (g.notes || g.status);
+        const btn = div.querySelector('button');
+        btn.textContent = isKill ? 'Restore' : 'Blacklist';
+        btn.dataset.geneId = g.gene_id;
+        btn.dataset.nextStatus = isKill ? 'ACTIVE' : 'BLACKLISTED';
+        el.appendChild(div);
+      }
+    };
+    renderGeneList('b9-win-genes-list', genes.winning, false);
+    renderGeneList('b9-kill-genes-list', genes.blacklisted, true);
+
+    // Experiments Scorecard Table
+    document.getElementById('b9-exps-count').textContent = `${exps.length} experiments`;
+    const eBody = document.getElementById('b9-exps-tbody');
+    eBody.innerHTML = '';
+    for (const ex of exps) {
+      const tr = document.createElement('tr');
+      const stCls = ex.status === 'RUNNING' ? 'ok' : 'warn';
+      tr.innerHTML = `
+        <th scope="row"><span class="svc-name mono"></span><span class="svc-role"></span></th>
+        <td data-label="Status"><span class="state-chip ${stCls}"></span></td>
+        <td data-label="Bottleneck / Variable"></td>
+        <td class="mono" data-label="Variants / Top Views"></td>
+      `;
+      tr.querySelector('.svc-name').textContent = ex.exp_id;
+      tr.querySelector('.svc-role').textContent = `${ex.created_at || ''}${ex.source === 'phone' ? ' · Phone' : ''}`;
+      tr.querySelector('.state-chip').textContent = ex.status;
+      tr.children[2].textContent = ex.title || ex.target_bottleneck || ex.isolated_variable;
+      tr.children[3].textContent = `${ex.variants_count || 0} arms · ${(ex.top_views || 0).toLocaleString()} top views`;
+      eBody.appendChild(tr);
+    }
+  }
+
+  async function refreshBlock9(silent = true) {
+    try {
+      const b9 = await api('GET', 'api/v1/block9/status');
+      renderBlock9(b9);
+      if (!silent) notify('Growth Strategist refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 9 error: ${err.message}`);
+    }
+  }
+
+  async function runBlock9Brief(btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    try {
+      notify('Designing next A/B Reel Experiment from winning genes ($0)...');
+      const res = await api('POST', 'api/v1/block9/generate-brief', {});
+      renderBlock9(res.block9);
+      if (res.result.ok) {
+        notify(`New A/B Brief ready: ${res.result.title} (${(res.result.latency_ms / 1000).toFixed(1)}s)`);
+      } else {
+        notify(`Brief error: ${res.result.error}`);
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Brief error: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  async function saveBlock9BriefAsExp() {
+    const br = latestBlock9?.last_brief;
+    if (!br || !br.ok) return;
+    try {
+      const res = await api('POST', 'api/v1/block9/create-experiment', {
+        title: br.title,
+        target_bottleneck: br.bottleneck,
+        isolated_variable: br.isolated_variable,
+        arm_a_hook: br.arm_a_hook,
+        arm_b_hook: br.arm_b_hook,
+        visual_prompt: br.visual_prompt,
+        prediction: br.hypothesis,
+      });
+      renderBlock9(res.block9);
+      notify(res.result.ok ? `Logged ${res.result.experiment.exp_id} to A/B Experiments!` : res.result.error);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Save error: ${err.message}`);
+    }
+  }
+
+  document.getElementById('b9-peek-gen-brief')?.addEventListener('click', (e) => runBlock9Brief(e.currentTarget));
+  document.getElementById('b9-ctrl-gen-brief')?.addEventListener('click', (e) => runBlock9Brief(e.currentTarget));
+  document.getElementById('b9-peek-refresh')?.addEventListener('click', () => refreshBlock9(false));
+  document.getElementById('b9-peek-save-exp')?.addEventListener('click', saveBlock9BriefAsExp);
+  document.getElementById('b9-ctrl-save-exp')?.addEventListener('click', saveBlock9BriefAsExp);
+  document.getElementById('b9-peek-send-a')?.addEventListener('click', () => sendHookToBlock2Flow(latestBlock9?.last_brief?.arm_a_hook, latestBlock9?.last_brief?.visual_prompt));
+  document.getElementById('b9-peek-send-b')?.addEventListener('click', () => sendHookToBlock2Flow(latestBlock9?.last_brief?.arm_b_hook, latestBlock9?.last_brief?.visual_prompt));
+  document.getElementById('b9-ctrl-send-a')?.addEventListener('click', () => sendHookToBlock2Flow(latestBlock9?.last_brief?.arm_a_hook, latestBlock9?.last_brief?.visual_prompt));
+  document.getElementById('b9-ctrl-send-b')?.addEventListener('click', () => sendHookToBlock2Flow(latestBlock9?.last_brief?.arm_b_hook, latestBlock9?.last_brief?.visual_prompt));
+  document.getElementById('block-9-view')?.addEventListener('click', async (e) => {
+    const gBtn = e.target.closest('[data-b9-gene]');
+    if (!gBtn) return;
+    gBtn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block9/update-gene', { gene_id: gBtn.dataset.geneId, status: gBtn.dataset.nextStatus });
+      renderBlock9(res.block9);
+      notify(`Updated gene -> ${res.result.status}`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Gene error: ${err.message}`);
+    } finally {
+      gBtn.disabled = false;
+    }
+  });
+
   // Live polling (pauses when tab is hidden to save mobile battery; faster polling during render jobs)
   function startPolling() {
     stopPolling();
@@ -3319,6 +3509,7 @@
         if (activeBlock === 6 || latestBlock6?.build_job?.running) refreshBlock6(true);
         if (activeBlock === 7 || latestBlock7?.publish_job?.running) refreshBlock7(true);
         if (activeBlock === 8) refreshBlock8(true);
+        if (activeBlock === 9) refreshBlock9(true);
       }
     }, 6000);
   }
@@ -3335,6 +3526,7 @@
       if (activeBlock === 6) refreshBlock6(true);
       if (activeBlock === 7) refreshBlock7(true);
       if (activeBlock === 8) refreshBlock8(true);
+      if (activeBlock === 9) refreshBlock9(true);
       startPolling();
     } else {
       stopPolling();
@@ -3349,5 +3541,6 @@
   refreshBlock6(true);
   refreshBlock7(true);
   refreshBlock8(true);
+  refreshBlock9(true);
   startPolling();
 })();

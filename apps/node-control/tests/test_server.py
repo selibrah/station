@@ -597,6 +597,51 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertEqual(hist[0]["meta_views"], 594200)
         self.assertEqual(hist[0]["lens_orders"], 19)
 
+    def test_block9_bottleneck_gene_memory_and_brief_parser(self):
+        import json
+        import block9_strategist
+
+        bn_geo = block9_strategist.diagnose_bottleneck({"views": 500000, "hold_3s_pct": 37.4, "us_pct": 70.9, "click_to_atc_pct": 13.4, "atc_to_order_pct": 26.0})
+        self.assertEqual(bn_geo["id"], "us_geo_share")
+
+        bn_scale = block9_strategist.diagnose_bottleneck({"views": 500000, "hold_3s_pct": 38.0, "us_pct": 82.0, "click_to_atc_pct": 14.0, "atc_to_order_pct": 25.0})
+        self.assertEqual(bn_scale["id"], "scale_winning_volume")
+
+        tmp = Path(self.tmp.name)
+        exp_f = tmp / "experiments.json"
+        exp_f.write_text(json.dumps({
+            "experiments": [{"exp_id": "EXP-006", "status": "RUNNING", "target_bottleneck": "Scale", "isolated_variable": "Costco hook"}],
+            "variants": [{"variant_id": "V1", "exp_id": "EXP-006"}],
+            "telemetry_snapshots": [{"variant_id": "V1", "views": 60870, "hold_3s_pct": 36.9}],
+            "decision_log": [{"variant_id": "V1", "verdict": "WIN"}],
+            "gene_memory": [
+                {"gene_key": "opener", "gene_value": "costco_4in1", "wins": 3, "kills": 0, "status": "WINNING", "avg_hold_3s_pct": 38.0},
+                {"gene_key": "caption", "gene_value": "dark_box_pill", "wins": 0, "kills": 7, "status": "BLACKLISTED", "avg_hold_3s_pct": 25.0},
+            ],
+        }))
+        st = block9_strategist.load_strategy_state(experiments_file=exp_f, custom_exps_file=tmp / "c.json", gene_overrides_file=tmp / "g.json")
+        self.assertEqual(st["counts"]["winning_genes"], 1)
+        self.assertEqual(st["counts"]["blacklisted_genes"], 1)
+        self.assertEqual(st["experiments"][0]["top_views"], 60870)
+
+        # Override gene & create custom experiment
+        ov = block9_strategist.update_gene_status("opener::costco_4in1", "BLACKLISTED", gene_overrides_file=tmp / "g.json")
+        self.assertTrue(ov["ok"])
+        ce = block9_strategist.create_phone_experiment(
+            title="US Costco Price Hook", target_bottleneck="US Geo %", isolated_variable="Store name",
+            arm_a_hook="Casi pago cien dólares en Costco por cuatro frascos distintos.", custom_exps_file=tmp / "c.json",
+        )
+        self.assertTrue(ce["ok"])
+
+        parsed = block9_strategist.parse_ab_brief_output(
+            "TITLE: Costco vs Walmart US Hook\nHYPOTHESIS: Mentioning Costco raises US share.\nVARIABLE: Store anchor\n"
+            "ARM_A: Casi pago cien dólares en Costco hasta que hallé dos gomitas sin azúcar.\n"
+            "ARM_B: En Walmart gastaba demasiado en cuatro frascos y ahora tomo dos gomitas.\n"
+            "VISUAL: Handheld smartphone video in warm home kitchen, woman 48 holding bottle chest-high."
+        )
+        self.assertIn("Costco", parsed["arm_a_hook"])
+        self.assertIn("Walmart", parsed["arm_b_hook"])
+
 
 if __name__ == "__main__":
     unittest.main()
