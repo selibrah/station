@@ -389,6 +389,73 @@ class TestNodeControlBlock1(unittest.TestCase):
         finally:
             block4_comments.AUTO_CFG_FILE = orig_b4_cfg
 
+    def test_block5_lens_registry_150_routing_and_humanizer(self):
+        import json
+        import block5_links
+
+        tmp = Path(self.tmp.name)
+        links_f = tmp / "lens_links.json"
+        sync_f = tmp / "last_sync.json"
+        own_f = tmp / "lens_ownership.json"
+        lt_f = tmp / "lt_cache.json"
+        sub_f = tmp / "subslugs.json"
+        hlth_f = tmp / "health.json"
+
+        links_f.write_text(json.dumps({
+            "created": {
+                "sofiabienestar-es-fb-bio": "https://www.amazon.com/dp/B0GSP9ZCBF?maas=abc&aa_creativeid=lens_l_ncbdnyxcpr",
+                "sofiabienestar-es-fb-dm": "https://www.amazon.com/dp/B0GSP9ZCBF?maas=abc&aa_creativeid=lens_l_k68p6g8gns",
+                "ayman-p1-en-fb-bio": "https://www.amazon.com/dp/B0GSP9ZCBF?maas=abc&aa_creativeid=lens_l_aym1",
+            },
+            "deeplinks": {
+                "sofiabienestar-es-fb-bio": "https://linktw.in/lpsneg",
+                "sofiabienestar-es-fb-dm": "https://linktwin.co/cxwbts",
+                "ayman-p1-en-fb-bio": "https://linktwin.co/wankri",
+            },
+        }))
+        sync_f.write_text(json.dumps({
+            "lens_window": "Last 7 days",
+            "lens_earnings": {
+                "sofiabienestar-es-fb-bio": {"sales_usd": 555.87, "purchases": 12, "clicks": 410, "page_views": 445, "added_to_cart": 59},
+                "sofiabienestar-es-fb-dm": {"sales_usd": 40.00, "purchases": 1, "clicks": 20, "page_views": 22, "added_to_cart": 2},
+            },
+        }))
+        lt_f.write_text(json.dumps({
+            "ok": True,
+            "synced_at_human": "12-06 15:30",
+            "account": {"plan": "Paid", "unlimited": True, "period_total": 620, "url_count": 25},
+            "slug_clicks": {"lpsneg": 480, "cxwbts": 25},
+            "geo": {"countries": {"United States": 410, "Morocco": 40, "Mexico": 10}, "us_pct_external": 97.6},
+        }))
+        hlth_f.write_text(json.dumps({
+            "checked_at_human": "12-06 15:31",
+            "total": 2,
+            "healthy": 2,
+            "results": {"https://linktw.in/lpsneg": {"ok": True, "latency_ms": 142.0}},
+        }))
+
+        reg = block5_links.build_link_registry(
+            links_file=links_f,
+            sync_file=sync_f,
+            ownership_file=own_f,
+            lt_cache_file=lt_f,
+            subslugs_file=sub_f,
+            health_file=hlth_f,
+        )
+        self.assertEqual(reg["totals"]["links_count"], 3)
+        self.assertAlmostEqual(reg["totals"]["sales_usd"], 595.87, places=2)
+        self.assertEqual(reg["totals"]["purchases"], 13)
+        self.assertTrue(reg["routing_audit"]["uses_150_bio_tier"])
+        self.assertEqual(reg["links"][0]["name"], "sofiabienestar-es-fb-bio")
+        self.assertEqual(reg["links"][0]["tier_label"], "150% Bio")
+        self.assertEqual(reg["links"][0]["linktwin_clicks"], 480)
+        self.assertEqual(reg["links"][0]["asin"], "B0GSP9ZCBF")
+
+        h = block5_links.build_block5_humanized(reg)
+        self.assertIn("595.87", h["cards"]["revenue"]["headline"])
+        self.assertEqual(h["cards"]["tier150"]["chip"], "150% Locked")
+        self.assertEqual(h["cards"]["health"]["chip"], "2/2 OK")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,8 @@
   let latestBlock2 = null;
   let latestBlock3 = null;
   let latestBlock4 = null;
+  let latestBlock5 = null;
+  let b5FilterMode = 'sofia';
   let lastGeneratedDnaHook = null;
   let activeBlock = 1;
   let currentMode = 'peek';
@@ -141,7 +143,7 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1, 2, 3, or 4)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..5)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
@@ -151,6 +153,7 @@
     document.getElementById('block-2-view').hidden = activeBlock !== 2;
     document.getElementById('block-3-view').hidden = activeBlock !== 3;
     document.getElementById('block-4-view').hidden = activeBlock !== 4;
+    document.getElementById('block-5-view').hidden = activeBlock !== 5;
 
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
@@ -160,6 +163,8 @@
     document.getElementById('panel-b3-control').hidden = isPeek;
     document.getElementById('panel-b4-peek').hidden = !isPeek;
     document.getElementById('panel-b4-control').hidden = isPeek;
+    document.getElementById('panel-b5-peek').hidden = !isPeek;
+    document.getElementById('panel-b5-control').hidden = isPeek;
 
     document.querySelectorAll('[data-block]').forEach((el) => {
       el.classList.toggle('active', Number(el.dataset.block) === activeBlock);
@@ -173,13 +178,14 @@
   }
 
   function setBlock(num) {
-    activeBlock = [1, 2, 3, 4].includes(num) ? num : 1;
+    activeBlock = [1, 2, 3, 4, 5].includes(num) ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
     if (activeBlock === 2) refreshBlock2(true);
     if (activeBlock === 3) refreshBlock3(true);
     if (activeBlock === 4) refreshBlock4(true);
+    if (activeBlock === 5) refreshBlock5(true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
@@ -192,6 +198,8 @@
   document.getElementById('b3-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b4-peek-open-control')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b4-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b5-peek-open-control')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b5-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
 
   document.addEventListener('click', (e) => {
     const blkBtn = e.target.closest('[data-block]');
@@ -202,7 +210,7 @@
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
     const savedBlk = Number(localStorage.getItem('snc_block'));
-    if ([1, 2, 3, 4].includes(savedBlk)) activeBlock = savedBlk;
+    if ([1, 2, 3, 4, 5].includes(savedBlk)) activeBlock = savedBlk;
   } catch (_) {}
   syncVisibility();
 
@@ -2227,6 +2235,293 @@
     }
   });
 
+  // ---- BLOCK 5: AMAZON LENS & LINKTWIN (150% COMMISSION ROUTING & ATTRIBUTION) ----
+  async function copyText(str, label) {
+    if (!str) return;
+    try {
+      await navigator.clipboard.writeText(str);
+      notify(`Copied ${label || 'link'}: ${str}`);
+    } catch (_) {
+      notify(str);
+    }
+  }
+
+  function renderBlock5(b5) {
+    latestBlock5 = b5;
+    const h = b5.humanized;
+    const tot = b5.totals || {};
+    const geo = b5.geo || {};
+    const acc = b5.account || {};
+    const audit = b5.routing_audit || {};
+    const hlth = b5.health || {};
+
+    // Easy Peek Hero
+    document.getElementById('b5-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b5-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b5-peek-led').className = `led ${h.level}`;
+    document.getElementById('b5-peek-badge-text').textContent = h.badge;
+    document.getElementById('b5-peek-verdict').textContent = h.verdict;
+    document.getElementById('b5-peek-explain').textContent = h.explain;
+    document.getElementById('b5-peek-footer').textContent = h.footer;
+
+    for (const k of ['revenue', 'tier150', 'geo', 'health']) {
+      const c = h.cards[k];
+      const chip = document.getElementById(`b5-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b5-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b5-pk-${k}-why`).textContent = c.detail;
+    }
+
+    // Full Control 4 Vitals
+    const setV = (id, chipText, lvl, val, pct, sub) => {
+      const chip = document.getElementById(`${id}-chip`);
+      chip.textContent = chipText;
+      chip.className = `state-chip ${lvl}`;
+      document.getElementById(`${id}-val`).textContent = val;
+      const bar = document.getElementById(`${id}-bar`);
+      bar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+      bar.className = `meter-fill ${lvl === 'ok' ? '' : lvl}`.trim();
+      document.getElementById(`${id}-sub`).textContent = sub;
+    };
+
+    setV(
+      'b5-v-sales',
+      `${tot.purchases || 0} orders`,
+      (tot.sales_usd || 0) > 0 ? 'ok' : 'warn',
+      `$${(tot.sales_usd || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      Math.min(100, Math.round(((tot.sales_usd || 0) / 1000) * 100)),
+      `${tot.added_to_cart || 0} Add-to-Cart · ${tot.lens_clicks || 0} Lens clicks (${b5.lens_window || '7d'})`
+    );
+
+    const share150 = tot.bio150_share_pct ?? 100;
+    setV(
+      'b5-v-150',
+      audit.uses_150_bio_tier ? '150% Locked' : 'Check',
+      audit.uses_150_bio_tier ? 'ok' : 'warn',
+      `${share150}%`,
+      share150,
+      `Bio: ${audit.bio_link || 'https://linktw.in/lpsneg'} · 0-link comments`
+    );
+
+    const usPct = geo.us_pct_external;
+    setV(
+      'b5-v-geo',
+      `${(tot.linktwin_period_clicks || 0).toLocaleString()} clicks`,
+      usPct != null && usPct >= 75 ? 'ok' : 'warn',
+      usPct != null ? `${usPct}% US` : 'Not synced',
+      usPct != null ? usPct : 20,
+      `${acc.plan || 'Paid'} (${acc.unlimited ? 'Unlimited' : 'Capped'}) · Synced: ${b5.linktwin_synced_at}`
+    );
+
+    const hTot = hlth.total || 0;
+    const hOk = hlth.healthy || 0;
+    setV(
+      'b5-v-hlth',
+      hTot ? (hOk === hTot ? 'All 200 OK' : 'Issue') : 'Not probed',
+      hTot ? (hOk === hTot ? 'ok' : 'fault') : 'warn',
+      hTot ? `${hOk} / ${hTot} OK` : 'Tap Verify',
+      hTot ? Math.round((hOk / hTot) * 100) : 15,
+      `Checked: ${hlth.checked_at_human || 'Never'} · ASIN ${audit.asin || 'B0GSP9ZCBF'}`
+    );
+
+    // Minter panel
+    const apiChip = document.getElementById('b5-api-chip');
+    apiChip.textContent = b5.api_key_ready ? 'Paid API Ready' : 'API Key Needed';
+    apiChip.className = `state-chip ${b5.api_key_ready ? 'ok' : 'warn'}`;
+    document.getElementById('b5-active-bio-url').textContent = audit.active_dm_c2dm_url || 'https://linktw.in/lpsneg';
+
+    const subList = document.getElementById('b5-subslugs-list');
+    const subs = b5.subslugs || [];
+    subList.innerHTML = '';
+    if (!subs.length) {
+      const p = document.createElement('p');
+      p.style.margin = '0';
+      p.style.fontSize = '13px';
+      p.style.color = 'var(--ink-muted)';
+      p.textContent = 'No custom 150% Bio sub-slugs minted yet. Mint one above before launching a new Reel to track its isolated clicks.';
+      subList.appendChild(p);
+    } else {
+      for (const s of subs.slice(0, 6)) {
+        const div = document.createElement('div');
+        div.className = 'dna-obj-item';
+        div.innerHTML = `
+          <div class="dna-obj-top">
+            <strong class="svc-name"></strong>
+            <div style="display:flex;gap:6px;align-items:center">
+              <span class="state-chip ok"></span>
+              <button type="button" class="btn btn-sm" data-b5-copy="1">Copy</button>
+            </div>
+          </div>
+          <span class="mono" style="font-size:12.5px;color:var(--ink-secondary)"></span>
+        `;
+        div.querySelector('.svc-name').textContent = `${s.label} (${s.created_at_human || ''})`;
+        div.querySelector('.state-chip').textContent = `${s.linktwin_clicks || 0} clicks · 150%`;
+        div.querySelector('.mono').textContent = `${s.shorturl} -> ${s.creative_id || s.asin}`;
+        div.querySelector('button').dataset.url = s.shorturl;
+        subList.appendChild(div);
+      }
+    }
+
+    // US Geo Countries & Cities/Devices
+    const cWrap = document.getElementById('b5-geo-countries');
+    cWrap.innerHTML = '';
+    const countries = geo.countries || {};
+    const cEntries = Object.entries(countries).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const maxC = cEntries.length ? Math.max(1, cEntries[0][1]) : 1;
+    if (!cEntries.length) {
+      cWrap.innerHTML = '<span style="font-size:13px;color:var(--ink-muted)">Tap Sync LinkTw.in to pull live 30-day country breakdown.</span>';
+    } else {
+      for (const [cname, cnt] of cEntries) {
+        const row = document.createElement('div');
+        row.className = 'dna-bar-row';
+        const isDev = cname === 'Morocco';
+        row.innerHTML = `
+          <div class="dna-bar-head"><span></span><span class="mono"></span></div>
+          <div class="meter-track"><div class="meter-fill ${isDev ? 'warn' : ''}" style="width:${Math.max(4, Math.round((cnt / maxC) * 100))}%"></div></div>
+        `;
+        row.querySelector('.dna-bar-head').children[0].textContent = isDev ? `${cname} (dev excluded)` : cname;
+        row.querySelector('.dna-bar-head').children[1].textContent = `${cnt} clicks`;
+        cWrap.appendChild(row);
+      }
+    }
+
+    const chipWrap = document.getElementById('b5-geo-chips');
+    chipWrap.innerHTML = '';
+    for (const city of (geo.top_cities || []).slice(0, 6)) {
+      const sp = document.createElement('span');
+      sp.className = 'state-chip ok';
+      const nm = typeof city === 'object' ? `${city.city || city.name || ''}: ${city.count || 0}` : String(city);
+      sp.textContent = nm;
+      chipWrap.appendChild(sp);
+    }
+    for (const dev of (geo.top_devices || []).slice(0, 4)) {
+      const sp = document.createElement('span');
+      sp.className = 'state-chip';
+      const nm = typeof dev === 'object' ? `${dev.device || dev.name || ''}: ${dev.count || 0}` : String(dev);
+      sp.textContent = nm;
+      chipWrap.appendChild(sp);
+    }
+
+    // Links Registry Table
+    const fSof = document.getElementById('b5-filter-sofia');
+    const fAll = document.getElementById('b5-filter-all');
+    if (fSof && fAll) {
+      fSof.className = b5FilterMode === 'sofia' ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+      fAll.className = b5FilterMode === 'all' ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+    }
+    const allLinks = b5.links || [];
+    const shown = b5FilterMode === 'sofia' ? allLinks.filter((l) => l.is_sofia) : allLinks;
+    document.getElementById('b5-links-sub').textContent = `ASIN ${audit.asin || 'B0GSP9ZCBF'} · Showing ${shown.length} of ${allLinks.length} links`;
+    const tbody = document.getElementById('b5-links-tbody');
+    tbody.innerHTML = '';
+    for (const l of shown) {
+      const tr = document.createElement('tr');
+      const tierCls = l.multiplier >= 1.5 ? 'ok' : 'warn';
+      const hTag = l.health_ok === true ? ` · ${l.health_ms}ms OK` : l.health_ok === false ? ' · FAIL' : '';
+      tr.innerHTML = `
+        <th scope="row"><span class="svc-name"></span><span class="svc-role mono"></span></th>
+        <td data-label="Tier"><span class="state-chip ${tierCls}"></span></td>
+        <td class="mono" data-label="Shortlink"></td>
+        <td class="mono" data-label="Sales / Orders / ATC"></td>
+        <td class="mono" data-label="Clicks (LT / Lens)"></td>
+        <td class="actions-cell"><button type="button" class="btn btn-sm" data-b5-copy="1">Copy</button></td>
+      `;
+      tr.querySelector('.svc-name').textContent = l.is_primary_bio ? `${l.name} ★` : l.name;
+      tr.querySelector('.svc-role').textContent = `${l.creative_id || '—'}${hTag}`;
+      tr.querySelector('.state-chip').textContent = l.tier_label;
+      tr.children[2].textContent = l.shorturl || '—';
+      tr.children[3].textContent = `$${l.sales_usd.toFixed(2)} · ${l.purchases} ord · ${l.added_to_cart} ATC`;
+      tr.children[4].textContent = `${l.linktwin_clicks} / ${l.lens_clicks}`;
+      const btn = tr.querySelector('button');
+      btn.dataset.url = l.shorturl || '';
+      if (!l.shorturl) btn.disabled = true;
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function refreshBlock5(silent = true) {
+    try {
+      const b5 = await api('GET', 'api/v1/block5/status');
+      renderBlock5(b5);
+      if (!silent) notify('Amazon Lens & LinkTw.in refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 5 error: ${err.message}`);
+    }
+  }
+
+  async function runBlock5Sync(btnEl, alsoVerify = false) {
+    if (btnEl) btnEl.disabled = true;
+    try {
+      notify('Syncing live clicks & US geo from LinkTw.in API...');
+      const res = await api('POST', 'api/v1/block5/sync-linktwin', {});
+      renderBlock5(res.block5);
+      if (alsoVerify) {
+        const vRes = await api('POST', 'api/v1/block5/verify-links', {});
+        renderBlock5(vRes.block5);
+        notify(`Synced LinkTw.in + Verified ${vRes.result.healthy}/${vRes.result.total} deep-links`);
+      } else if (res.result.ok) {
+        notify(`LinkTw.in synced: ${res.result.account?.period_total || 0} clicks (${res.result.geo?.us_pct_external ?? '—'}% US)`);
+      } else {
+        notify(`Sync issue: ${res.result.error}`);
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Sync failed: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  document.getElementById('b5-peek-sync-all')?.addEventListener('click', (e) => runBlock5Sync(e.currentTarget, true));
+  document.getElementById('b5-btn-sync-lt')?.addEventListener('click', (e) => runBlock5Sync(e.currentTarget, false));
+  document.getElementById('b5-btn-verify-links')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      notify('Probing active Amazon deep-links over HTTPS...');
+      const res = await api('POST', 'api/v1/block5/verify-links', {});
+      renderBlock5(res.block5);
+      notify(`Deep-links verified: ${res.result.healthy}/${res.result.total} responded 200 OK`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Verify failed: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  document.getElementById('b5-peek-copy-bio')?.addEventListener('click', () => {
+    copyText(latestBlock5?.routing_audit?.active_dm_c2dm_url || 'https://linktw.in/lpsneg', '150% Bio Link');
+  });
+  document.getElementById('b5-peek-refresh')?.addEventListener('click', () => refreshBlock5(false));
+  document.getElementById('b5-filter-sofia')?.addEventListener('click', () => { b5FilterMode = 'sofia'; if (latestBlock5) renderBlock5(latestBlock5); });
+  document.getElementById('b5-filter-all')?.addEventListener('click', () => { b5FilterMode = 'all'; if (latestBlock5) renderBlock5(latestBlock5); });
+  document.getElementById('b5-btn-mint')?.addEventListener('click', () => {
+    const label = (document.getElementById('b5-mint-label')?.value || '').trim();
+    if (!label) { notify('Enter a short Reel or campaign label first'); return; }
+    openConfirm(
+      `Mint new 150% Bio sub-slug for "${label}"?`,
+      'Creates a fresh LinkTw.in shortlink wrapping Sofía\'s exact 150% Bio Amazon Lens URL (lens_l_ncbdnyxcpr) for isolated click tracking.',
+      'Mint 150% Sub-Slug',
+      async () => {
+        try {
+          const res = await api('POST', 'api/v1/block5/mint-subslug', { label });
+          renderBlock5(res.block5);
+          if (res.result.ok) {
+            document.getElementById('b5-mint-label').value = '';
+            copyText(res.result.minted.shorturl, 'new 150% sub-slug');
+          } else {
+            notify(`Mint failed: ${res.result.error}`);
+          }
+        } catch (err) {
+          if (err.message !== 'AUTH_REQUIRED') notify(`Mint error: ${err.message}`);
+        }
+      }
+    );
+  });
+  document.getElementById('block-5-view')?.addEventListener('click', (e) => {
+    const cBtn = e.target.closest('[data-b5-copy]');
+    if (cBtn && cBtn.dataset.url) copyText(cBtn.dataset.url, 'shortlink');
+  });
+
   // Live polling (pauses when tab is hidden to save mobile battery; faster 4s when Flow job runs)
   function startPolling() {
     stopPolling();
@@ -2236,6 +2531,7 @@
         if (activeBlock === 2 || latestBlock2?.flow_job?.running) refreshBlock2(true);
         if (activeBlock === 3) refreshBlock3(true);
         if (activeBlock === 4) refreshBlock4(true);
+        if (activeBlock === 5) refreshBlock5(true);
       }
     }, 6000);
   }
@@ -2248,6 +2544,7 @@
       if (activeBlock === 2) refreshBlock2(true);
       if (activeBlock === 3) refreshBlock3(true);
       if (activeBlock === 4) refreshBlock4(true);
+      if (activeBlock === 5) refreshBlock5(true);
       startPolling();
     } else {
       stopPolling();
@@ -2258,5 +2555,6 @@
   refreshBlock2(true);
   refreshBlock3(true);
   refreshBlock4(true);
+  refreshBlock5(true);
   startPolling();
 })();

@@ -37,9 +37,10 @@ from urllib.parse import urlparse
 import block2_ai
 import block3_closer
 import block4_comments
+import block5_links
 import buyer_memory
 
-APP_VERSION = "1.5.1-block4-auto"
+APP_VERSION = "1.6.0-block5-links"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1118,7 +1119,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4]})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1152,6 +1153,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, block4_comments.collect_block4_status())
+            return
+        if path == "/api/v1/block5/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block5_links.collect_block5_status())
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown path: {path}"})
@@ -1403,6 +1409,33 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             append_event("ok", "Triggered 1-shot safe Auto-Comments & C2DM sweep")
             time.sleep(0.15)
             self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True}, "block4": block4_comments.collect_block4_status()})
+            return
+        if path == "/api/v1/block5/sync-linktwin":
+            res = block5_links.sync_linktwin_live()
+            if res.get("ok"):
+                acc = res.get("account") or {}
+                geo = res.get("geo") or {}
+                append_event("ok", f"Block 5 synced LinkTw.in API: {acc.get('period_total', 0)} clicks, {geo.get('us_pct_external')}% US ({res.get('latency_ms')} ms)")
+            else:
+                append_event("warn", f"Block 5 LinkTw.in sync failed: {res.get('error')}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block5": block5_links.collect_block5_status()})
+            return
+        if path == "/api/v1/block5/verify-links":
+            res = block5_links.verify_sofia_active_links()
+            append_event("ok" if res.get("healthy") == res.get("total") else "fault", f"Block 5 verified {res.get('healthy')}/{res.get('total')} active Amazon deep-links")
+            self._send_json(HTTPStatus.OK, {"result": res, "block5": block5_links.collect_block5_status()})
+            return
+        if path == "/api/v1/block5/mint-subslug":
+            res = block5_links.mint_bio150_subslug(
+                label=str(body.get("label") or ""),
+                source_link_key=str(body.get("source_link_key") or block5_links.PRIMARY_BIO_KEY),
+            )
+            if res.get("ok"):
+                m = res["minted"]
+                append_event("ok", f"Block 5 minted 150% Bio sub-slug '{m['label']}' -> {m['shorturl']}")
+            else:
+                append_event("warn", f"Block 5 mint failed: {res.get('error')}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block5": block5_links.collect_block5_status()})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
