@@ -1,0 +1,75 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import server  # noqa: E402
+
+
+class TestNodeControlBlock1(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        server.DATA_DIR = Path(self.tmp.name)
+        server.CONFIG_FILE = server.DATA_DIR / "config.json"
+        server.EVENTS_FILE = server.DATA_DIR / "events.jsonl"
+        server.AUTH_FILE = server.DATA_DIR / "auth.json"
+        server.PASS_HINT_FILE = server.DATA_DIR / "passphrase.txt"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_auth_passphrase_and_session_token(self):
+        server.ensure_auth_config()
+        pin = server.PASS_HINT_FILE.read_text(encoding="utf-8").strip()
+        self.assertGreaterEqual(len(pin), 6)
+        self.assertTrue(server.verify_passphrase(pin))
+        self.assertFalse(server.verify_passphrase("wrong-pin"))
+        tok = server.issue_session_token()
+        self.assertTrue(server.verify_session_token(tok))
+        self.assertFalse(server.verify_session_token(tok + "tampered"))
+
+    def test_guards_persist_and_reload(self):
+        saved = server.save_guards({"keep_screen_awake": False, "auto_refocus_brave": True})
+        self.assertFalse(saved["keep_screen_awake"])
+        self.assertTrue(saved["auto_refocus_brave"])
+        reloaded = server.load_guards()
+        self.assertFalse(reloaded["keep_screen_awake"])
+        self.assertTrue(reloaded["thermal_power_guard"])
+
+    def test_humanized_healthy_vs_brave_bg_vs_fault(self):
+        batt_ok = {"available": True, "percentage": 85, "temperature": 28.5, "voltage": 4050, "plugged": "PLUGGED_AC", "status": "NOT_CHARGING", "health": "GOOD"}
+        ram_ok = {"total_mb": 5628, "available_mb": 1600, "used_mb": 4028, "swap_total_mb": 4095, "swap_free_mb": 1700}
+        svcs_ok = [{"id": "mcp_gateway", "name": "MCP", "state": "ok"}, {"id": "pocket_ai", "name": "AI", "state": "ok"}, {"id": "monitor", "name": "Mon", "state": "ok"}]
+        boot_ok = [{"state": "ok"}] * 5
+        meta_ok = {"ps_ok": True, "ps_ms": 42.0, "a11y_ok": True, "ws_ok": True, "dev_locked": False, "screen_on": True, "brave_focused": True, "fg_pkg": "com.brave.browser", "ts_ok": True}
+
+        h1 = server.build_humanized_summary(batt_ok, ram_ok, 72000, svcs_ok, boot_ok, meta_ok)
+        self.assertEqual(h1["level"], "ok")
+        self.assertEqual(h1["cta"], "")
+
+        meta_bg = dict(meta_ok, brave_focused=False, fg_pkg="com.android.systemui")
+        h2 = server.build_humanized_summary(batt_ok, ram_ok, 72000, svcs_ok, boot_ok, meta_bg)
+        self.assertEqual(h2["level"], "warn")
+        self.assertEqual(h2["cta_action"], "focus_brave")
+
+        batt_hot = dict(batt_ok, temperature=42.1, plugged="UNPLUGGED", percentage=22)
+        h3 = server.build_humanized_summary(batt_hot, ram_ok, 72000, svcs_ok, boot_ok, meta_ok)
+        self.assertEqual(h3["level"], "fault")
+        self.assertEqual(h3["cards"]["power"]["level"], "fault")
+
+    def test_events_append_and_clear(self):
+        server.append_event("ok", "Test event 1")
+        server.append_event("warn", "Test event 2")
+        evs = server.read_events(10)
+        self.assertEqual(len(evs), 2)
+        self.assertEqual(evs[0]["message"], "Test event 2")
+        server.clear_events()
+        evs2 = server.read_events(10)
+        self.assertEqual(len(evs2), 1)
+        self.assertIn("cleared", evs2[0]["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()

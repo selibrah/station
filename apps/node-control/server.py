@@ -1,0 +1,1264 @@
+#!/usr/bin/env python3
+"""
+Station Node Control — Block 1: Phone Runtime & 24/7 Self-Healing Server
+
+Zero-dependency Python 3 server designed to run natively inside Termux on any Android
+phone node (zero Mac dependency). Provides:
+  - Live telemetry (Battery/Thermal, RAM/Swap, Phone Station APK, MCP Gateway,
+    Pocket AI, Rootation Monitor, Tailscale, Termux:Boot scripts)
+  - Humanized Easy Peek narrator (plain-language summary + 1-tap Quick Fix)
+  - Full Control actions (Wake & Focus Brave, Open Inbox, Ping/Restart services,
+    Verify Termux:Boot, Snapshot health preview, Auto-Heal)
+  - 24/7 Self-Healing Watchdog thread persisted via config.json
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+APP_VERSION = "1.0.1-block1"
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
+CONFIG_FILE = DATA_DIR / "config.json"
+EVENTS_FILE = DATA_DIR / "events.jsonl"
+AUTH_FILE = DATA_DIR / "auth.json"
+PASS_HINT_FILE = DATA_DIR / "passphrase.txt"
+
+HOST = os.environ.get("NODE_CONTROL_HOST", "0.0.0.0")
+PORT = int(os.environ.get("NODE_CONTROL_PORT", "19840"))
+SESSION_COOKIE = "snc_session"
+SESSION_TTL_SEC = 30 * 86400
+_LOGIN_ATTEMPTS: dict[str, list[float]] = {}
+
+NODE_NAME = os.environ.get("NODE_CONTROL_NAME", "Galaxy S20 FE")
+NODE_PAGE_NAME = os.environ.get("ROOTATION_PAGE_NAME", "Sofía Bienestar")
+NODE_ASSET_ID = os.environ.get("ROOTATION_ASSET_ID", "1538603465993151")
+BRAVE_PKG = os.environ.get("ROOTATION_ANDROID_BROWSER", "com.brave.browser")
+PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
+MCP_GATEWAY_URL = os.environ.get("PHONE_STATION_MCP_URL", "http://127.0.0.1:19829").rstrip("/")
+POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
+MONITOR_URL = os.environ.get("ROOTATION_MONITOR_URL", "http://127.0.0.1:8787").rstrip("/")
+TAILSCALE_BIN = Path(os.environ.get("TAILSCALE_BIN", str(Path.home() / "jazolino-pocket/tailscale/tailscale")))
+TAILSCALE_SOCK = Path(os.environ.get("TAILSCALE_SOCKET", str(Path.home() / "jazolino-pocket/data/tailscale/tailscaled.sock")))
+TERMUX_BOOT_DIR = Path(os.environ.get("TERMUX_BOOT_DIR", str(Path.home() / ".termux/boot")))
+CLOSER_PAUSE_FILE = Path(os.environ.get("CLOSER_PAUSE_FILE", str(Path.home() / "rootation/monitor/.closer_paused")))
+
+DEFAULT_GUARDS: dict[str, bool] = {
+    "keep_screen_awake": True,
+    "auto_refocus_brave": True,
+    "lock_landscape": True,
+    "auto_restart_services": True,
+    "thermal_power_guard": True,
+}
+
+BOOT_DESCRIPTIONS = {
+    "start-jazolino.sh": "Tailscale mesh + wake lock + SSH :8022",
+    "start-phone-station.sh": "MCP Gateway :19829 + Accessibility bridge",
+    "start-pocket-cloud.sh": "Pocket AI Bridge :19830 (cookies auth)",
+    "start-rootation-sofia.sh": "Rootation Monitor :8787 + supervisor",
+    "start-node-control.sh": "Station Node Control Web App :19840",
+}
+
+_STATE_LOCK = threading.Lock()
+_BATTERY_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_TAILSCALE_CACHE: dict[str, Any] = {"ts": 0.0, "ip": ""}
+_WATCHDOG_STATE: dict[str, Any] = {
+    "last_tick_ts": 0.0,
+    "brave_bg_since": 0.0,
+    "recoveries": 0,
+    "last_recovery": "",
+    "service_fail_streaks": {},
+}
+
+
+def ensure_data_dir() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _hash_passphrase(passphrase: str, salt_hex: str) -> str:
+    dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), bytes.fromhex(salt_hex), 120_000)
+    return dk.hex()
+
+
+def ensure_auth_config() -> dict[str, str]:
+    """Initialize or load PBKDF2 passphrase hash + HMAC session secret (chmod 600)."""
+    ensure_data_dir()
+    env_pass = os.environ.get("NODE_CONTROL_PASS", "").strip()
+    if AUTH_FILE.exists() and not env_pass:
+        try:
+            raw = json.loads(AUTH_FILE.read_text(encoding="utf-8"))
+            if all(k in raw for k in ("salt", "pass_hash", "hmac_secret")):
+                return raw
+        except Exception:
+            pass
+
+    if env_pass:
+        passphrase = env_pass
+    elif PASS_HINT_FILE.exists() and PASS_HINT_FILE.read_text(encoding="utf-8").strip():
+        passphrase = PASS_HINT_FILE.read_text(encoding="utf-8").strip()
+    else:
+        # Clean 8-char alphanumeric PIN generated once per phone node
+        passphrase = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]
+        PASS_HINT_FILE.write_text(passphrase + "\n", encoding="utf-8")
+        os.chmod(PASS_HINT_FILE, 0o600)
+
+    salt_hex = secrets.token_hex(16)
+    cfg = {
+        "salt": salt_hex,
+        "pass_hash": _hash_passphrase(passphrase, salt_hex),
+        "hmac_secret": secrets.token_hex(32),
+        "updated_at": str(int(time.time())),
+    }
+    AUTH_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    os.chmod(AUTH_FILE, 0o600)
+    return cfg
+
+
+def verify_passphrase(candidate: str) -> bool:
+    cfg = ensure_auth_config()
+    calc = _hash_passphrase(candidate.strip(), cfg["salt"])
+    return hmac.compare_digest(calc, cfg["pass_hash"])
+
+
+def issue_session_token() -> str:
+    cfg = ensure_auth_config()
+    exp = int(time.time()) + SESSION_TTL_SEC
+    nonce = secrets.token_hex(12)
+    payload = f"{exp}.{nonce}"
+    sig = hmac.new(bytes.fromhex(cfg["hmac_secret"]), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def verify_session_token(token: str) -> bool:
+    if not token or token.count(".") != 2:
+        return False
+    cfg = ensure_auth_config()
+    exp_s, nonce, sig = token.split(".", 2)
+    if not exp_s.isdigit() or int(exp_s) < int(time.time()):
+        return False
+    payload = f"{exp_s}.{nonce}"
+    expected = hmac.new(bytes.fromhex(cfg["hmac_secret"]), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
+
+
+def check_login_rate_limit(client_key: str) -> bool:
+    now = time.time()
+    with _STATE_LOCK:
+        hist = [t for t in _LOGIN_ATTEMPTS.get(client_key, []) if now - t < 60.0]
+        if len(hist) >= 6:
+            _LOGIN_ATTEMPTS[client_key] = hist
+            return False
+        hist.append(now)
+        _LOGIN_ATTEMPTS[client_key] = hist
+        return True
+
+
+def load_guards() -> dict[str, bool]:
+    ensure_data_dir()
+    guards = dict(DEFAULT_GUARDS)
+    if CONFIG_FILE.exists():
+        try:
+            raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("guards"), dict):
+                for k in DEFAULT_GUARDS:
+                    if k in raw["guards"]:
+                        guards[k] = bool(raw["guards"][k])
+        except Exception:
+            pass
+    return guards
+
+
+def save_guards(guards: dict[str, bool]) -> dict[str, bool]:
+    ensure_data_dir()
+    clean = {k: bool(guards.get(k, DEFAULT_GUARDS[k])) for k in DEFAULT_GUARDS}
+    payload = {"guards": clean, "updated_at": time.time()}
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.replace(CONFIG_FILE)
+    return clean
+
+
+def append_event(level: str, message: str) -> dict[str, Any]:
+    ensure_data_dir()
+    ev = {
+        "ts": time.time(),
+        "time": time.strftime("%H:%M:%S"),
+        "level": level if level in ("ok", "warn", "fault") else "ok",
+        "message": message[:320],
+    }
+    with _STATE_LOCK:
+        with EVENTS_FILE.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        # Keep file bounded to last 300 lines
+        try:
+            lines = EVENTS_FILE.read_text(encoding="utf-8").splitlines()
+            if len(lines) > 300:
+                EVENTS_FILE.write_text("\n".join(lines[-200:]) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+    return ev
+
+
+def read_events(limit: int = 60) -> list[dict[str, Any]]:
+    if not EVENTS_FILE.exists():
+        return []
+    with _STATE_LOCK:
+        try:
+            lines = EVENTS_FILE.read_text(encoding="utf-8").splitlines()
+        except Exception:
+            return []
+    out: list[dict[str, Any]] = []
+    for line in reversed(lines[-limit:]):
+        try:
+            out.append(json.loads(line))
+        except Exception:
+            continue
+    return out
+
+
+def clear_events() -> None:
+    ensure_data_dir()
+    with _STATE_LOCK:
+        EVENTS_FILE.write_text("", encoding="utf-8")
+    append_event("ok", "Runtime event log cleared")
+
+
+def http_json(method: str, url: str, body: dict[str, Any] | None = None, timeout: float = 4.0) -> tuple[bool, int, float, Any]:
+    t0 = time.monotonic()
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json"} if data is not None else {},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            ms = round((time.monotonic() - t0) * 1000, 1)
+            try:
+                parsed = json.loads(raw) if raw.strip().startswith(("{", "[")) else raw[:200]
+            except Exception:
+                parsed = raw[:200]
+            return True, resp.status, ms, parsed
+    except urllib.error.HTTPError as e:
+        ms = round((time.monotonic() - t0) * 1000, 1)
+        return False, e.code, ms, str(e)[:200]
+    except Exception as e:
+        ms = round((time.monotonic() - t0) * 1000, 1)
+        return False, 0, ms, str(e)[:200]
+
+
+def tcp_open(host: str, port: int, timeout: float = 0.8) -> tuple[bool, float]:
+    t0 = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True, round((time.monotonic() - t0) * 1000, 1)
+    except Exception:
+        return False, round((time.monotonic() - t0) * 1000, 1)
+
+
+def format_duration(seconds: float) -> str:
+    sec = max(0, int(seconds))
+    days, rem = divmod(sec, 86400)
+    hrs, rem = divmod(rem, 3600)
+    mins, _ = divmod(rem, 60)
+    if days > 0:
+        return f"{days}d {hrs}h {mins:02d}m"
+    if hrs > 0:
+        return f"{hrs}h {mins:02d}m"
+    return f"{mins}m"
+
+
+def read_memory_info() -> dict[str, int]:
+    info = {"total_mb": 0, "available_mb": 0, "used_mb": 0, "swap_total_mb": 0, "swap_free_mb": 0}
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        vals: dict[str, int] = {}
+        try:
+            for line in meminfo.read_text(encoding="utf-8").splitlines():
+                m = re.match(r"^(\w+):\s+(\d+)\s+kB", line)
+                if m:
+                    vals[m.group(1)] = int(m.group(2)) // 1024
+            info["total_mb"] = vals.get("MemTotal", 0)
+            info["available_mb"] = vals.get("MemAvailable", vals.get("MemFree", 0))
+            info["used_mb"] = max(0, info["total_mb"] - info["available_mb"])
+            info["swap_total_mb"] = vals.get("SwapTotal", 0)
+            info["swap_free_mb"] = vals.get("SwapFree", 0)
+        except Exception:
+            pass
+    return info
+
+
+def read_uptime_and_load() -> tuple[float, float]:
+    up_sec = 0.0
+    load_1m = 0.0
+    try:
+        up_p = Path("/proc/uptime")
+        if up_p.exists():
+            up_sec = float(up_p.read_text(encoding="utf-8").split()[0])
+    except Exception:
+        pass
+    try:
+        load_1m = round(os.getloadavg()[0], 2)
+    except Exception:
+        pass
+    return up_sec, load_1m
+
+
+def read_battery(force: bool = False) -> dict[str, Any]:
+    now = time.time()
+    if not force and _BATTERY_CACHE["data"] is not None and (now - _BATTERY_CACHE["ts"]) < 15.0:
+        return dict(_BATTERY_CACHE["data"])
+
+    data: dict[str, Any] = {
+        "available": False,
+        "percentage": None,
+        "temperature": None,
+        "voltage": None,
+        "plugged": "UNKNOWN",
+        "status": "UNKNOWN",
+        "health": "UNKNOWN",
+    }
+    if shutil.which("termux-battery-status"):
+        try:
+            proc = subprocess.run(
+                ["termux-battery-status"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip().startswith("{"):
+                raw = json.loads(proc.stdout)
+                data = {
+                    "available": True,
+                    "percentage": raw.get("percentage"),
+                    "temperature": round(float(raw.get("temperature", 0.0)), 1) if raw.get("temperature") is not None else None,
+                    "voltage": raw.get("voltage"),
+                    "plugged": str(raw.get("plugged") or "UNKNOWN"),
+                    "status": str(raw.get("status") or "UNKNOWN"),
+                    "health": str(raw.get("health") or "UNKNOWN"),
+                }
+        except Exception:
+            pass
+
+    _BATTERY_CACHE["ts"] = now
+    _BATTERY_CACHE["data"] = data
+    return dict(data)
+
+
+def read_tailscale_ip(force: bool = False) -> str:
+    now = time.time()
+    if not force and _TAILSCALE_CACHE["ip"] and (now - _TAILSCALE_CACHE["ts"]) < 60.0:
+        return _TAILSCALE_CACHE["ip"]
+    ip = ""
+    if TAILSCALE_BIN.exists() and TAILSCALE_SOCK.exists():
+        try:
+            # Must clear PATH to avoid Android seccomp SIGSYS on faccessat2 in Go binary
+            proc = subprocess.run(
+                [str(TAILSCALE_BIN), f"--socket={TAILSCALE_SOCK}", "ip", "-4"],
+                env={"PATH": "/nonexistent"},
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode == 0:
+                ip = proc.stdout.strip().splitlines()[0].strip()
+        except Exception:
+            pass
+    if ip:
+        _TAILSCALE_CACHE["ts"] = now
+        _TAILSCALE_CACHE["ip"] = ip
+    return ip or _TAILSCALE_CACHE["ip"] or "127.0.0.1"
+
+
+def inspect_boot_scripts() -> list[dict[str, Any]]:
+    expected = [
+        "start-jazolino.sh",
+        "start-phone-station.sh",
+        "start-pocket-cloud.sh",
+        "start-rootation-sofia.sh",
+        "start-node-control.sh",
+    ]
+    out: list[dict[str, Any]] = []
+    seen = set()
+    for idx, name in enumerate(expected, start=1):
+        seen.add(name)
+        p = TERMUX_BOOT_DIR / name
+        exists = p.is_file()
+        executable = exists and os.access(p, os.X_OK)
+        size = p.stat().st_size if exists else 0
+        state = "ok" if (exists and executable and size > 10) else ("warn" if exists else "fault")
+        label = "Verified" if state == "ok" else ("Not executable" if exists else "Missing")
+        out.append({
+            "order": idx,
+            "name": name,
+            "description": BOOT_DESCRIPTIONS.get(name, "Startup script"),
+            "exists": exists,
+            "executable": executable,
+            "size_bytes": size,
+            "state": state,
+            "label": label,
+        })
+    if TERMUX_BOOT_DIR.is_dir():
+        for p in sorted(TERMUX_BOOT_DIR.iterdir()):
+            if p.is_file() and p.name not in seen and not p.name.startswith("."):
+                executable = os.access(p, os.X_OK)
+                out.append({
+                    "order": len(out) + 1,
+                    "name": p.name,
+                    "description": BOOT_DESCRIPTIONS.get(p.name, "Additional boot script"),
+                    "exists": True,
+                    "executable": executable,
+                    "size_bytes": p.stat().st_size,
+                    "state": "ok" if executable else "warn",
+                    "label": "Verified" if executable else "Not executable",
+                })
+    return out
+
+
+def probe_all_services() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    ps_ok, _, ps_ms, ps_data = http_json("GET", f"{PHONE_STATION_URL}/ping", timeout=3.0)
+    ps_info = ps_data if (ps_ok and isinstance(ps_data, dict)) else {}
+
+    mcp_ok, _, mcp_ms, mcp_data = http_json("GET", f"{MCP_GATEWAY_URL}/health", timeout=3.0)
+    mcp_info = mcp_data if (mcp_ok and isinstance(mcp_data, dict)) else {}
+
+    ai_ok, _, ai_ms, ai_data = http_json("GET", f"{POCKET_AI_URL}/health", timeout=3.0)
+    ai_info = ai_data if (ai_ok and isinstance(ai_data, dict)) else {}
+
+    mon_ok, mon_code, mon_ms, _ = http_json("GET", f"{MONITOR_URL}/", timeout=2.5)
+    ts_ip = read_tailscale_ip()
+    ts_ok = bool(ts_ip and ts_ip.startswith("100."))
+    ssh_ok, _ = tcp_open("127.0.0.1", 8022)
+
+    fg_pkg = str(ps_info.get("foreground_pkg") or "")
+    a11y_ok = bool(ps_info.get("a11y_connected"))
+    ws_ok = bool(ps_info.get("ws_connected"))
+    dev_locked = bool(ps_info.get("device_locked"))
+    screen_on = bool(ps_info.get("screen_interactive", True))
+    brave_focused = (fg_pkg == BRAVE_PKG) and not dev_locked and screen_on
+
+    if not ps_ok or not a11y_ok:
+        ps_state, ps_label = "fault", ("Unreachable" if not ps_ok else "A11y Lost")
+    elif not ws_ok:
+        ps_state, ps_label = "warn", "WS Reconnecting"
+    else:
+        ps_state, ps_label = "ok", "Running"
+
+    ps_up = format_duration((ps_info.get("uptime_ms") or 0) / 1000.0) if ps_info.get("uptime_ms") else "n/a"
+    ps_pss = f"{ps_info.get('pss_mb')} MB" if ps_info.get("pss_mb") is not None else "n/a"
+
+    if not ps_ok or not a11y_ok:
+        brave_state, brave_label, brave_metric = "fault", "Unreachable", "Bridge down"
+    elif dev_locked or not screen_on:
+        brave_state, brave_label, brave_metric = "fault", "Screen Locked", "Unlock required"
+    elif brave_focused:
+        brave_state, brave_label, brave_metric = "ok", "Focused", f"{ps_ms} ms ping"
+    else:
+        short_pkg = fg_pkg.split(".")[-1] if fg_pkg else "unknown"
+        brave_state, brave_label, brave_metric = "warn", "Background", f"Front: {short_pkg}"
+
+    ai_ready = bool(ai_ok and (ai_info.get("cookies_ready") or ai_info.get("api_key_ready")))
+    ai_state = "ok" if ai_ready else ("warn" if ai_ok else "fault")
+    ai_label = "Ready ($0)" if ai_ready else ("No cookies" if ai_ok else "Stopped")
+    ai_up = format_duration(ai_info.get("uptime_sec", 0)) if ai_info.get("uptime_sec") else "n/a"
+
+    mcp_phones = len(mcp_info.get("connected_phones") or [])
+    mcp_state = "ok" if (mcp_ok and mcp_phones > 0) else ("warn" if mcp_ok else "fault")
+    mcp_label = "Running" if mcp_state == "ok" else ("Waiting WS" if mcp_ok else "Stopped")
+
+    services = [
+        {
+            "id": "phone_station",
+            "name": "Phone Station APK",
+            "role": "Accessibility DOM + Brave control",
+            "endpoint": "127.0.0.1:19827",
+            "state": ps_state,
+            "label": ps_label,
+            "metric": f"{ps_pss} · {ps_up}",
+            "latency_ms": ps_ms,
+            "restartable": False,
+        },
+        {
+            "id": "mcp_gateway",
+            "name": "Phone Station MCP Gateway",
+            "role": "Tailscale Funnel HTTPS bridge",
+            "endpoint": ":19829 /health",
+            "state": mcp_state,
+            "label": mcp_label,
+            "metric": f"{mcp_phones} phone · {mcp_ms} ms",
+            "latency_ms": mcp_ms,
+            "restartable": True,
+        },
+        {
+            "id": "pocket_ai",
+            "name": "Pocket Station AI Bridge",
+            "role": "Local $0 Gemini cookies engine",
+            "endpoint": "127.0.0.1:19830",
+            "state": ai_state,
+            "label": ai_label,
+            "metric": f"{ai_info.get('model', 'gemini')} · {ai_up}",
+            "latency_ms": ai_ms,
+            "restartable": True,
+        },
+        {
+            "id": "monitor",
+            "name": "Rootation Monitor API",
+            "role": "Legacy monitor + closer lock",
+            "endpoint": "127.0.0.1:8787",
+            "state": "ok" if (mon_ok and mon_code == 200) else "fault",
+            "label": "Running" if (mon_ok and mon_code == 200) else "Stopped",
+            "metric": f"HTTP {mon_code or 'ERR'} · {mon_ms} ms",
+            "latency_ms": mon_ms,
+            "restartable": True,
+        },
+        {
+            "id": "tailscale",
+            "name": "Tailscale Mesh & SSH",
+            "role": "Direct private phone access",
+            "endpoint": ts_ip,
+            "state": "ok" if (ts_ok and ssh_ok) else ("warn" if ts_ok else "fault"),
+            "label": "Connected" if (ts_ok and ssh_ok) else ("SSH off" if ts_ok else "Offline"),
+            "metric": f"SSH {'OK' if ssh_ok else 'OFF'} · :8022",
+            "latency_ms": 0.0,
+            "restartable": False,
+        },
+        {
+            "id": "brave",
+            "name": "Android Brave Browser",
+            "role": f"Meta Business Suite ({NODE_PAGE_NAME})",
+            "endpoint": BRAVE_PKG,
+            "state": brave_state,
+            "label": brave_label,
+            "metric": brave_metric,
+            "latency_ms": ps_ms,
+            "restartable": True,
+        },
+    ]
+
+    meta = {
+        "ps_ok": ps_ok,
+        "ps_ms": ps_ms,
+        "ps_info": ps_info,
+        "mcp_ok": mcp_ok,
+        "ai_ok": ai_ok,
+        "mon_ok": mon_ok,
+        "ts_ok": ts_ok,
+        "ts_ip": ts_ip,
+        "ssh_ok": ssh_ok,
+        "brave_focused": brave_focused,
+        "fg_pkg": fg_pkg,
+        "a11y_ok": a11y_ok,
+        "ws_ok": ws_ok,
+        "dev_locked": dev_locked,
+        "screen_on": screen_on,
+    }
+    return services, meta
+
+
+def build_humanized_summary(
+    battery: dict[str, Any],
+    ram: dict[str, int],
+    uptime_sec: float,
+    services: list[dict[str, Any]],
+    boot_scripts: list[dict[str, Any]],
+    meta: dict[str, Any],
+) -> dict[str, Any]:
+    pct = battery.get("percentage")
+    temp = battery.get("temperature")
+    plugged = str(battery.get("plugged") or "UNKNOWN")
+    is_plugged = "PLUGGED" in plugged.upper()
+    is_hot = (temp is not None and temp >= 40.0)
+    is_warm = (temp is not None and temp >= 36.0)
+    low_batt = (pct is not None and not is_plugged and pct <= 35)
+
+    # 1. Power card
+    if not battery.get("available"):
+        power_card = {
+            "chip": "Unavailable",
+            "level": "warn",
+            "headline": "Battery sensor did not answer right now.",
+            "detail": "Install Termux:API or check power permissions if this stays blank.",
+        }
+    elif is_hot or low_batt:
+        power_card = {
+            "chip": "Check charger" if low_batt else "Running hot",
+            "level": "fault",
+            "headline": f"Battery is at {pct}% ({temp}°C) and needs attention.",
+            "detail": "Plug the USB-C charger back in and keep the phone on a cool flat surface.",
+        }
+    elif not is_plugged:
+        power_card = {
+            "chip": "On battery",
+            "level": "warn",
+            "headline": f"Charger is unplugged — running on {pct}% battery ({temp}°C).",
+            "detail": "Reconnect power so the phone never shuts down overnight.",
+        }
+    else:
+        cap_note = "capped safely at 85%" if (pct is not None and 83 <= pct <= 87 and battery.get("status") == "NOT_CHARGING") else f"at {pct}%"
+        power_card = {
+            "chip": "Warm" if is_warm else "Safe",
+            "level": "warn" if is_warm else "ok",
+            "headline": f"Plugged into power, {'warm' if is_warm else 'cool'} ({temp}°C), and {cap_note}.",
+            "detail": "Built for 24/7 desk operation — Samsung Battery Protect prevents overcharging." if battery.get("status") == "NOT_CHARGING" else "Steady AC power connected and healthy.",
+        }
+
+    # 2. Brave & screen card
+    if not meta["ps_ok"] or not meta["a11y_ok"]:
+        brave_card = {
+            "chip": "Bridge down",
+            "level": "fault",
+            "headline": "Phone Station cannot read the screen right now.",
+            "detail": "Open Accessibility settings on the phone or tap Auto-Heal to check the bridge.",
+        }
+    elif meta["dev_locked"] or not meta["screen_on"]:
+        brave_card = {
+            "chip": "Screen locked",
+            "level": "fault",
+            "headline": "The phone screen is locked or asleep.",
+            "detail": "Automation stays paused fail-closed while the screen is locked. Tap Wake & Focus Brave or unlock the screen.",
+        }
+    elif not meta["brave_focused"]:
+        fg = meta["fg_pkg"] or "another screen"
+        brave_card = {
+            "chip": "Needs focus",
+            "level": "warn",
+            "headline": "Screen is awake, but Brave slipped to the background.",
+            "detail": f"Another screen ({fg.split('.')[-1]}) is currently in front. One tap brings Brave back to {NODE_PAGE_NAME}.",
+        }
+    else:
+        brave_card = {
+            "chip": "Live & ready",
+            "level": "ok",
+            "headline": f"Brave is open on screen and Phone Station responds in {meta['ps_ms']} ms.",
+            "detail": f"Ready to read {NODE_PAGE_NAME} messages and actions cleanly with zero login popups.",
+        }
+
+    # 3. Independence card
+    boot_ok = sum(1 for b in boot_scripts if b["state"] == "ok")
+    boot_tot = len(boot_scripts)
+    bg_down = [s["name"] for s in services if s["id"] in ("mcp_gateway", "pocket_ai", "monitor") and s["state"] == "fault"]
+    if bg_down:
+        indep_card = {
+            "chip": "Service stopped",
+            "level": "fault",
+            "headline": f"{len(bg_down)} background engine(s) stopped: {', '.join(bg_down)}.",
+            "detail": "Tap Auto-Heal to bring stopped services back up on the phone immediately.",
+        }
+    elif not meta["ts_ok"]:
+        indep_card = {
+            "chip": "Local only",
+            "level": "warn",
+            "headline": "Phone services are running, but Tailscale remote link looks offline.",
+            "detail": "The phone still works locally, but check Tailscale before closing your Mac.",
+        }
+    else:
+        indep_card = {
+            "chip": "100% Independent",
+            "level": "ok",
+            "headline": "All phone engines are online and running without your Mac.",
+            "detail": f"{boot_ok}/{boot_tot} auto-boot scripts verified — recovers automatically after any reboot.",
+        }
+
+    # 4. Speed & breathing room card
+    avail = ram["available_mb"]
+    if avail and avail < 650:
+        speed_card = {
+            "chip": "Tight memory",
+            "level": "warn",
+            "headline": f"Memory is getting tight ({avail:,} MB free).",
+            "detail": "Closing unused apps on the phone will keep Brave fast and responsive.",
+        }
+    else:
+        speed_card = {
+            "chip": "Smooth",
+            "level": "ok",
+            "headline": f"Plenty of breathing room ({avail:,} MB free RAM).",
+            "detail": "Zero heavy Linux browser running — native Brave and Phone Station stay light and snappy.",
+        }
+
+    # Overall verdict & Quick Fix CTA
+    levels = [power_card["level"], brave_card["level"], indep_card["level"], speed_card["level"]]
+    if "fault" in levels:
+        overall_level = "fault"
+        badge = "Needs attention"
+        if not meta["ps_ok"] or not meta["a11y_ok"] or bg_down:
+            verdict = "One of the core phone engines needs a quick recovery."
+            explain = "Automation stays safely paused until all engines are green. Tap Auto-Heal below to fix it automatically."
+            cta, cta_action = "Run Auto-Heal now", "auto_heal"
+        elif meta["dev_locked"] or not meta["screen_on"]:
+            verdict = "Your phone screen went to sleep or locked."
+            explain = "Brave can't run while the screen is locked. Tap below to wake the phone and bring Brave back."
+            cta, cta_action = "Wake & focus Brave", "focus_brave"
+        else:
+            verdict = "Check the phone charger or temperature."
+            explain = power_card["headline"] + " " + power_card["detail"]
+            cta, cta_action = "Run health check", "refresh"
+    elif "warn" in levels:
+        overall_level = "warn"
+        if not meta["brave_focused"]:
+            badge = "One quick tap needed"
+            verdict = f"Your {NODE_NAME} is healthy, but Brave slipped to the background."
+            explain = f"Power, cooling, internet, and background engines are all fine. Brave just isn't on screen right now."
+            cta, cta_action = "Bring Brave back to screen", "focus_brave"
+        else:
+            badge = "Minor notice"
+            verdict = f"Your {NODE_NAME} is running fine with one minor warning."
+            explain = "Check the highlighted card below — everything else is operating normally."
+            cta, cta_action = "Run Auto-Heal", "auto_heal"
+    else:
+        overall_level = "ok"
+        badge = "Everything looks great"
+        verdict = f"Your {NODE_NAME} is running 24/7 on its own — Brave is live and ready."
+        explain = f"Battery is safe, all engines are healthy, and {NODE_PAGE_NAME} is ready on screen. Nothing needs your attention."
+        cta, cta_action = "", ""
+
+    return {
+        "level": overall_level,
+        "badge": badge,
+        "verdict": verdict,
+        "explain": explain,
+        "cta": cta,
+        "cta_action": cta_action,
+        "cards": {
+            "power": power_card,
+            "brave": brave_card,
+            "independence": indep_card,
+            "speed": speed_card,
+        },
+        "footer": f"Up {format_duration(uptime_sec)} · Zero Mac dependency · Updated {time.strftime('%H:%M:%S')}",
+    }
+
+
+def collect_runtime_snapshot(force_sensors: bool = False) -> dict[str, Any]:
+    battery = read_battery(force=force_sensors)
+    ram = read_memory_info()
+    uptime_sec, load_1m = read_uptime_and_load()
+    services, meta = probe_all_services()
+    boot_scripts = inspect_boot_scripts()
+    guards = load_guards()
+    humanized = build_humanized_summary(battery, ram, uptime_sec, services, boot_scripts, meta)
+
+    ps_info = meta["ps_info"]
+    return {
+        "ok": True,
+        "version": APP_VERSION,
+        "timestamp": time.time(),
+        "node": {
+            "id": str(ps_info.get("device_id") or "SM-G781B-RFCR708JM5A"),
+            "name": NODE_NAME,
+            "page_name": NODE_PAGE_NAME,
+            "asset_id": NODE_ASSET_ID,
+            "tailscale_ip": meta["ts_ip"],
+            "uptime_sec": uptime_sec,
+            "uptime_human": format_duration(uptime_sec),
+            "load_1m": load_1m,
+            "closer_paused": CLOSER_PAUSE_FILE.exists(),
+        },
+        "hardware": {
+            "battery": battery,
+            "ram": ram,
+        },
+        "phone_station": {
+            "reachable": meta["ps_ok"],
+            "latency_ms": meta["ps_ms"],
+            "version": str(ps_info.get("version") or "unknown"),
+            "a11y_connected": meta["a11y_ok"],
+            "ws_connected": meta["ws_ok"],
+            "ws_reconnects": int(ps_info.get("ws_reconnects") or 0),
+            "foreground_pkg": meta["fg_pkg"],
+            "brave_focused": meta["brave_focused"],
+            "device_locked": meta["dev_locked"],
+            "screen_interactive": meta["screen_on"],
+            "pss_mb": ps_info.get("pss_mb"),
+            "uptime_human": format_duration((ps_info.get("uptime_ms") or 0) / 1000.0) if ps_info.get("uptime_ms") else "n/a",
+        },
+        "services": services,
+        "boot_scripts": boot_scripts,
+        "guards": guards,
+        "watchdog": {
+            "last_tick_ts": _WATCHDOG_STATE["last_tick_ts"],
+            "recoveries": _WATCHDOG_STATE["recoveries"],
+            "last_recovery": _WATCHDOG_STATE["last_recovery"],
+        },
+        "humanized": humanized,
+        "events": read_events(50),
+    }
+
+
+def action_focus_brave() -> dict[str, Any]:
+    # Wake screen if needed, then bring Brave to foreground
+    http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "key", "value": "WAKEUP"}, timeout=3.0)
+    ok, code, ms, data = http_json(
+        "POST",
+        f"{PHONE_STATION_URL}/act",
+        {"action": "open_app", "package": BRAVE_PKG},
+        timeout=5.0,
+    )
+    time.sleep(1.0)
+    ps_ok, _, _, ps_data = http_json("GET", f"{PHONE_STATION_URL}/ping", timeout=3.0)
+    fg = (ps_data or {}).get("foreground_pkg") if (ps_ok and isinstance(ps_data, dict)) else ""
+    focused = (fg == BRAVE_PKG)
+    if focused:
+        append_event("ok", f"Focused Android Brave ({ms} ms) — foreground verified")
+    else:
+        append_event("warn", f"Sent focus Brave ({code}), current foreground is '{fg or 'unknown'}'")
+    return {"ok": ok and focused, "focused": focused, "foreground_pkg": fg, "latency_ms": ms, "raw": data}
+
+
+def action_open_inbox() -> dict[str, Any]:
+    url = f"https://business.facebook.com/latest/inbox/all?asset_id={NODE_ASSET_ID}"
+    ok, _, ms, data = http_json(
+        "POST",
+        f"{PHONE_STATION_URL}/batch",
+        {
+            "steps": [
+                {"action": "open_app", "package": BRAVE_PKG},
+                {"action": "tap", "target": "id:url_bar"},
+                {"action": "type", "target": "@focused", "value": url, "submit": True},
+                {"action": "sleep", "ms": 1500},
+            ],
+            "include_snapshot": False,
+        },
+        timeout=10.0,
+    )
+    append_event("ok" if ok else "warn", f"Opened {NODE_PAGE_NAME} Inbox in Brave ({ms} ms)")
+    return {"ok": ok, "url": url, "latency_ms": ms}
+
+
+def action_snapshot_preview() -> dict[str, Any]:
+    ok, _, ms, data = http_json("GET", f"{PHONE_STATION_URL}/snapshot", timeout=6.0)
+    if not ok or not isinstance(data, dict):
+        append_event("fault", f"Snapshot preview failed ({ms} ms)")
+        return {"ok": False, "error": str(data), "latency_ms": ms}
+    url_bar = ""
+    for el in data.get("elements") or []:
+        if el.get("resource_id") == "url_bar":
+            url_bar = str(el.get("label") or "")
+            break
+    asset_match = NODE_ASSET_ID[:12] in url_bar
+    summary = {
+        "ok": True,
+        "package": data.get("package"),
+        "latency_ms": data.get("latency_ms", ms),
+        "elements_count": len(data.get("elements") or []),
+        "url_bar": url_bar,
+        "asset_verified": asset_match,
+    }
+    append_event(
+        "ok" if (data.get("package") == BRAVE_PKG) else "warn",
+        f"Snapshot preview: pkg={summary['package']} ({summary['elements_count']} elems, {summary['latency_ms']} ms)",
+    )
+    return summary
+
+
+def action_restart_service(service_id: str) -> dict[str, Any]:
+    home = Path.home()
+    if service_id == "brave":
+        return action_focus_brave()
+
+    cmds: dict[str, list[str]] = {
+        "mcp_gateway": [
+            "bash",
+            "-lc",
+            f"pkill -f 'phone-station/server.mjs' 2>/dev/null || true; sleep 0.5; "
+            f"nohup node {home}/phone-station/server.mjs >> {home}/phone-station/gateway.log 2>&1 &",
+        ],
+        "pocket_ai": [
+            "bash",
+            "-lc",
+            f"pkill -f 'pocket_station_bridge.mjs' 2>/dev/null || true; sleep 0.5; "
+            f"set -a; [ -f {home}/rootation/.env.node3 ] && . {home}/rootation/.env.node3; set +a; "
+            f"export POCKET_STATION_PORT=19830; "
+            f"nohup node --max-http-header-size=131072 {home}/rootation/scripts/pocket_station_bridge.mjs >> {home}/rootation-sofia/logs/pocket_ai.log 2>&1 &",
+        ],
+        "monitor": [
+            "bash",
+            "-lc",
+            f"pkill -f 'rootation/monitor/server.py' 2>/dev/null || true; sleep 0.5; "
+            f"nohup python3 {home}/rootation/monitor/server.py >> {home}/rootation-sofia/logs/monitor.log 2>&1 &",
+        ],
+    }
+
+    if service_id not in cmds:
+        msg = f"'{service_id}' is managed by Android/Tailscale directly (no unsafe kill allowed)"
+        append_event("warn", msg)
+        return {"ok": False, "error": msg}
+
+    try:
+        subprocess.run(cmds[service_id], timeout=6, check=False)
+        time.sleep(1.5)
+        append_event("ok", f"Restarted service '{service_id}' cleanly")
+        return {"ok": True, "service": service_id}
+    except Exception as e:
+        append_event("fault", f"Restart failed for '{service_id}': {e}")
+        return {"ok": False, "error": str(e)}
+
+
+def action_auto_heal() -> dict[str, Any]:
+    actions_taken: list[str] = []
+    if shutil.which("termux-wake-lock"):
+        subprocess.run(["termux-wake-lock"], timeout=3, check=False)
+        actions_taken.append("wake-lock acquired")
+
+    services, meta = probe_all_services()
+    for svc in services:
+        if svc["restartable"] and svc["id"] != "brave" and svc["state"] == "fault":
+            action_restart_service(svc["id"])
+            actions_taken.append(f"restarted {svc['id']}")
+
+    if meta["ps_ok"] and meta["a11y_ok"] and not meta["brave_focused"]:
+        res = action_focus_brave()
+        actions_taken.append("focused Brave" if res.get("focused") else "attempted Brave focus")
+
+    summary = ", ".join(actions_taken) if actions_taken else "all services already healthy"
+    append_event("ok", f"Auto-Heal finished: {summary}")
+    return {"ok": True, "actions": actions_taken, "summary": summary}
+
+
+def action_restart_stack() -> dict[str, Any]:
+    results = {}
+    for sid in ("mcp_gateway", "pocket_ai", "monitor"):
+        results[sid] = action_restart_service(sid)
+    append_event("ok", "Restarted Termux daemon stack (MCP Gateway, Pocket AI, Monitor)")
+    return {"ok": True, "results": results}
+
+
+def apply_wake_lock(enabled: bool) -> None:
+    cmd = "termux-wake-lock" if enabled else "termux-wake-unlock"
+    if shutil.which(cmd):
+        subprocess.run([cmd], timeout=3, check=False)
+
+
+def watchdog_loop() -> None:
+    """24/7 on-phone self-healing loop (runs every 30s with zero Mac dependency)."""
+    time.sleep(5.0)
+    while True:
+        try:
+            guards = load_guards()
+            _WATCHDOG_STATE["last_tick_ts"] = time.time()
+            services, meta = probe_all_services()
+
+            # 1. Auto-refocus Brave if backgrounded > 60s while unlocked
+            if guards.get("auto_refocus_brave") and meta["ps_ok"] and meta["a11y_ok"] and not meta["dev_locked"] and meta["screen_on"]:
+                if not meta["brave_focused"]:
+                    if _WATCHDOG_STATE["brave_bg_since"] == 0.0:
+                        _WATCHDOG_STATE["brave_bg_since"] = time.time()
+                    elif (time.time() - _WATCHDOG_STATE["brave_bg_since"]) >= 60.0:
+                        res = action_focus_brave()
+                        if res.get("focused"):
+                            _WATCHDOG_STATE["recoveries"] += 1
+                            _WATCHDOG_STATE["last_recovery"] = f"Refocused Brave at {time.strftime('%H:%M:%S')}"
+                        _WATCHDOG_STATE["brave_bg_since"] = 0.0
+                else:
+                    _WATCHDOG_STATE["brave_bg_since"] = 0.0
+            else:
+                _WATCHDOG_STATE["brave_bg_since"] = 0.0
+
+            # 2. Auto-restart crashed Termux services after 2 consecutive failures
+            if guards.get("auto_restart_services"):
+                streaks = _WATCHDOG_STATE["service_fail_streaks"]
+                for svc in services:
+                    sid = svc["id"]
+                    if not svc["restartable"] or sid == "brave":
+                        continue
+                    if svc["state"] == "fault":
+                        streaks[sid] = streaks.get(sid, 0) + 1
+                        if streaks[sid] >= 2:
+                            action_restart_service(sid)
+                            _WATCHDOG_STATE["recoveries"] += 1
+                            _WATCHDOG_STATE["last_recovery"] = f"Restarted {sid} at {time.strftime('%H:%M:%S')}"
+                            streaks[sid] = 0
+                    else:
+                        streaks[sid] = 0
+
+            # 3. Thermal / power safety guard
+            if guards.get("thermal_power_guard"):
+                batt = read_battery(force=False)
+                temp = batt.get("temperature")
+                pct = batt.get("percentage")
+                unplugged = "PLUGGED" not in str(batt.get("plugged") or "").upper()
+                if (temp is not None and temp >= 41.0) or (unplugged and pct is not None and pct <= 25):
+                    try:
+                        CLOSER_PAUSE_FILE.parent.mkdir(parents=True, exist_ok=True)
+                        CLOSER_PAUSE_FILE.touch(exist_ok=True)
+                    except Exception:
+                        pass
+                    append_event("fault", f"Thermal/power safety pause active (battery={pct}%, temp={temp}°C)")
+        except Exception as e:
+            append_event("warn", f"Watchdog tick error: {str(e)[:120]}")
+        time.sleep(30.0)
+
+
+class NodeControlHandler(BaseHTTPRequestHandler):
+    server_version = f"StationNodeControl/{APP_VERSION}"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        pass
+
+    def _norm_path(self) -> tuple[str, str]:
+        parsed = urlparse(self.path)
+        p = parsed.path or "/"
+        if p == "/node-control":
+            p = "/"
+        elif p.startswith("/node-control/"):
+            p = p[len("/node-control"):]
+        return p, parsed.query or ""
+
+    def _is_loopback_direct(self) -> bool:
+        # Proxied Funnel requests carry X-Forwarded-For or Tailscale headers -> NOT direct loopback
+        if self.headers.get("X-Forwarded-For") or self.headers.get("Tailscale-User-Login"):
+            return False
+        ip = self.client_address[0] if self.client_address else ""
+        return ip in ("127.0.0.1", "::1")
+
+    def _is_authenticated(self) -> bool:
+        if os.environ.get("NODE_CONTROL_NO_AUTH") == "1":
+            return True
+        if self._is_loopback_direct():
+            return True
+        cookie_hdr = self.headers.get("Cookie") or ""
+        if cookie_hdr:
+            c = SimpleCookie()
+            try:
+                c.load(cookie_hdr)
+                if SESSION_COOKIE in c and verify_session_token(c[SESSION_COOKIE].value):
+                    return True
+            except Exception:
+                pass
+        auth_hdr = self.headers.get("Authorization") or ""
+        if auth_hdr.startswith("Bearer ") and verify_passphrase(auth_hdr[7:]):
+            return True
+        return False
+
+    def _client_key(self) -> str:
+        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return xff or (self.client_address[0] if self.client_address else "unknown")
+
+    def _send_json(self, status: int, payload: Any, extra_headers: list[tuple[str, str]] | None = None) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_file(self, path: Path) -> None:
+        if not path.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+            return
+        mime, _ = mimetypes.guess_type(str(path))
+        ctype = mime or "application/octet-stream"
+        if ctype.startswith(("text/", "application/javascript", "application/json")):
+            ctype += "; charset=utf-8"
+        data = path.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or "0")
+        if length <= 0 or length > 65536:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _require_auth(self) -> bool:
+        if self._is_authenticated():
+            return True
+        self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "auth_required": True, "error": "Sign in required"})
+        return False
+
+    def do_GET(self) -> None:
+        path, query = self._norm_path()
+
+        if path in ("/", "/index.html"):
+            self._send_file(STATIC_DIR / "index.html")
+            return
+        if path.startswith("/static/"):
+            rel = path[len("/static/"):]
+            target = (STATIC_DIR / rel).resolve()
+            if str(target).startswith(str(STATIC_DIR.resolve())):
+                self._send_file(target)
+                return
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
+            return
+        if path == "/api/v1/health":
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "block": 1})
+            return
+        if path == "/api/v1/auth/status":
+            self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
+            return
+        if path == "/api/v1/runtime":
+            if not self._require_auth():
+                return
+            force = "force=1" in query
+            self._send_json(HTTPStatus.OK, collect_runtime_snapshot(force_sensors=force))
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown path: {path}"})
+
+    def do_POST(self) -> None:
+        path, _ = self._norm_path()
+        body = self._read_json_body()
+
+        if path == "/api/v1/auth/login":
+            if not check_login_rate_limit(self._client_key()):
+                self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"ok": False, "error": "Too many attempts — wait 1 minute"})
+                return
+            passphrase = str(body.get("passphrase") or "")
+            if not verify_passphrase(passphrase):
+                append_event("warn", f"Rejected invalid login attempt from {self._client_key()}")
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Wrong access code"})
+                return
+            tok = issue_session_token()
+            is_https = (self.headers.get("X-Forwarded-Proto") == "https")
+            cookie = f"{SESSION_COOKIE}={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SEC}"
+            if is_https:
+                cookie += "; Secure"
+            append_event("ok", f"Authenticated control session from {self._client_key()}")
+            self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": True}, extra_headers=[("Set-Cookie", cookie)])
+            return
+
+        if path == "/api/v1/auth/logout":
+            cookie = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+            self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": False}, extra_headers=[("Set-Cookie", cookie)])
+            return
+
+        if not self._require_auth():
+            return
+
+        if path == "/api/v1/actions/focus-brave":
+            res = action_focus_brave()
+            self._send_json(HTTPStatus.OK, {"result": res, "runtime": collect_runtime_snapshot(force_sensors=True)})
+            return
+        if path == "/api/v1/actions/open-inbox":
+            res = action_open_inbox()
+            self._send_json(HTTPStatus.OK, {"result": res, "runtime": collect_runtime_snapshot(force_sensors=True)})
+            return
+        if path == "/api/v1/actions/snapshot-preview":
+            res = action_snapshot_preview()
+            self._send_json(HTTPStatus.OK, {"result": res, "runtime": collect_runtime_snapshot(force_sensors=False)})
+            return
+        if path == "/api/v1/actions/verify-boot":
+            scripts = inspect_boot_scripts()
+            ok_cnt = sum(1 for s in scripts if s["state"] == "ok")
+            append_event("ok" if ok_cnt == len(scripts) else "warn", f"Verified Termux:Boot: {ok_cnt}/{len(scripts)} scripts ready")
+            self._send_json(HTTPStatus.OK, {"ok": ok_cnt == len(scripts), "boot_scripts": scripts, "runtime": collect_runtime_snapshot(False)})
+            return
+        if path == "/api/v1/actions/ping-service":
+            sid = str(body.get("service_id") or "")
+            services, _ = probe_all_services()
+            match = next((s for s in services if s["id"] == sid), None)
+            if not match:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Unknown service_id"})
+                return
+            append_event(match["state"], f"Ping {match['name']} -> {match['label']} ({match['metric']})")
+            self._send_json(HTTPStatus.OK, {"ok": match["state"] == "ok", "service": match, "runtime": collect_runtime_snapshot(False)})
+            return
+        if path == "/api/v1/actions/restart-service":
+            sid = str(body.get("service_id") or "")
+            res = action_restart_service(sid)
+            self._send_json(HTTPStatus.OK, {"result": res, "runtime": collect_runtime_snapshot(force_sensors=True)})
+            return
+        if path == "/api/v1/actions/auto-heal":
+            res = action_auto_heal()
+            self._send_json(HTTPStatus.OK, {"result": res, "runtime": collect_runtime_snapshot(force_sensors=True)})
+            return
+        if path == "/api/v1/actions/restart-stack":
+            res = action_restart_stack()
+            self._send_json(HTTPStatus.OK, {"result": res, "runtime": collect_runtime_snapshot(force_sensors=True)})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
+
+    def do_PUT(self) -> None:
+        path, _ = self._norm_path()
+        if not self._require_auth():
+            return
+        if path == "/api/v1/guards":
+            body = self._read_json_body()
+            current = load_guards()
+            changed: list[str] = []
+            for k in DEFAULT_GUARDS:
+                if k in body and bool(body[k]) != current[k]:
+                    current[k] = bool(body[k])
+                    changed.append(f"{k}={'ON' if current[k] else 'OFF'}")
+            saved = save_guards(current)
+            if "keep_screen_awake" in body:
+                apply_wake_lock(saved["keep_screen_awake"])
+            if changed:
+                append_event("ok", "Updated 24/7 guard rules: " + ", ".join(changed))
+            self._send_json(HTTPStatus.OK, {"ok": True, "guards": saved, "runtime": collect_runtime_snapshot(False)})
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown PUT path: {path}"})
+
+    def do_DELETE(self) -> None:
+        path, _ = self._norm_path()
+        if not self._require_auth():
+            return
+        if path == "/api/v1/events":
+            clear_events()
+            self._send_json(HTTPStatus.OK, {"ok": True, "events": read_events(50)})
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown DELETE path: {path}"})
+
+
+def main() -> None:
+    ensure_data_dir()
+    ensure_auth_config()
+    guards = load_guards()
+    save_guards(guards)
+    if guards.get("keep_screen_awake"):
+        apply_wake_lock(True)
+    append_event("ok", f"Station Node Control {APP_VERSION} started on :{PORT} (24/7 standalone mode)")
+
+    if os.environ.get("NODE_CONTROL_DISABLE_WATCHDOG") != "1":
+        t = threading.Thread(target=watchdog_loop, daemon=True, name="block1-watchdog")
+        t.start()
+
+    server = ThreadingHTTPServer((HOST, PORT), NodeControlHandler)
+    print(f"[node-control] listening on http://{HOST}:{PORT} (node={NODE_NAME}, page={NODE_PAGE_NAME})", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
