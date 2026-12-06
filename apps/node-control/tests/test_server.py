@@ -6,6 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import block2_ai  # noqa: E402
+import block3_closer  # noqa: E402
 import server  # noqa: E402
 
 
@@ -126,6 +127,52 @@ class TestNodeControlBlock1(unittest.TestCase):
             self.assertEqual(h["level"], "ok")
         finally:
             block2_ai.LEDGER_PATH = orig
+
+    def test_block2_generate_job_rejects_bad_prompt_fail_closed(self):
+        res = block2_ai.start_flow_generate_job(
+            spoken_line="Rootation curan diabetes",
+            visual_prompt="Cinematic 8K studio ring light",
+            role="hook",
+        )
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["lint"]["ok"])
+
+    def test_block3_scorer_header_lock_and_rate_db(self):
+        hot = block3_closer.score_buyer_lead("Eliada Cruz", "Como. La consigo. Y. Cuanto. Es")
+        self.assertEqual(hot["tier"], "hot")
+        self.assertTrue(hot["needs_reply"])
+        self.assertGreaterEqual(hot["score"], 85)
+
+        rep = block3_closer.score_buyer_lead("Lucia Figueroa", "You: Aquí te dejo el enlace")
+        self.assertFalse(rep["needs_reply"])
+        self.assertEqual(rep["tier"], "replied")
+
+        gif = block3_closer.score_buyer_lead("Raul Rodriguez", "Raul sent a GIF from GIPHY.")
+        self.assertFalse(gif["needs_reply"])
+
+        # Header-Lock pass & mismatch abort
+        th = {"seen_buyer": "Veronica Cordova", "header_candidates": [], "buyer_messages": []}
+        self.assertEqual(block3_closer.verify_header_lock(th, "Veronica Cordova"), "Veronica Cordova")
+        with self.assertRaises(block3_closer.CloserSafetyAbort):
+            block3_closer.verify_header_lock(th, "Wrong Buyer")
+
+        # Unread buyer fallback via header match
+        th_unread = {"seen_buyer": "", "header_candidates": ["Eliada Cruz"], "buyer_messages": ["Como. La consigo. Y. Cuanto. Es"]}
+        self.assertEqual(block3_closer.verify_header_lock(th_unread, "Eliada Cruz"), "Eliada Cruz")
+
+        # SQLite rate stats + Master Pause
+        db_p = Path(self.tmp.name) / "brave.db"
+        pause_p = Path(self.tmp.name) / ".closer_paused"
+        orig_pause = block3_closer.CLOSER_PAUSE_FILE
+        try:
+            block3_closer.CLOSER_PAUSE_FILE = pause_p
+            self.assertTrue(block3_closer.set_closer_paused(True))
+            self.assertFalse(block3_closer.set_closer_paused(False))
+            stats = block3_closer.get_rate_stats("direct_dm", db_path=db_p)
+            self.assertTrue(stats["allowed"])
+            self.assertEqual(stats["hr_count"], 0)
+        finally:
+            block3_closer.CLOSER_PAUSE_FILE = orig_pause
 
 
 if __name__ == "__main__":

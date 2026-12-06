@@ -84,7 +84,7 @@ data class SnapshotResult(
  */
 object TreeCompressor {
 
-    private const val DEFAULT_MAX_ELEMENTS = 120
+    private const val DEFAULT_MAX_ELEMENTS = 160
     private const val MAX_DEPTH = 64
     private const val COMPACT_LABEL_MAX = 64
     private val MULTI_WS_REGEX = Regex("\\s+")
@@ -280,7 +280,6 @@ object TreeCompressor {
         fun walk(node: AccessibilityNodeInfo, depth: Int, insideInteractiveParent: Boolean): String {
             if (depth > MAX_DEPTH || elements.size >= maxElements) return ""
             rawNodes += 1
-            if (!node.isVisibleToUser) return ""
 
             val pkg = node.packageName?.toString() ?: primaryPkg
             if (SafetyPolicy.isIgnoredOverlay(pkg) || SafetyPolicy.isDenylistedPackage(pkg)) return ""
@@ -290,7 +289,19 @@ object TreeCompressor {
             val t = scratchRect.top
             val r = scratchRect.right
             val b = scratchRect.bottom
-            val validBox = (r - l) >= 4 && (b - t) >= 4 && r > 0 && b > 0 && l < screenWidth && t < screenHeight
+            val isBrowser = primaryPkg.contains("brave", true) || primaryPkg.contains("chrome", true)
+            val clippedWebNode = isBrowser && (r - l) >= 20 && r > 0 && l < screenWidth && t >= 150 && t < screenHeight
+            if (!node.isVisibleToUser && !clippedWebNode) return ""
+
+            val rawOwnText = node.text?.toString()
+            val rawDesc = node.contentDescription?.toString()
+            val rawHint = node.hintText?.toString()
+            val chosenOwn = rawOwnText?.takeIf { it.isNotBlank() }
+                ?: rawDesc?.takeIf { it.isNotBlank() }
+                ?: rawHint?.takeIf { it.isNotBlank() }
+
+            val webClippedReadable = clippedWebNode && !chosenOwn.isNullOrBlank()
+            val validBox = ((r - l) >= 4 && (b - t) >= 4 && r > 0 && b > 0 && l < screenWidth && t < screenHeight) || webClippedReadable
 
             val clsName = node.className?.toString() ?: "View"
             val isClickable = node.isClickable
@@ -300,13 +311,6 @@ object TreeCompressor {
             val rangeInfo = node.rangeInfo
             val isSlider = clsName.contains("SeekBar", true) || clsName.contains("Slider", true) || rangeInfo != null
             val interactive = isClickable || isEditable || node.isCheckable || isSlider
-
-            val rawOwnText = node.text?.toString()
-            val rawDesc = node.contentDescription?.toString()
-            val rawHint = node.hintText?.toString()
-            val chosenOwn = rawOwnText?.takeIf { it.isNotBlank() }
-                ?: rawDesc?.takeIf { it.isNotBlank() }
-                ?: rawHint?.takeIf { it.isNotBlank() }
 
             val redOwn = SafetyPolicy.redact(chosenOwn, isPwd)
             redactedTotal += redOwn.count
@@ -428,6 +432,42 @@ object TreeCompressor {
 
         for (root in roots) {
             walk(root, 0, insideInteractiveParent = false)
+        }
+
+        // Guarantee browser url_bar is never truncated out when a dense WebView (e.g. Meta Business Suite) hits maxElements
+        if (elements.none { it.resourceId == "url_bar" } &&
+            (primaryPkg.contains("brave", true) || primaryPkg.contains("chrome", true))) {
+            for (root in roots) {
+                val found = try {
+                    root.findAccessibilityNodeInfosByViewId("$primaryPkg:id/url_bar")
+                } catch (_: Throwable) {
+                    null
+                }
+                val urlNode = found?.firstOrNull()
+                if (urlNode != null) {
+                    val uRect = Rect()
+                    urlNode.getBoundsInScreen(uRect)
+                    val uText = clean(urlNode.text?.toString() ?: urlNode.hintText?.toString() ?: "", 160)
+                    val ref = "e${elements.size + 1}"
+                    val el = CapturedElement(
+                        ref = ref,
+                        role = "input",
+                        label = uText,
+                        resourceId = "url_bar",
+                        bounds = uRect,
+                        clickable = true,
+                        editable = true,
+                        scrollable = false,
+                        focused = urlNode.isFocused,
+                        password = false,
+                        unlabeledClickable = false,
+                    )
+                    elements.add(el)
+                    nodeRefs[ref] = urlNode
+                    clickableCount += 1
+                    break
+                }
+            }
         }
 
         for (el in elements) {

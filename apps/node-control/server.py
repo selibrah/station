@@ -35,8 +35,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 import block2_ai
+import block3_closer
 
-APP_VERSION = "1.1.0-block2"
+APP_VERSION = "1.2.0-block3"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1115,7 +1116,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2]})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1130,6 +1131,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, block2_ai.collect_block2_status())
+            return
+        if path == "/api/v1/block3/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block3_closer.collect_block3_status())
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown path: {path}"})
@@ -1236,6 +1242,55 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 append_event("warn", f"Block 2 failed to open Google Flow in {res.get('browser')}: {res.get('error')}")
             self._send_json(HTTPStatus.OK, {"result": res, "block2": block2_ai.collect_block2_status()})
             return
+        if path == "/api/v1/block2/generate-flow":
+            _WATCHDOG_STATE["flow_grace_until"] = time.time() + 600.0
+            res = block2_ai.start_flow_generate_job(
+                spoken_line=str(body.get("spoken_line") or ""),
+                visual_prompt=str(body.get("visual_prompt") or ""),
+                role=str(body.get("role") or "hook"),
+                on_event=append_event,
+            )
+            self._send_json(HTTPStatus.OK, {"result": res, "block2": block2_ai.collect_block2_status()})
+            return
+        if path == "/api/v1/block3/scan-inbox":
+            try:
+                res = block3_closer.scan_brave_inbox(ensure_open=bool(body.get("ensure_open", True)))
+                append_event("ok", f"Block 3 scanned Brave Inbox: {res['hot_count']} hot / {res['pending_count']} waiting")
+                self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+            except block3_closer.CloserSafetyAbort as e:
+                append_event("fault", f"Block 3 safety abort: {e}")
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block3": block3_closer.collect_block3_status()})
+            return
+        if path == "/api/v1/block3/open-and-draft":
+            try:
+                res = block3_closer.open_and_draft_buyer(
+                    buyer=str(body.get("buyer") or ""),
+                    preview=str(body.get("preview") or ""),
+                )
+                if res.get("ok"):
+                    append_event("ok", f"Block 3 drafted $0 reply for {res['header_lock_buyer']} (lint={'PASS' if res['lint_ok'] else 'WARN'}, sent=False)")
+                else:
+                    append_event("warn", f"Block 3 draft failed: {res.get('error')}")
+                self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+            except block3_closer.CloserSafetyAbort as e:
+                append_event("fault", f"Block 3 Header-Lock/Safety abort: {e}")
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block3": block3_closer.collect_block3_status()})
+            return
+        if path == "/api/v1/block3/send-approved":
+            try:
+                res = block3_closer.send_approved_dm(
+                    buyer=str(body.get("buyer") or ""),
+                    text=str(body.get("text") or ""),
+                )
+                if res.get("sent"):
+                    append_event("ok", f"Block 3 SENT approved DM to {res['buyer']} ({res['latency_ms']} ms)")
+                else:
+                    append_event("warn", f"Block 3 send blocked/failed: {res.get('error')}")
+                self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+            except block3_closer.CloserSafetyAbort as e:
+                append_event("fault", f"Block 3 send aborted by Header-Lock: {e}")
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block3": block3_closer.collect_block3_status()})
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
 
@@ -1257,6 +1312,12 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if changed:
                 append_event("ok", "Updated 24/7 guard rules: " + ", ".join(changed))
             self._send_json(HTTPStatus.OK, {"ok": True, "guards": saved, "runtime": collect_runtime_snapshot(False)})
+            return
+        if path == "/api/v1/block3/pause":
+            body = self._read_json_body()
+            paused = block3_closer.set_closer_paused(bool(body.get("paused", True)))
+            append_event("warn" if paused else "ok", f"Block 3 Closer master switch -> {'PAUSED (safe)' if paused else 'ACTIVE'}")
+            self._send_json(HTTPStatus.OK, {"ok": True, "paused": paused, "block3": block3_closer.collect_block3_status()})
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown PUT path: {path}"})
 

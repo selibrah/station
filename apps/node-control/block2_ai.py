@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -88,6 +89,19 @@ _AI_STATS: dict[str, Any] = {
     "last_test_ts": 0.0,
     "last_preview": "",
 }
+
+_FLOW_JOB: dict[str, Any] = {
+    "running": False,
+    "state": "idle",  # idle | running | done | error
+    "stage": "",
+    "started_at": 0.0,
+    "finished_at": 0.0,
+    "prompt": "",
+    "file_path": "",
+    "file_size_mb": 0.0,
+    "error": "",
+}
+_FLOW_JOB_LOCK = threading.Lock() if "threading" in globals() else None
 
 
 def _http_json(method: str, url: str, body: dict[str, Any] | None = None, timeout: float = 25.0) -> tuple[bool, int, float, Any]:
@@ -432,6 +446,7 @@ def collect_block2_status() -> dict[str, Any]:
         "timestamp": time.time(),
         "pocket_ai": pocket,
         "flow": flow,
+        "flow_job": get_flow_job(),
         "presets": {k: {"label": v["label"]} for k, v in PRESET_PROMPTS.items()},
         "humanized": humanized,
     }
@@ -515,3 +530,205 @@ def open_flow_on_phone(browser: str = "chrome") -> dict[str, Any]:
         "error": err,
         "raw": data,
     }
+
+
+def get_flow_job() -> dict[str, Any]:
+    with _FLOW_JOB_LOCK:
+        return dict(_FLOW_JOB)
+
+
+def _set_flow_job(**kwargs: Any) -> None:
+    with _FLOW_JOB_LOCK:
+        _FLOW_JOB.update(kwargs)
+
+
+def _phone_act(payload: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
+    ok, _, _, data = _http_json("POST", f"{PHONE_STATION_URL}/act", payload, timeout=timeout)
+    return data if (ok and isinstance(data, dict)) else {"ok": False, "error": str(data)}
+
+
+def _phone_snap(timeout: float = 10.0) -> dict[str, Any]:
+    ok, _, _, data = _http_json("GET", f"{PHONE_STATION_URL}/snapshot", timeout=timeout)
+    return data if (ok and isinstance(data, dict)) else {"ok": False, "elements": []}
+
+
+def _list_download_mp4s() -> dict[str, float]:
+    dl_dir = Path("/sdcard/Download")
+    if not dl_dir.is_dir():
+        return {}
+    out: dict[str, float] = {}
+    try:
+        for p in dl_dir.glob("*.mp4"):
+            try:
+                out[str(p)] = p.stat().st_mtime
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return out
+
+
+def _flow_generate_worker(full_prompt: str, on_event: Any = None) -> None:
+    def log(lvl: str, msg: str) -> None:
+        if callable(on_event):
+            try:
+                on_event(lvl, msg)
+            except Exception:
+                pass
+
+    try:
+        before_files = _list_download_mp4s()
+        _set_flow_job(stage="Opening Google Flow project in Chrome...")
+        res = open_flow_on_phone(browser="chrome")
+        if not res.get("ok"):
+            raise RuntimeError(f"Could not open Flow in Chrome: {res.get('error')}")
+        time.sleep(3.5)
+
+        s = _phone_snap()
+        els = s.get("elements") or []
+        st_ref = next(("@" + e["ref"] for e in els if e.get("label") == "Settings trigger"), None)
+        if not st_ref:
+            raise RuntimeError("Flow editor not ready (Settings trigger not found — check Chrome login)")
+
+        _set_flow_job(stage="Setting Video · 9:16 Portrait · x1 (24 credits)...")
+        _phone_act({"action": "tap", "target": st_ref})
+        time.sleep(0.9)
+        s_set = _phone_snap()
+        set_els = s_set.get("elements") or []
+        for lbl in ("Video", "9:16", "x1"):
+            ref = next(("@" + e["ref"] for e in set_els if e.get("label") == lbl), None)
+            if ref:
+                _phone_act({"action": "tap", "target": ref})
+                time.sleep(0.35)
+        st_close = next(("@" + e["ref"] for e in set_els if e.get("label") == "Settings trigger"), st_ref)
+        _phone_act({"action": "tap", "target": st_close})
+        time.sleep(0.7)
+
+        s2 = _phone_snap()
+        els2 = s2.get("elements") or []
+        before_thumbs = {e.get("label") for e in els2 if (e.get("label") or "").startswith("Generated video thumbnail")}
+        prompt_ref = None
+        gen_ref = None
+        for e in els2:
+            if e.get("label") == "Start generation":
+                gen_ref = "@" + e["ref"]
+            if e.get("role") == "input" and e.get("resource_id") != "url_bar" and (e.get("label") or "") == "":
+                prompt_ref = "@" + e["ref"]
+        if not prompt_ref or not gen_ref:
+            raise RuntimeError("Could not locate Flow prompt input or Start generation button")
+
+        _set_flow_job(stage="Typing prompt & starting generation (24 cr)...")
+        t_res = _phone_act({"action": "type", "target": prompt_ref, "value": full_prompt, "submit": False})
+        if not t_res.get("ok"):
+            raise RuntimeError(f"Failed typing prompt: {t_res.get('error')}")
+        time.sleep(0.8)
+        s3 = _phone_snap()
+        gen_ref2 = next(("@" + e["ref"] for e in (s3.get("elements") or []) if e.get("label") == "Start generation"), gen_ref)
+        g_res = _phone_act({"action": "tap", "target": gen_ref2})
+        if not g_res.get("ok"):
+            raise RuntimeError(f"Failed tapping Start generation: {g_res.get('error')}")
+        log("ok", "Flow job started in Chrome (9:16 x1 · 24 credits)")
+
+        # Poll up to 150s for rendered thumbnail
+        thumb_ref = None
+        deadline = time.time() + 150.0
+        while time.time() < deadline:
+            elapsed = int(time.time() - _FLOW_JOB["started_at"])
+            _set_flow_job(stage=f"Rendering 9:16 8s video in Google Flow ({elapsed}s)...")
+            time.sleep(6.0)
+            sc = _phone_snap()
+            c_els = sc.get("elements") or []
+            for e in c_els:
+                lbl = e.get("label") or ""
+                if lbl.startswith("Generated video thumbnail") and lbl not in before_thumbs:
+                    thumb_ref = "@" + e["ref"]
+                    break
+            if thumb_ref:
+                break
+
+        if not thumb_ref:
+            raise RuntimeError("Timed out waiting for Flow video render (check Chrome tab)")
+
+        _set_flow_job(stage="Video ready — opening & downloading 720p MP4...")
+        _phone_act({"action": "tap", "target": thumb_ref})
+        time.sleep(2.2)
+        sd = _phone_snap()
+        d_els = sd.get("elements") or []
+        more_ref = next(
+            ("@" + e["ref"] for e in d_els if e.get("role") == "button" and not (e.get("label") or "") and e.get("bounds") and 640 <= e["bounds"][0] <= 840 and e["bounds"][1] < 460),
+            None,
+        )
+        if more_ref:
+            _phone_act({"action": "tap", "target": more_ref})
+            time.sleep(1.2)
+            sd = _phone_snap()
+            d_els = sd.get("elements") or []
+        dl_ref = next(("@" + e["ref"] for e in d_els if e.get("label") == "Download media"), None)
+        if dl_ref:
+            _phone_act({"action": "tap", "target": dl_ref})
+            time.sleep(1.2)
+            sd2 = _phone_snap()
+            orig_ref = next(("@" + e["ref"] for e in (sd2.get("elements") or []) if e.get("label") == "720p Original size"), None)
+            if orig_ref:
+                _phone_act({"action": "tap", "target": orig_ref})
+
+        # Wait up to 25s for MP4 to land in /sdcard/Download
+        new_file = ""
+        new_size_mb = 0.0
+        dl_deadline = time.time() + 25.0
+        while time.time() < dl_deadline:
+            after_files = _list_download_mp4s()
+            candidates = [p for p, mt in after_files.items() if p not in before_files or mt > before_files.get(p, 0)]
+            if candidates:
+                newest = max(candidates, key=lambda p: after_files[p])
+                sz = Path(newest).stat().st_size
+                if sz > 100_000:
+                    new_file = newest
+                    new_size_mb = round(sz / (1024 * 1024), 2)
+                    break
+            time.sleep(2.0)
+
+        _set_flow_job(
+            running=False,
+            state="done",
+            stage=f"Downloaded {Path(new_file).name} ({new_size_mb} MB)" if new_file else "Generated in Flow (check /sdcard/Download)",
+            finished_at=time.time(),
+            file_path=new_file,
+            file_size_mb=new_size_mb,
+            error="",
+        )
+        log("ok", f"Flow video ready: {Path(new_file).name if new_file else 'rendered'} ({new_size_mb} MB)")
+    except Exception as e:
+        _set_flow_job(running=False, state="error", stage="Failed", finished_at=time.time(), error=str(e)[:220])
+        log("fault", f"Flow generation failed: {str(e)[:160]}")
+
+
+def start_flow_generate_job(
+    spoken_line: str,
+    visual_prompt: str,
+    role: str = "hook",
+    on_event: Any = None,
+) -> dict[str, Any]:
+    lint = lint_flow_prompt(spoken_line=spoken_line, visual_prompt=visual_prompt, role=role)
+    if not lint["ok"]:
+        return {"ok": False, "error": "Pre-flight lint failed — 0 credits spent", "lint": lint}
+
+    with _FLOW_JOB_LOCK:
+        if _FLOW_JOB["running"]:
+            return {"ok": False, "error": "A Flow generation job is already running", "job": dict(_FLOW_JOB)}
+        full_prompt = f"{visual_prompt.strip()} She says clearly in warm US Spanish: \"{spoken_line.strip()}\""
+        _FLOW_JOB.update({
+            "running": True,
+            "state": "running",
+            "stage": "Starting Google Flow job...",
+            "started_at": time.time(),
+            "finished_at": 0.0,
+            "prompt": full_prompt,
+            "file_path": "",
+            "file_size_mb": 0.0,
+            "error": "",
+        })
+
+    t = threading.Thread(target=_flow_generate_worker, args=(full_prompt, on_event), daemon=True, name="flow-gen-job")
+    t.start()
+    return {"ok": True, "lint": lint, "job": get_flow_job()}

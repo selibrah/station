@@ -509,6 +509,73 @@ button:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-vis
   color: var(--signal-ok);
 }
 
+.flow-job-banner {
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-hairline);
+  background: var(--accent-soft);
+  color: var(--ink-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13.5px;
+}
+
+.flow-job-banner.ok { background: var(--signal-ok-bg); border-color: #9CD7BF; color: #0B553A; }
+.flow-job-banner.fault { background: var(--signal-fault-bg); border-color: #E49A9A; color: #7A1A1A; }
+
+/* Block 3 Easy Peek Hot Leads & Draft Cards */
+.inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.buyer-quote {
+  padding: 10px 14px;
+  background: var(--surface-inset);
+  border-left: 3px solid var(--accent-action);
+  border-radius: 6px;
+  font-size: 13.5px;
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.hot-lead-cards {
+  padding: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.hot-lead-card {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hot-lead-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.hot-lead-msg {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
 .rail-footer {
   margin-top: auto;
   padding-top: 14px;

@@ -19,6 +19,7 @@
 
   let latestRuntime = null;
   let latestBlock2 = null;
+  let latestBlock3 = null;
   let activeBlock = 1;
   let currentMode = 'peek';
   let pendingConfirmAction = null;
@@ -138,7 +139,7 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1 or 2)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1, 2, or 3)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
@@ -146,11 +147,14 @@
 
     document.getElementById('block-1-view').hidden = activeBlock !== 1;
     document.getElementById('block-2-view').hidden = activeBlock !== 2;
+    document.getElementById('block-3-view').hidden = activeBlock !== 3;
 
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
     document.getElementById('panel-b2-peek').hidden = !isPeek;
     document.getElementById('panel-b2-control').hidden = isPeek;
+    document.getElementById('panel-b3-peek').hidden = !isPeek;
+    document.getElementById('panel-b3-control').hidden = isPeek;
 
     document.querySelectorAll('[data-block]').forEach((el) => {
       el.classList.toggle('active', Number(el.dataset.block) === activeBlock);
@@ -164,15 +168,12 @@
   }
 
   function setBlock(num) {
-    activeBlock = num === 2 ? 2 : 1;
+    activeBlock = [1, 2, 3].includes(num) ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
-    if (activeBlock === 2 && !latestBlock2) {
-      refreshBlock2(true);
-    } else if (activeBlock === 2) {
-      refreshBlock2(true);
-    }
+    if (activeBlock === 2) refreshBlock2(true);
+    if (activeBlock === 3) refreshBlock3(true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
@@ -181,6 +182,8 @@
   document.getElementById('peek-goto-control-2').addEventListener('click', () => setMode('control'));
   document.getElementById('b2-peek-open-control')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b2-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b3-peek-open-control')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b3-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
 
   document.addEventListener('click', (e) => {
     const blkBtn = e.target.closest('[data-block]');
@@ -191,7 +194,7 @@
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
     const savedBlk = Number(localStorage.getItem('snc_block'));
-    if (savedBlk === 2) activeBlock = 2;
+    if ([1, 2, 3].includes(savedBlk)) activeBlock = savedBlk;
   } catch (_) {}
   syncVisibility();
 
@@ -572,6 +575,23 @@
     document.getElementById('b2-flow-account').textContent = `${fl.account || 'Flow'} · ${(fl.project_url || '').replace('https://', '')}`;
     document.getElementById('b2-clips-count').textContent = `${fl.total_clips || 0} total clips`;
 
+    // Flow Generate & Download Live Job Banner
+    const job = b2.flow_job || {};
+    const jBox = document.getElementById('b2-flow-job-box');
+    const jBtn = document.getElementById('b2-btn-gen-flow');
+    if (job.state && job.state !== 'idle') {
+      jBox.hidden = false;
+      jBox.className = `flow-job-banner ${job.state === 'done' ? 'ok' : job.state === 'error' ? 'fault' : ''}`.trim();
+      document.getElementById('b2-flow-job-title').textContent =
+        job.state === 'running' ? 'Generating 9:16 video on S20 FE...' :
+        job.state === 'done' ? 'Video generated & downloaded!' : 'Flow job failed';
+      document.getElementById('b2-flow-job-stage').textContent = job.error || job.stage || '';
+      if (jBtn) jBtn.disabled = Boolean(job.running);
+    } else {
+      jBox.hidden = true;
+      if (jBtn) jBtn.disabled = false;
+    }
+
     // Recent Clips Table
     const tbody = document.getElementById('b2-clips-tbody');
     tbody.innerHTML = '';
@@ -601,6 +621,263 @@
     } catch (err) {
       if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 2 refresh failed: ${err.message}`);
     }
+  }
+
+  function renderBlock3(b3) {
+    latestBlock3 = b3;
+    const h = b3.humanized;
+    const r = b3.rates;
+    const leads = b3.leads || [];
+    const pending = leads.filter((l) => l.needs_reply);
+    const hot = pending.filter((l) => l.tier === 'hot');
+
+    // Easy Peek
+    document.getElementById('b3-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b3-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b3-peek-led').className = `led ${h.level}`;
+    document.getElementById('b3-peek-badge-text').textContent = h.badge;
+    document.getElementById('b3-peek-verdict').textContent = h.verdict;
+    document.getElementById('b3-peek-explain').textContent = h.explain;
+    document.getElementById('b3-peek-scan').textContent = h.cta || 'Scan Brave Inbox now';
+    document.getElementById('b3-peek-toggle-pause').textContent = b3.paused ? 'Resume Closer' : 'Pause Closer (Safe)';
+
+    for (const k of ['leads', 'pace', 'safety', 'mode']) {
+      const c = h.cards[k];
+      const chip = document.getElementById(`b3-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b3-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b3-pk-${k}-why`).textContent = c.detail;
+    }
+    document.getElementById('b3-peek-footer').textContent = h.footer;
+
+    // Easy Peek Hot Buyers Mini-List
+    const hotPanel = document.getElementById('b3-peek-hot-panel');
+    const hotList = document.getElementById('b3-peek-hot-list');
+    if (pending.length) {
+      hotPanel.hidden = false;
+      document.getElementById('b3-peek-hot-count').textContent = `${hot.length} hot · ${pending.length} waiting`;
+      hotList.innerHTML = '';
+      for (const ld of pending.slice(0, 6)) {
+        const card = document.createElement('div');
+        card.className = 'hot-lead-card';
+        const lvl = ld.tier === 'hot' ? 'warn' : 'ok';
+        card.innerHTML = `
+          <div class="hot-lead-top">
+            <strong class="svc-name"></strong>
+            <span class="state-chip ${lvl}"></span>
+          </div>
+          <p class="hot-lead-msg"></p>
+          <button type="button" class="btn btn-sm btn-primary" data-b3-draft="1">Draft $0 reply</button>
+        `;
+        card.querySelector('.svc-name').textContent = ld.buyer;
+        card.querySelector('.state-chip').textContent = `${ld.tier.toUpperCase()} ${ld.score}`;
+        card.querySelector('.hot-lead-msg').textContent = `"${ld.preview}"`;
+        const btn = card.querySelector('button');
+        btn.dataset.buyer = ld.buyer;
+        btn.dataset.preview = ld.preview;
+        hotList.appendChild(card);
+      }
+    } else {
+      hotPanel.hidden = true;
+    }
+
+    // Active Draft (synced to BOTH Easy Peek Approval Card & Full Control Workbench)
+    const d = b3.active_draft;
+    const pCard = document.getElementById('b3-peek-draft-card');
+    const cEmpty = document.getElementById('b3-ctrl-draft-empty');
+    const cBody = document.getElementById('b3-ctrl-draft-body');
+    const cLint = document.getElementById('b3-ctrl-draft-lint');
+    if (d && d.ok) {
+      pCard.hidden = false;
+      document.getElementById('b3-peek-draft-buyer').textContent = `Draft for ${d.header_lock_buyer}`;
+      document.getElementById('b3-peek-draft-meta').textContent = `Header-Lock verified · ${(d.ai_latency_ms / 1000).toFixed(1)}s ($0) · sent=false`;
+      const pLint = document.getElementById('b3-peek-draft-lint');
+      pLint.textContent = d.lint_ok ? 'Compliance PASS' : 'Needs edit';
+      pLint.className = `state-chip ${d.lint_ok ? 'ok' : 'warn'}`;
+      document.getElementById('b3-peek-draft-quote').textContent = (d.buyer_messages || []).map((m) => `Buyer: ${m}`).join('\n');
+      const pTxt = document.getElementById('b3-peek-draft-text');
+      if (pTxt.dataset.buyer !== d.header_lock_buyer || !pTxt.value) {
+        pTxt.value = d.draft_text;
+        pTxt.dataset.buyer = d.header_lock_buyer;
+      }
+
+      cEmpty.hidden = true;
+      cBody.hidden = false;
+      cLint.hidden = false;
+      cLint.textContent = d.lint_ok ? 'Compliance PASS' : 'Needs edit';
+      cLint.className = `state-chip ${d.lint_ok ? 'ok' : 'warn'}`;
+      document.getElementById('b3-ctrl-draft-meta').textContent = `asset_id=${d.asset_id_verified} · ${d.ai_provider}`;
+      document.getElementById('b3-ctrl-draft-buyer').textContent = d.header_lock_buyer;
+      document.getElementById('b3-ctrl-draft-msgs').textContent = (d.buyer_messages || []).map((m) => `Buyer: ${m}`).join('\n');
+      const cTxt = document.getElementById('b3-ctrl-draft-text');
+      if (cTxt.dataset.buyer !== d.header_lock_buyer || !cTxt.value) {
+        cTxt.value = d.draft_text;
+        cTxt.dataset.buyer = d.header_lock_buyer;
+      }
+      const issUl = document.getElementById('b3-ctrl-draft-issues');
+      if (d.lint_issues && d.lint_issues.length) {
+        issUl.hidden = false;
+        issUl.innerHTML = '';
+        for (const msg of d.lint_issues) {
+          const li = document.createElement('li');
+          li.textContent = msg;
+          issUl.appendChild(li);
+        }
+      } else {
+        issUl.hidden = true;
+      }
+    } else {
+      pCard.hidden = true;
+      cEmpty.hidden = false;
+      cBody.hidden = true;
+      cLint.hidden = true;
+    }
+
+    // Full Control Vitals
+    const setV3 = (id, chipText, lvl, val, pct, sub) => {
+      const chip = document.getElementById(`${id}-chip`);
+      chip.textContent = chipText;
+      chip.className = `state-chip ${lvl}`;
+      document.getElementById(`${id}-val`).textContent = val;
+      const bar = document.getElementById(`${id}-bar`);
+      bar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+      bar.className = `meter-fill ${lvl === 'ok' ? '' : lvl}`.trim();
+      if (sub) document.getElementById(`${id}-sub`).textContent = sub;
+    };
+
+    setV3('b3-v-hot', hot.length ? `${hot.length} hot` : 'Clear', hot.length ? 'warn' : 'ok', `${pending.length} waiting`, Math.min(100, pending.length * 10), `${leads.length} visible in Brave Inbox`);
+    setV3('b3-v-hr', r.allowed ? 'Safe' : 'Cap hit', r.hr_count >= r.max_hr ? 'warn' : 'ok', `${r.hr_count} / ${r.max_hr}`, Math.round((r.hr_count / r.max_hr) * 100));
+    setV3('b3-v-day', r.day_count < r.max_day ? 'Safe' : 'Cap hit', r.day_count >= r.max_day ? 'warn' : 'ok', `${r.day_count} / ${r.max_day}`, Math.round((r.day_count / r.max_day) * 100));
+    setV3('b3-v-mode', b3.paused ? 'Paused' : 'Active', b3.paused ? 'warn' : 'ok', b3.paused ? 'Manual Only' : 'Armed', 100);
+
+    document.getElementById('b3-pause-switch').checked = Boolean(b3.paused);
+
+    // Queue Table
+    const qBody = document.getElementById('b3-queue-tbody');
+    qBody.innerHTML = '';
+    document.getElementById('b3-queue-count').textContent = `${leads.length} threads`;
+    if (!leads.length) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td colspan="4" style="color:var(--ink-muted)">Tap Scan Brave Inbox to load waiting buyers.</td>';
+      qBody.appendChild(tr);
+    } else {
+      for (const ld of leads) {
+        const tr = document.createElement('tr');
+        const chipLvl = ld.tier === 'hot' ? 'warn' : ld.tier === 'replied' ? 'ok' : '';
+        tr.innerHTML = `
+          <th scope="row"><span class="svc-name"></span><span class="svc-role"></span></th>
+          <td data-label="Message"></td>
+          <td data-label="Score"><span class="state-chip ${chipLvl}"></span></td>
+          <td class="actions-cell"><div class="row-actions"><button type="button" class="btn btn-sm btn-primary" data-b3-draft="1">Open &amp; Draft</button></div></td>
+        `;
+        tr.querySelector('.svc-name').textContent = ld.buyer;
+        tr.querySelector('.svc-role').textContent = `${ld.day || ''} · ${ld.reason}`;
+        tr.children[1].textContent = ld.preview;
+        tr.querySelector('.state-chip').textContent = `${ld.tier.toUpperCase()} ${ld.score}`;
+        const btn = tr.querySelector('button');
+        btn.dataset.buyer = ld.buyer;
+        btn.dataset.preview = ld.preview;
+        if (!ld.needs_reply) {
+          btn.className = 'btn btn-sm';
+          btn.textContent = 'Re-open';
+        }
+        qBody.appendChild(tr);
+      }
+    }
+
+    // Sent History Table
+    const sBody = document.getElementById('b3-sent-tbody');
+    const sends = r.recent_sends || [];
+    document.getElementById('b3-sent-count').textContent = `${sends.length} recent`;
+    sBody.innerHTML = '';
+    if (!sends.length) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td colspan="3" style="color:var(--ink-muted)">No DMs sent from Brave yet — 0 unsolicited sends.</td>';
+      sBody.appendChild(tr);
+    } else {
+      for (const s of sends) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<th scope="row"><span class="svc-name"></span></th><td class="mono" data-label="Time"></td><td data-label="Reply"></td>`;
+        tr.querySelector('.svc-name').textContent = s.buyer;
+        tr.children[1].textContent = s.time;
+        tr.children[2].textContent = s.reply_text;
+        sBody.appendChild(tr);
+      }
+    }
+  }
+
+  async function refreshBlock3(silent = true) {
+    try {
+      const b3 = await api('GET', 'api/v1/block3/status');
+      renderBlock3(b3);
+      if (!silent) notify('DM Closer status refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 3 error: ${err.message}`);
+    }
+  }
+
+  async function runBlock3Scan(btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    try {
+      notify('Scanning Sofía Inbox in Brave...');
+      const res = await api('POST', 'api/v1/block3/scan-inbox', { ensure_open: true });
+      renderBlock3(res.block3);
+      if (res.result.ok) {
+        notify(`Found ${res.result.hot_count} hot / ${res.result.pending_count} waiting buyers`);
+      } else {
+        notify(`Scan blocked: ${res.result.error}`);
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Scan failed: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  async function runBlock3Draft(buyer, preview, btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    try {
+      notify(`Opening ${buyer} in Brave & drafting $0 reply...`);
+      const res = await api('POST', 'api/v1/block3/open-and-draft', { buyer, preview });
+      renderBlock3(res.block3);
+      if (res.result.ok) {
+        document.getElementById('b3-peek-draft-text').value = res.result.draft_text;
+        document.getElementById('b3-ctrl-draft-text').value = res.result.draft_text;
+        notify(`Header-Lock OK (${res.result.header_lock_buyer}) — review draft before sending`);
+      } else {
+        notify(`Draft stopped: ${res.result.error}`);
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Draft error: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  function confirmAndSendBlock3(buyer, text) {
+    if (!buyer || !text.trim()) {
+      notify('Missing buyer or reply text');
+      return;
+    }
+    openConfirm(
+      `Send real Messenger DM to ${buyer}?`,
+      `Will verify Header-Lock (${buyer}) in Brave and send: "${text.trim().slice(0, 180)}${text.length > 180 ? '...' : ''}"`,
+      'Send DM now',
+      async () => {
+        try {
+          const res = await api('POST', 'api/v1/block3/send-approved', { buyer, text: text.trim() });
+          renderBlock3(res.block3);
+          if (res.result.sent) {
+            notify(`Sent DM to ${res.result.buyer} (${res.result.latency_ms} ms)`);
+          } else {
+            notify(`Not sent: ${res.result.error}`);
+          }
+        } catch (err) {
+          notify(`Send error: ${err.message}`);
+        }
+      }
+    );
   }
 
   async function runBlock2AiTest({ preset = '', prompt = '', target = 'control', btnEl = null }) {
@@ -735,13 +1012,90 @@
   document.getElementById('btn-top-refresh').addEventListener('click', () => {
     refreshRuntime(true, false);
     if (activeBlock === 2) refreshBlock2(true);
+    if (activeBlock === 3) refreshBlock3(true);
   });
   document.getElementById('mobile-refresh').addEventListener('click', () => {
     refreshRuntime(true, false);
     if (activeBlock === 2) refreshBlock2(true);
+    if (activeBlock === 3) refreshBlock3(true);
   });
   document.getElementById('btn-retry-conn').addEventListener('click', () => refreshRuntime(true, false));
   document.getElementById('peek-recheck').addEventListener('click', () => refreshRuntime(true, false));
+
+  // Block 2 Generate & Download (24 cr) with mandatory confirmation & pre-flight lint
+  document.getElementById('b2-btn-gen-flow')?.addEventListener('click', () => {
+    const role = document.getElementById('b2-flow-role').value;
+    const spoken_line = document.getElementById('b2-flow-spoken').value.trim();
+    const visual_prompt = document.getElementById('b2-flow-visual').value.trim();
+    if (!spoken_line || !visual_prompt) {
+      notify('Enter both Spoken Spanish line and Visual prompt first');
+      return;
+    }
+    openConfirm(
+      'Generate & Download 9:16 video in Google Flow (24 credits)?',
+      'Runs zero-cost pre-flight linter first. If it passes, S20 FE Chrome will generate a 9:16 8s Omni 1.2 Flash video and download the 720p MP4 automatically.',
+      'Generate (24 cr)',
+      async () => {
+        try {
+          const res = await api('POST', 'api/v1/block2/generate-flow', { role, spoken_line, visual_prompt });
+          renderBlock2(res.block2);
+          if (res.result.ok) {
+            notify('Flow generation started on S20 FE (~45–60s)');
+          } else {
+            notify(res.result.error || 'Pre-flight lint failed — 0 credits spent');
+          }
+        } catch (err) {
+          notify(`Flow start error: ${err.message}`);
+        }
+      }
+    );
+  });
+
+  // Block 3 Closer buttons
+  document.getElementById('b3-peek-scan')?.addEventListener('click', (e) => runBlock3Scan(e.currentTarget));
+  document.getElementById('b3-btn-scan')?.addEventListener('click', (e) => runBlock3Scan(e.currentTarget));
+  document.getElementById('b3-btn-open-inbox')?.addEventListener('click', (e) => runAction('open_inbox', e.currentTarget));
+
+  async function toggleBlock3Pause(newState) {
+    try {
+      const res = await api('PUT', 'api/v1/block3/pause', { paused: newState });
+      renderBlock3(res.block3);
+      notify(res.paused ? 'DM Closer PAUSED (manual review only)' : 'DM Closer ACTIVE');
+    } catch (err) {
+      notify(`Could not update pause state: ${err.message}`);
+    }
+  }
+
+  document.getElementById('b3-pause-switch')?.addEventListener('change', (e) => toggleBlock3Pause(e.currentTarget.checked));
+  document.getElementById('b3-peek-toggle-pause')?.addEventListener('click', () => {
+    toggleBlock3Pause(!(latestBlock3?.paused ?? true));
+  });
+
+  document.addEventListener('click', (e) => {
+    const draftBtn = e.target.closest('[data-b3-draft]');
+    if (draftBtn) {
+      runBlock3Draft(draftBtn.dataset.buyer || '', draftBtn.dataset.preview || '', draftBtn);
+    }
+  });
+
+  document.getElementById('b3-peek-send-btn')?.addEventListener('click', () => {
+    const d = latestBlock3?.active_draft;
+    confirmAndSendBlock3(d?.header_lock_buyer || '', document.getElementById('b3-peek-draft-text').value);
+  });
+
+  document.getElementById('b3-ctrl-send-btn')?.addEventListener('click', () => {
+    const d = latestBlock3?.active_draft;
+    confirmAndSendBlock3(d?.header_lock_buyer || '', document.getElementById('b3-ctrl-draft-text').value);
+  });
+
+  document.getElementById('b3-ctrl-redraft-btn')?.addEventListener('click', (e) => {
+    const d = latestBlock3?.active_draft;
+    if (d?.header_lock_buyer) runBlock3Draft(d.header_lock_buyer, '', e.currentTarget);
+  });
+
+  document.getElementById('b3-peek-dismiss-draft')?.addEventListener('click', () => {
+    document.getElementById('b3-peek-draft-card').hidden = true;
+  });
 
   // Block 2 actions
   document.getElementById('b2-peek-refresh')?.addEventListener('click', () => refreshBlock2(false));
@@ -973,15 +1327,16 @@
     });
   });
 
-  // Live polling (pauses when tab is hidden to save mobile battery)
+  // Live polling (pauses when tab is hidden to save mobile battery; faster 4s when Flow job runs)
   function startPolling() {
     stopPolling();
     pollTimer = setInterval(() => {
       if (document.visibilityState === 'visible') {
         refreshRuntime(false, true);
-        if (activeBlock === 2) refreshBlock2(true);
+        if (activeBlock === 2 || latestBlock2?.flow_job?.running) refreshBlock2(true);
+        if (activeBlock === 3) refreshBlock3(true);
       }
-    }, 8000);
+    }, 6000);
   }
   function stopPolling() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -990,6 +1345,7 @@
     if (document.visibilityState === 'visible') {
       refreshRuntime(false, true);
       if (activeBlock === 2) refreshBlock2(true);
+      if (activeBlock === 3) refreshBlock3(true);
       startPolling();
     } else {
       stopPolling();
@@ -998,5 +1354,6 @@
 
   refreshRuntime(true, true);
   refreshBlock2(true);
+  refreshBlock3(true);
   startPolling();
 })();

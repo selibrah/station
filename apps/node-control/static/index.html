@@ -96,8 +96,8 @@
           <ul class="block-list">
             <li><button type="button" class="block-btn active" data-block="1"><span>1. Phone Runtime 24/7</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="2"><span>2. Pocket AI &amp; Flow</span><span class="block-pill">Live</span></button></li>
-            <li class="block-item"><span>3. Messenger DM Closer</span><span class="block-pill">Next</span></li>
-            <li class="block-item"><span>4. Comments &amp; C2DM</span><span class="block-pill">Soon</span></li>
+            <li><button type="button" class="block-btn" data-block="3"><span>3. Messenger DM Closer</span><span class="block-pill">Live</span></button></li>
+            <li class="block-item"><span>4. Comments &amp; C2DM</span><span class="block-pill">Next</span></li>
             <li class="block-item"><span>5. Amazon Lens &amp; Links</span><span class="block-pill">Soon</span></li>
             <li class="block-item"><span>6. Reels Video Factory</span><span class="block-pill">Soon</span></li>
             <li class="block-item"><span>7. Reels Auto-Publisher</span><span class="block-pill">Soon</span></li>
@@ -121,6 +121,7 @@
       <nav class="block-strip" aria-label="Active system block">
         <button type="button" class="block-strip-btn active" data-block="1">1. Runtime 24/7</button>
         <button type="button" class="block-strip-btn" data-block="2">2. Pocket AI &amp; Flow</button>
+        <button type="button" class="block-strip-btn" data-block="3">3. DM Closer</button>
       </nav>
 
       <!-- Top Mode Switcher + Live Sync Indicator -->
@@ -651,8 +652,15 @@
                   <textarea id="b2-flow-visual" class="field-textarea" rows="2" placeholder="Handheld smartphone video in warm home kitchen, woman 48 holding bottle chest-high at eye-level, natural window light."></textarea>
 
                   <div class="tool-actions">
-                    <button type="button" class="btn btn-primary" id="b2-btn-lint-flow">Check prompt (0 cr)</button>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                      <button type="button" class="btn" id="b2-btn-lint-flow">Check prompt (0 cr)</button>
+                      <button type="button" class="btn btn-primary" id="b2-btn-gen-flow">Generate &amp; Download (24 cr)</button>
+                    </div>
                     <span class="state-chip" id="b2-flow-lint-badge" hidden>—</span>
+                  </div>
+                  <div class="flow-job-banner" id="b2-flow-job-box" hidden aria-live="polite">
+                    <strong id="b2-flow-job-title">Flow job</strong>
+                    <span id="b2-flow-job-stage"></span>
                   </div>
                   <ul class="lint-issues" id="b2-flow-lint-list" hidden></ul>
                 </div>
@@ -686,6 +694,250 @@
           </section>
         </div>
       </div><!-- /block-2-view -->
+
+      <!-- BLOCK 3 CONTAINER: MESSENGER DM CLOSER (BRAVE + HEADER-LOCK + $0 AI) -->
+      <div id="block-3-view" hidden>
+        <!-- BLOCK 3: EASY PEEK -->
+        <div id="panel-b3-peek" class="peek-wrap">
+          <section class="peek-hero" id="b3-peek-hero">
+            <div class="peek-hero-copy">
+              <span class="status-badge" id="b3-peek-badge">
+                <span class="led" id="b3-peek-led" style="margin-top:0" aria-hidden="true"></span>
+                <span id="b3-peek-badge-text">Checking Brave Inbox...</span>
+              </span>
+              <h1 class="peek-verdict" id="b3-peek-verdict">Checking Sofía Bienestar's DM Closer...</h1>
+              <p class="peek-explain" id="b3-peek-explain">Reads Messenger buyers directly from Brave with Header-Lock and drafts $0 Spanish replies for your approval.</p>
+            </div>
+            <div class="peek-cta-stack">
+              <button type="button" class="btn btn-primary btn-lg" id="b3-peek-scan">Scan Brave Inbox now</button>
+              <button type="button" class="btn" id="b3-peek-open-control">Open DM Closer Workbench</button>
+            </div>
+          </section>
+
+          <!-- Easy Peek Active Draft Approval Card (visible when a draft is ready) -->
+          <section class="panel draft-approval-card" id="b3-peek-draft-card" hidden aria-live="polite">
+            <div class="panel-head">
+              <div>
+                <h2 id="b3-peek-draft-buyer">Draft reply ready</h2>
+                <span class="panel-sub" id="b3-peek-draft-meta">Header-Lock verified · sent=false</span>
+              </div>
+              <span class="state-chip ok" id="b3-peek-draft-lint">Compliance PASS</span>
+            </div>
+            <div class="tool-body">
+              <div class="buyer-quote" id="b3-peek-draft-quote"></div>
+              <label class="field-label" for="b3-peek-draft-text">Sofía's reply (editable before sending)</label>
+              <textarea id="b3-peek-draft-text" class="field-textarea" rows="3"></textarea>
+              <div class="tool-actions">
+                <button type="button" class="btn btn-primary" id="b3-peek-send-btn">Approve &amp; Send via Brave</button>
+                <button type="button" class="btn btn-sm" id="b3-peek-dismiss-draft">Dismiss</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Easy Peek Waiting Hot Buyers Mini-List -->
+          <section class="panel" id="b3-peek-hot-panel" hidden>
+            <div class="panel-head">
+              <div>
+                <h2>Waiting buyers in Sofía's Inbox</h2>
+                <span class="panel-sub">Tap any buyer to open their chat in Brave and draft a $0 reply</span>
+              </div>
+              <span class="mono" id="b3-peek-hot-count">0 waiting</span>
+            </div>
+            <div class="hot-lead-cards" id="b3-peek-hot-list"></div>
+          </section>
+
+          <section class="peek-grid" aria-label="Humanized DM Closer status">
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Waiting buyers</span>
+                <span class="state-chip" id="b3-pk-leads-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b3-pk-leads-human">Checking inbox scan...</p>
+              <p class="peek-card-why" id="b3-pk-leads-why">Scores US Spanish buying intent so hot buyers come first.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Safe anti-ban pace</span>
+                <span class="state-chip" id="b3-pk-pace-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b3-pk-pace-human">Checking hourly and daily limits...</p>
+              <p class="peek-card-why" id="b3-pk-pace-why">Enforces max 12 DMs/hour and 100/day in SQLite.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Header-Lock &amp; compliance</span>
+                <span class="state-chip" id="b3-pk-safety-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b3-pk-safety-human">Checking safety guards...</p>
+              <p class="peek-card-why" id="b3-pk-safety-why">Verifies recipient name and blocks medical claims before sending.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Closer mode</span>
+                <span class="state-chip" id="b3-pk-mode-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b3-pk-mode-human">Checking master pause switch...</p>
+              <p class="peek-card-why" id="b3-pk-mode-why">Starts paused in safe manual approval mode.</p>
+            </article>
+          </section>
+
+          <div class="peek-footer-bar">
+            <span id="b3-peek-footer">Syncing Block 3...</span>
+            <div class="peek-footer-actions">
+              <button type="button" class="btn btn-sm" id="b3-peek-toggle-pause">Toggle Pause</button>
+              <button type="button" class="btn btn-sm" id="b3-peek-goto-ctrl-2">Queue &amp; history</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 3: FULL CONTROL & QUICK FIX -->
+        <div id="panel-b3-control" class="control-wrap" hidden>
+          <!-- 4 Calibrated Block 3 Vitals -->
+          <section class="vitals-grid" aria-label="DM Closer telemetry">
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Waiting Hot Buyers</span>
+                <span class="state-chip" id="b3-v-hot-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b3-v-hot-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b3-v-hot-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b3-v-hot-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Hourly DM Cap</span>
+                <span class="state-chip" id="b3-v-hr-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b3-v-hr-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b3-v-hr-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b3-v-hr-sub">Max 12 Direct DMs / hour</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Daily DM Cap</span>
+                <span class="state-chip" id="b3-v-day-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b3-v-day-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b3-v-day-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b3-v-day-sub">Max 100 Direct DMs / 24h</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Master Safety Switch</span>
+                <span class="state-chip" id="b3-v-mode-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b3-v-mode-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b3-v-mode-bar" style="width: 100%"></div></div>
+              <div class="vital-sub" id="b3-v-mode-sub">Header-Lock + asset_id locked</div>
+            </article>
+          </section>
+
+          <!-- Master Controls Bar -->
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Brave Messenger Closer Controls (Sofía Bienestar)</h2>
+                <span class="panel-sub">Zero Meta API · Real Android Brave · SQLite persisted caps</span>
+              </div>
+              <label class="inline-switch">
+                <span>Pause background closer</span>
+                <input type="checkbox" switch id="b3-pause-switch">
+              </label>
+            </div>
+            <div class="tool-body">
+              <div class="hero-actions" style="margin-top:0">
+                <button type="button" class="btn btn-primary" id="b3-btn-scan">Scan Brave Inbox</button>
+                <button type="button" class="btn" id="b3-btn-open-inbox">Focus Brave Inbox</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Split: Scored Queue + Active Header-Locked Draft Workbench -->
+          <div class="ops-grid">
+            <section class="panel" aria-labelledby="b3-queue-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b3-queue-heading">Live Scored Inbox Queue</h2>
+                  <span class="panel-sub">Sorted by buying intent score — tap Open &amp; Draft to generate a $0 reply</span>
+                </div>
+                <span class="mono" id="b3-queue-count">0 threads</span>
+              </div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b3-queue-heading">
+                <table class="services-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Buyer</th>
+                      <th scope="col">Message</th>
+                      <th scope="col">Score</th>
+                      <th scope="col" class="col-actions">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="b3-queue-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- Active Header-Locked Draft Workbench -->
+            <section class="panel" aria-labelledby="b3-draft-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b3-draft-heading">Header-Locked Draft Review</h2>
+                  <span class="panel-sub" id="b3-ctrl-draft-meta">Select a buyer from the queue to draft a $0 reply</span>
+                </div>
+                <span class="state-chip" id="b3-ctrl-draft-lint" hidden>—</span>
+              </div>
+              <div class="tool-body" id="b3-ctrl-draft-empty">
+                <p style="margin:0;color:var(--ink-secondary);font-size:14px">
+                  No draft open yet. Click <strong>Scan Brave Inbox</strong>, then tap <strong>Open &amp; Draft ($0)</strong> on any hot buyer. Nothing is ever sent until you review and click <strong>Approve &amp; Send DM</strong>.
+                </p>
+              </div>
+              <div class="tool-body" id="b3-ctrl-draft-body" hidden>
+                <div class="spec-item">
+                  <span class="spec-label">Verified Header-Lock recipient</span>
+                  <span class="spec-val" id="b3-ctrl-draft-buyer">—</span>
+                </div>
+                <div class="buyer-quote" id="b3-ctrl-draft-msgs"></div>
+                <label class="field-label" for="b3-ctrl-draft-text">Editable reply (plain text · Amazon EE. UU. link)</label>
+                <textarea id="b3-ctrl-draft-text" class="field-textarea" rows="4"></textarea>
+                <ul class="lint-issues" id="b3-ctrl-draft-issues" hidden></ul>
+                <div class="tool-actions">
+                  <button type="button" class="btn btn-primary" id="b3-ctrl-send-btn">Approve &amp; Send DM</button>
+                  <button type="button" class="btn btn-sm" id="b3-ctrl-redraft-btn">Regenerate ($0)</button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Sent DMs History (SQLite Audit Log) -->
+          <section class="panel" aria-labelledby="b3-sent-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b3-sent-heading">Verified Sent DMs History (SQLite)</h2>
+                <span class="panel-sub">Stored in ~/rootation-sofia/brave_transport.db</span>
+              </div>
+              <span class="mono" id="b3-sent-count">0 sent</span>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b3-sent-heading">
+              <table class="services-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Buyer</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Reply sent</th>
+                  </tr>
+                </thead>
+                <tbody id="b3-sent-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div><!-- /block-3-view -->
     </main>
   </div>
 

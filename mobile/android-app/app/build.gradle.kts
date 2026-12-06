@@ -11,8 +11,8 @@ android {
         applicationId = "dev.phonestation.v2"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.5.2-brave-deep"
+        versionCode = 11
+        versionName = "0.5.5-brave-chat"
     }
 
     buildTypes {
