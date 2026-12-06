@@ -44,7 +44,7 @@ import block8_insights
 import block9_strategist
 import buyer_memory
 
-APP_VERSION = "1.10.0-block9-strategist"
+APP_VERSION = "1.10.1-block9-autopilot"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1637,6 +1637,26 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 append_event("ok", f"Block 9 updated gene '{res['gene_id']}' -> {res['status']}")
             self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
             return
+        if path == "/api/v1/block9/autopilot-config":
+            saved = block9_strategist.save_autopilot_config(body if isinstance(body, dict) else {})
+            append_event(
+                "ok" if saved["enabled"] else "warn",
+                f"Block 9 Full Autopilot {'ON' if saved['enabled'] else 'PAUSED'} (cap: {saved['max_reels_per_day']} Reels/day, {saved['max_credits_per_day']} cr/day, mode={saved['auto_publish_mode']})",
+            )
+            self._send_json(HTTPStatus.OK, {"config": saved, "block9": block9_strategist.collect_block9_status()})
+            return
+        if path == "/api/v1/block9/autopilot-run":
+            dry_run = bool(body.get("dry_run", False))
+            t = threading.Thread(
+                target=block9_strategist.run_autopilot_cycle,
+                kwargs={"on_event": append_event, "force": True, "dry_run": dry_run},
+                daemon=True,
+                name="manual-b9-autopilot",
+            )
+            t.start()
+            time.sleep(0.15)
+            self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True, "dry_run": dry_run}, "block9": block9_strategist.collect_block9_status()})
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
 
@@ -1750,6 +1770,13 @@ def main() -> None:
             name="block8-auto-telemetry",
         )
         t_b8.start()
+        t_b9 = threading.Thread(
+            target=block9_strategist.autopilot_daemon_loop,
+            kwargs={"on_event": append_event},
+            daemon=True,
+            name="block9-full-autopilot",
+        )
+        t_b9.start()
 
     server = ThreadingHTTPServer((HOST, PORT), NodeControlHandler)
     print(f"[node-control] listening on http://{HOST}:{PORT} (node={NODE_NAME}, page={NODE_PAGE_NAME})", flush=True)

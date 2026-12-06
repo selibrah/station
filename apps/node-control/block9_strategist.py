@@ -14,12 +14,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 import block2_ai
+import block3_closer
+import block4_comments
+import block6_factory
+import block7_publisher
 import block8_insights
 import buyer_memory
 
@@ -29,7 +34,32 @@ EXPERIMENTS_FILE = ROOTATION_DIR / "experiments.json"
 CUSTOM_EXPS_FILE = DATA_DIR / "block9_experiments.json"
 GENE_OVERRIDES_FILE = DATA_DIR / "block9_gene_overrides.json"
 LAST_BRIEF_FILE = DATA_DIR / "block9_last_brief.json"
+AUTOPILOT_CFG_FILE = DATA_DIR / "block9_autopilot.json"
+AUTOPILOT_LOG_FILE = DATA_DIR / "block9_autopilot_log.json"
 POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
+
+FLOW_CLIP_COST = 24
+DEFAULT_AUTOPILOT_CFG: dict[str, Any] = {
+    "enabled": True,
+    "max_reels_per_day": 1,
+    "max_credits_per_day": 24,
+    "auto_publish_mode": "schedule_prime",  # 'schedule_prime' | 'ready_only'
+    "check_interval_sec": 3600,
+    "broll_sec": 3.5,
+}
+
+_AP_LOCK = threading.Lock()
+_AP_STATE: dict[str, Any] = {
+    "running": False,
+    "stage": "idle",
+    "stage_detail": "Standing by — will produce next winning Reel automatically within your daily cap",
+    "current_title": "",
+    "last_run_ts": 0.0,
+    "next_check_ts": 0.0,
+    "last_output_file": "",
+    "last_scheduled_for": "",
+    "last_error": "",
+}
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -349,8 +379,321 @@ def generate_ai_growth_brief(*, brief_file: Path | None = None) -> dict[str, Any
     return brief
 
 
-def build_block9_humanized(bneck: dict[str, Any], strat: dict[str, Any], brief: dict[str, Any] | None) -> dict[str, Any]:
+def load_autopilot_config(cfg_file: Path | None = None) -> dict[str, Any]:
+    cfg = dict(DEFAULT_AUTOPILOT_CFG)
+    raw = _read_json(cfg_file or AUTOPILOT_CFG_FILE, {})
+    if isinstance(raw, dict):
+        cfg.update(raw)
+    cfg["enabled"] = bool(cfg.get("enabled", True))
+    cfg["max_reels_per_day"] = max(1, min(3, int(cfg.get("max_reels_per_day", 1))))
+    cfg["max_credits_per_day"] = max(FLOW_CLIP_COST, min(120, int(cfg.get("max_credits_per_day", 24))))
+    mode = str(cfg.get("auto_publish_mode") or "schedule_prime")
+    cfg["auto_publish_mode"] = mode if mode in ("schedule_prime", "ready_only") else "schedule_prime"
+    cfg["check_interval_sec"] = max(1800, min(21600, int(cfg.get("check_interval_sec", 3600))))
+    cfg["broll_sec"] = max(2.5, min(5.0, float(cfg.get("broll_sec", 3.5))))
+    return cfg
+
+
+def save_autopilot_config(updates: dict[str, Any], cfg_file: Path | None = None) -> dict[str, Any]:
+    cfg = load_autopilot_config(cfg_file)
+    if "enabled" in updates:
+        cfg["enabled"] = bool(updates["enabled"])
+    if "max_reels_per_day" in updates:
+        cfg["max_reels_per_day"] = max(1, min(3, int(updates["max_reels_per_day"])))
+    if "max_credits_per_day" in updates:
+        cfg["max_credits_per_day"] = max(FLOW_CLIP_COST, min(120, int(updates["max_credits_per_day"])))
+    if "auto_publish_mode" in updates and str(updates["auto_publish_mode"]) in ("schedule_prime", "ready_only"):
+        cfg["auto_publish_mode"] = str(updates["auto_publish_mode"])
+    if "check_interval_sec" in updates:
+        cfg["check_interval_sec"] = max(1800, min(21600, int(updates["check_interval_sec"])))
+    _write_json(cfg_file or AUTOPILOT_CFG_FILE, cfg)
+    return cfg
+
+
+def _append_autopilot_log(
+    level: str,
+    stage: str,
+    message: str,
+    *,
+    credits_used: int = 0,
+    reel_built: bool = False,
+    file_name: str = "",
+    scheduled_for: str = "",
+    log_file: Path | None = None,
+) -> None:
+    p = log_file or AUTOPILOT_LOG_FILE
+    items = _read_json(p, [])
+    if not isinstance(items, list):
+        items = []
+    items.insert(0, {
+        "ts": time.time(),
+        "time": time.strftime("%m-%d %H:%M", time.localtime()),
+        "level": level,
+        "stage": stage,
+        "message": message[:220],
+        "credits_used": int(credits_used),
+        "reel_built": bool(reel_built),
+        "file": file_name,
+        "scheduled_for": scheduled_for,
+    })
+    _write_json(p, items[:50])
+
+
+def get_autopilot_log(limit: int = 20, log_file: Path | None = None) -> list[dict[str, Any]]:
+    items = _read_json(log_file or AUTOPILOT_LOG_FILE, [])
+    return items[:limit] if isinstance(items, list) else []
+
+
+def get_autopilot_today_usage(log_file: Path | None = None, now: float | None = None) -> dict[str, int]:
+    t_now = time.time() if now is None else now
+    items = _read_json(log_file or AUTOPILOT_LOG_FILE, [])
+    if not isinstance(items, list):
+        return {"reels_24h": 0, "credits_24h": 0}
+    reels = 0
+    credits = 0
+    for it in items:
+        if (t_now - float(it.get("ts") or 0)) <= 86400.0:
+            if it.get("reel_built"):
+                reels += 1
+            credits += int(it.get("credits_used") or 0)
+    return {"reels_24h": reels, "credits_24h": credits}
+
+
+def can_run_autopilot_now(cfg: dict[str, Any], usage: dict[str, int], ledger: dict[str, Any]) -> tuple[bool, str]:
+    """Fail-closed daily Reel cap, daily Credit cap, and Flow hard-floor guard."""
+    if usage["reels_24h"] >= cfg["max_reels_per_day"]:
+        return False, f"Daily Reel cap reached ({usage['reels_24h']}/{cfg['max_reels_per_day']} Reels today)"
+    if (usage["credits_24h"] + FLOW_CLIP_COST) > cfg["max_credits_per_day"]:
+        return False, f"Daily credit cap reached ({usage['credits_24h']}/{cfg['max_credits_per_day']} cr today)"
+    bal = int(ledger.get("live_balance") or 0)
+    floor = int(ledger.get("hard_floor_balance") or 0)
+    if bal > 0 and (bal - FLOW_CLIP_COST) < floor:
+        return False, f"Flow hard credit floor guard ({bal} cr <= floor {floor} cr)"
+    return True, "Within daily budget & safety limits"
+
+
+def get_autopilot_status(cfg_file: Path | None = None, log_file: Path | None = None) -> dict[str, Any]:
+    cfg = load_autopilot_config(cfg_file)
+    usage = get_autopilot_today_usage(log_file)
+    now = time.time()
+    next_in = max(0, int(_AP_STATE["next_check_ts"] - now)) if (_AP_STATE["next_check_ts"] > now and cfg["enabled"]) else 0
+    return {
+        "enabled": cfg["enabled"],
+        "running": bool(_AP_STATE["running"]),
+        "stage": _AP_STATE["stage"],
+        "stage_detail": _AP_STATE["stage_detail"],
+        "current_title": _AP_STATE["current_title"],
+        "last_run_ts": _AP_STATE["last_run_ts"],
+        "next_check_in_sec": next_in,
+        "last_output_file": _AP_STATE["last_output_file"],
+        "last_scheduled_for": _AP_STATE["last_scheduled_for"],
+        "last_error": _AP_STATE["last_error"],
+        "usage": usage,
+        "config": cfg,
+        "feed": get_autopilot_log(15, log_file),
+    }
+
+
+def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: bool = False) -> dict[str, Any]:
+    """Full 5-stage Closed-Loop Autopilot: Strategist -> Flow (24cr) -> Video Factory -> Caption -> US Prime-Time Schedule."""
+    def emit(lvl: str, stage: str, msg: str, **kw: Any) -> None:
+        _AP_STATE["stage"] = stage
+        _AP_STATE["stage_detail"] = msg
+        _append_autopilot_log(lvl, stage, msg, **kw)
+        if callable(on_event):
+            try:
+                on_event(lvl, f"[Autopilot] {msg}")
+            except Exception:
+                pass
+
+    cfg = load_autopilot_config()
+    if not cfg["enabled"] and not force:
+        return {"ok": True, "skipped": True, "reason": "Autopilot paused"}
+
+    usage = get_autopilot_today_usage()
+    ledger = block2_ai.inspect_flow_ledger()
+    if not dry_run:
+        ok_cap, cap_reason = can_run_autopilot_now(cfg, usage, ledger)
+        if not ok_cap:
+            _AP_STATE["stage"] = "capped"
+            _AP_STATE["stage_detail"] = cap_reason
+            return {"ok": True, "skipped": True, "reason": cap_reason}
+
+        busy, busy_reason = block3_closer._is_phone_busy_with_chrome_or_locked()
+        if busy:
+            _AP_STATE["stage_detail"] = f"Deferred: {busy_reason}"
+            return {"ok": True, "skipped": True, "reason": busy_reason}
+        if block3_closer.get_auto_status().get("running_sweep") or block4_comments.get_auto_status().get("running_sweep"):
+            _AP_STATE["stage_detail"] = "Deferred: Block 3/4 sweep active"
+            return {"ok": True, "skipped": True, "reason": "Block 3/4 active"}
+
+    if not _AP_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "reason": "Autopilot cycle already running"}
+
+    try:
+        _AP_STATE["running"] = True
+        _AP_STATE["last_error"] = ""
+        _AP_STATE["current_title"] = ""
+
+        # Stage 1: $0 AI Strategist Brief (up to 2 tries to guarantee Flow Pre-Flight PASS)
+        emit("ok", "strategizing", "Stage 1/5: Designing next winning A/B Reel hook from live funnel & winning genes ($0)...")
+        brief = None
+        for _ in range(2):
+            cand = generate_ai_growth_brief()
+            if cand.get("ok") and (cand.get("lint_a") or {}).get("ok"):
+                brief = cand
+                break
+            time.sleep(1.5)
+        if not brief:
+            raise RuntimeError("Strategist could not produce a Flow Pre-Flight PASS hook — 0 credits spent")
+
+        title = brief["title"]
+        arm_a = brief["arm_a_hook"]
+        visual = brief["visual_prompt"]
+        _AP_STATE["current_title"] = title
+        emit("ok", "brief_ready", f"Stage 1 PASS: '{title}' — Hook ({brief['lint_a']['word_count']}w): \"{arm_a}\"")
+
+        # Pick rotated 4K physical jar B-roll + next open US Prime-Time slot
+        srcs = block6_factory.list_source_clips()
+        broll_list = srcs.get("broll") or []
+        broll_pick = broll_list[int(time.time() // 3600) % len(broll_list)] if broll_list else None
+        slots = block7_publisher.next_us_prime_slots()
+        existing_sched = block7_publisher.load_schedule()
+        used_ts = {round(float(x.get("scheduled_ts") or 0)) for x in existing_sched if x.get("status") == "scheduled"}
+        open_slot = next((s for s in slots if round(s["ts"]) not in used_ts), slots[0] if slots else None)
+
+        if dry_run:
+            plan_msg = (
+                f"Dry-Run PASS (0 cr spent): Would generate '{title}' in Flow -> splice 4K B-roll "
+                f"({broll_pick['name'] if broll_pick else 'none'}) -> {cfg['auto_publish_mode']} "
+                f"({open_slot['label'] if open_slot else 'ready_to_post/'})"
+            )
+            emit("ok", "dry_run_done", plan_msg)
+            return {"ok": True, "dry_run": True, "brief": brief, "broll": broll_pick["name"] if broll_pick else "", "slot": open_slot}
+
+        # Stage 2: Google Flow 9:16 Video Generation (24 cr) directly in S20 FE Chrome
+        emit("ok", "generating_flow", f"Stage 2/5: Generating 8s 9:16 video in Google Flow (24 cr) for '{title}'...")
+        fl_start = block2_ai.start_flow_generate_job(spoken_line=arm_a, visual_prompt=visual, role="hook", on_event=on_event)
+        if not fl_start.get("ok"):
+            raise RuntimeError(f"Flow start blocked: {fl_start.get('error')}")
+
+        flow_mp4 = ""
+        for _ in range(90):  # up to 3 minutes
+            time.sleep(2.0)
+            fj = block2_ai.get_flow_job()
+            _AP_STATE["stage_detail"] = f"Stage 2/5 (Flow): {fj.get('stage') or 'Rendering...'}"
+            if not fj.get("running"):
+                if fj.get("state") != "done" or not fj.get("file_path"):
+                    raise RuntimeError(f"Flow generation did not download MP4: {fj.get('error') or fj.get('stage')}")
+                flow_mp4 = str(fj["file_path"])
+                break
+        if not flow_mp4:
+            raise RuntimeError("Flow generation timed out after 3m")
+        emit("ok", "flow_done", f"Stage 2 DONE (-24 cr): Downloaded {Path(flow_mp4).name}", credits_used=FLOW_CLIP_COST)
+
+        # Stage 3: Block 6 On-Phone FFmpeg Video Factory + Cyan Safe-Zone Captions + 4K Jar B-roll + -14 LUFS
+        out_stem = f"SOFIA_Auto_{time.strftime('%m%d_%H%M')}_Bio150"
+        emit("ok", "assembling_reel", f"Stage 3/5: Assembling 1080x1920 Reel + Cyan Captions + 4K Jar ({broll_pick['name'] if broll_pick else 'none'})...")
+        bld = block6_factory.start_build_reel_job(
+            hook_path=flow_mp4,
+            broll_path=broll_pick["path"] if broll_pick else "",
+            broll_sec=cfg["broll_sec"],
+            script_text=arm_a + " El enlace está en mi bio.",
+            output_name=out_stem,
+            normalize_audio=True,
+            on_event=on_event,
+        )
+        if not bld.get("started"):
+            raise RuntimeError(f"Video Factory blocked: {bld.get('error')}")
+
+        final_file = ""
+        for _ in range(90):
+            time.sleep(2.0)
+            bj = block6_factory.collect_block6_status().get("build_job") or {}
+            _AP_STATE["stage_detail"] = f"Stage 3/5 (Factory): {bj.get('stage') or 'Encoding...'}"
+            if not bj.get("running"):
+                if bj.get("state") != "done" or not bj.get("output_file"):
+                    raise RuntimeError(f"Video Factory failed: {bj.get('error')}")
+                if not (bj.get("qa") or {}).get("passed"):
+                    raise RuntimeError(f"Sentinel QA did not pass on {bj.get('output_file')}")
+                final_file = str(bj["output_file"])
+                break
+        if not final_file:
+            raise RuntimeError("Video Factory timed out")
+        _AP_STATE["last_output_file"] = final_file
+
+        # Log experiment in Block 9 ledger
+        create_phone_experiment(
+            title=title,
+            target_bottleneck=brief.get("bottleneck") or "Autopilot",
+            isolated_variable=brief.get("isolated_variable") or title,
+            arm_a_hook=arm_a,
+            arm_b_hook=brief.get("arm_b_hook") or "",
+            visual_prompt=visual,
+            prediction=brief.get("hypothesis") or "",
+        )
+
+        # Stage 4: Draft compliant #ad 0-link Spanish caption ($0)
+        emit("ok", "drafting_caption", f"Stage 4/5: Drafting compliant #ad caption for {final_file} ($0)...")
+        cap_res = block7_publisher.draft_reel_caption_ai(final_file, angle=title)
+        caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else f"{arm_a} Mira el enlace en mi bio #ad #Bienestar #Berberina"
+
+        # Stage 5: Schedule for next US Prime Time (or leave ready_only)
+        sched_label = "ready_to_post/ (Ready Only)"
+        if cfg["auto_publish_mode"] == "schedule_prime" and open_slot:
+            sch = block7_publisher.enqueue_scheduled_reel(final_file, caption, open_slot["ts"])
+            if sch.get("ok"):
+                sched_label = open_slot["label"]
+                _AP_STATE["last_scheduled_for"] = sched_label
+
+        emit(
+            "ok",
+            "completed",
+            f"Autopilot COMPLETE: Built & verified {final_file} (Sentinel PASS) -> {sched_label}",
+            reel_built=True,
+            file_name=final_file,
+            scheduled_for=sched_label,
+        )
+        return {"ok": True, "file": final_file, "scheduled_for": sched_label, "title": title}
+    except Exception as e:
+        msg = str(e)[:220]
+        _AP_STATE["last_error"] = msg
+        emit("warn", "error", f"Autopilot stopped safely: {msg}")
+        return {"ok": False, "error": msg}
+    finally:
+        _AP_STATE["running"] = False
+        _AP_STATE["last_run_ts"] = time.time()
+        _AP_LOCK.release()
+
+
+def autopilot_daemon_loop(on_event: Any = None) -> None:
+    """24/7 capped Autonomous Growth Autopilot daemon (checks every 60m, strictly respects daily Reel & Credit caps)."""
+    for _ in range(90):  # 180s staggered boot delay so Blocks 3/4/8 stabilize first
+        time.sleep(2.0)
+    while True:
+        cfg = load_autopilot_config()
+        if cfg["enabled"]:
+            try:
+                run_autopilot_cycle(on_event=on_event, force=False, dry_run=False)
+            except Exception:
+                pass
+        interval = int(cfg["check_interval_sec"])
+        _AP_STATE["next_check_ts"] = time.time() + interval
+        waited = 0
+        while waited < interval:
+            time.sleep(5.0)
+            waited += 5
+            if not load_autopilot_config()["enabled"]:
+                _AP_STATE["next_check_ts"] = 0.0
+                break
+        while not load_autopilot_config()["enabled"]:
+            time.sleep(5.0)
+
+
+def build_block9_humanized(bneck: dict[str, Any], strat: dict[str, Any], brief: dict[str, Any] | None, ap: dict[str, Any]) -> dict[str, Any]:
     cnt = strat["counts"]
+    ap_cfg = ap["config"]
+    ap_use = ap["usage"]
     c_bn = {
         "chip": "Actionable" if bneck["severity"] == "warn" else "Scaling",
         "level": bneck["severity"],
@@ -369,28 +712,48 @@ def build_block9_humanized(bneck: dict[str, Any], strat: dict[str, Any], brief: 
         "headline": f"{cnt['experiments']} A/B experiments tracking {cnt['variants']} video variants.",
         "detail": "Follows the 75/25 scale-vs-explore rule using real Amazon Lens & Meta retention data.",
     }
-    if brief and brief.get("ok"):
+    if ap["running"]:
         c_ai = {
-            "chip": "Brief Ready",
+            "chip": "Working now",
+            "level": "warn",
+            "headline": f"Autopilot running ({ap['stage']}): {ap['current_title'] or 'Next Reel'}",
+            "detail": ap["stage_detail"],
+        }
+    elif ap["enabled"]:
+        c_ai = {
+            "chip": f"ON · {ap_use['reels_24h']}/{ap_cfg['max_reels_per_day']} Reel",
             "level": "ok",
-            "headline": f"Next A/B ready: {brief.get('title')}",
-            "detail": f"Arm A ({brief.get('lint_a', {}).get('word_count', '?')}w) & Arm B ready to send straight into Block 2 Flow!",
+            "headline": f"Full Autopilot ACTIVE ({ap_use['reels_24h']}/{ap_cfg['max_reels_per_day']} Reels · {ap_use['credits_24h']}/{ap_cfg['max_credits_per_day']} cr today).",
+            "detail": ap["stage_detail"] or f"Mode: {ap_cfg['auto_publish_mode']} · You can change daily caps anytime.",
         }
     else:
         c_ai = {
-            "chip": "$0 AI Ready",
-            "level": "ok",
-            "headline": "Tap Generate Next A/B Brief ($0) to design your next winning Reel test.",
-            "detail": "Auto-enforces winning genes, blocks blacklisted patterns, and pre-lints for Google Flow.",
+            "chip": "Paused",
+            "level": "warn",
+            "headline": "Full Autopilot paused — manual Strategist mode.",
+            "detail": "Tap Start Full Autopilot to run Strategist -> Flow -> Factory -> Schedule automatically.",
         }
 
+    if ap["running"]:
+        level, badge = "warn", "Autopilot Building Reel..."
+        verdict = f"Autopilot active: {ap['stage_detail']}"
+        explain = f"Daily cap: {ap_use['reels_24h']}/{ap_cfg['max_reels_per_day']} Reels · {ap_use['credits_24h']}/{ap_cfg['max_credits_per_day']} cr · Live activity feed updated below."
+    elif ap["enabled"]:
+        level, badge = "ok", f"Autopilot ON ({ap_use['reels_24h']}/{ap_cfg['max_reels_per_day']} today)"
+        verdict = f"Full Autopilot ON — targeting: {bneck['label']}"
+        explain = f"Cap: max {ap_cfg['max_reels_per_day']} Reel(s) & {ap_cfg['max_credits_per_day']} cr/day · Mode: {'US Prime-Time Schedule' if ap_cfg['auto_publish_mode'] == 'schedule_prime' else 'Ready Queue Only'}."
+    else:
+        level, badge = bneck["severity"], f"{cnt['winning_genes']} Winning Genes"
+        verdict = f"#1 Growth Lever right now: {bneck['label']}"
+        explain = bneck["action"]
+
     return {
-        "level": bneck["severity"],
-        "badge": f"{cnt['winning_genes']} Winning Genes",
-        "verdict": f"#1 Growth Lever right now: {bneck['label']}",
-        "explain": bneck["action"],
+        "level": level,
+        "badge": badge,
+        "verdict": verdict,
+        "explain": explain,
         "cards": {"bottleneck": c_bn, "genes": c_genes, "experiments": c_exps, "brief": c_ai},
-        "footer": f"Experiments: {cnt['experiments']} · Winning Genes: {cnt['winning_genes']} · Blacklisted: {cnt['blacklisted_genes']} · $0 Strategist",
+        "footer": f"Autopilot {'ON' if ap['enabled'] else 'PAUSED'} · Today {ap_use['reels_24h']}/{ap_cfg['max_reels_per_day']} Reels ({ap_use['credits_24h']}/{ap_cfg['max_credits_per_day']} cr) · {cnt['winning_genes']} Winning Genes",
     }
 
 
@@ -399,6 +762,7 @@ def collect_block9_status() -> dict[str, Any]:
     bneck = diagnose_bottleneck(b8["funnel"])
     strat = load_strategy_state()
     brief = _read_json(LAST_BRIEF_FILE, None)
+    ap = get_autopilot_status()
     return {
         "ok": True,
         "block": 9,
@@ -408,5 +772,6 @@ def collect_block9_status() -> dict[str, Any]:
         "genes": strat["genes"],
         "experiments": strat["experiments"][:15],
         "last_brief": brief,
-        "humanized": build_block9_humanized(bneck, strat, brief),
+        "autopilot": ap,
+        "humanized": build_block9_humanized(bneck, strat, brief, ap),
     }

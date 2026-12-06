@@ -3307,6 +3307,7 @@
     const genes = b9.genes || { winning: [], blacklisted: [] };
     const exps = b9.experiments || [];
     const br = b9.last_brief;
+    const ap = b9.autopilot || { enabled: true, running: false, stage: 'idle', stage_detail: '', usage: { reels_24h: 0, credits_24h: 0 }, config: { max_reels_per_day: 1, max_credits_per_day: 24, auto_publish_mode: 'schedule_prime' }, feed: [] };
 
     // Easy Peek Hero
     document.getElementById('b9-peek-hero').className = `peek-hero ${h.level}`;
@@ -3316,6 +3317,69 @@
     document.getElementById('b9-peek-verdict').textContent = h.verdict;
     document.getElementById('b9-peek-explain').textContent = h.explain;
     document.getElementById('b9-peek-footer').textContent = h.footer;
+
+    // Autopilot controls & live activity feed
+    const apOn = Boolean(ap.enabled);
+    const pToggle = document.getElementById('b9-peek-ap-toggle');
+    const cToggle = document.getElementById('b9-ctrl-ap-toggle');
+    if (pToggle) {
+      pToggle.textContent = apOn ? 'Pause Full Autopilot' : 'Start Full Autopilot';
+      pToggle.className = apOn ? 'btn btn-danger btn-lg' : 'btn btn-primary btn-lg';
+    }
+    if (cToggle) {
+      cToggle.textContent = apOn ? 'Pause Autopilot' : 'Start Autopilot';
+      cToggle.className = apOn ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
+    }
+    const capTxt = `${ap.usage?.reels_24h || 0}/${ap.config?.max_reels_per_day || 1} Reels · ${ap.usage?.credits_24h || 0}/${ap.config?.max_credits_per_day || 24} cr`;
+    const capChip = document.getElementById('b9-peek-cap-chip');
+    if (capChip) capChip.textContent = capTxt;
+    const pFeedSub = document.getElementById('b9-peek-feed-sub');
+    if (pFeedSub) pFeedSub.textContent = ap.stage_detail || 'Standing by';
+
+    const stLine = document.getElementById('b9-ap-status-line');
+    if (stLine) {
+      stLine.textContent = ap.running
+        ? `RUNNING (${ap.stage}): ${ap.stage_detail}`
+        : apOn
+        ? `ACTIVE 24/7 · Used today: ${capTxt} · ${ap.stage_detail || 'Standing by'}`
+        : `PAUSED · Used today: ${capTxt}`;
+    }
+    const rSel = document.getElementById('b9-ap-max-reels');
+    const cSel = document.getElementById('b9-ap-max-cr');
+    const mSel = document.getElementById('b9-ap-mode');
+    if (rSel && document.activeElement !== rSel) rSel.value = String(ap.config?.max_reels_per_day || 1);
+    if (cSel && document.activeElement !== cSel) cSel.value = String(ap.config?.max_credits_per_day || 24);
+    if (mSel && document.activeElement !== mSel) mSel.value = ap.config?.auto_publish_mode || 'schedule_prime';
+    const runBtn = document.getElementById('b9-btn-ap-run');
+    const dryBtn = document.getElementById('b9-btn-ap-dry');
+    if (runBtn) runBtn.disabled = Boolean(ap.running);
+    if (dryBtn) dryBtn.disabled = Boolean(ap.running);
+
+    const renderFeed = (ulId, maxItems) => {
+      const ul = document.getElementById(ulId);
+      if (!ul) return;
+      ul.innerHTML = '';
+      const feed = ap.feed || [];
+      if (!feed.length) {
+        const li = document.createElement('li');
+        li.className = 'log-entry';
+        li.innerHTML = '<span class="log-time">--:--</span><span class="log-lvl-ok">[READY]</span><span>Autopilot armed — waiting for first cycle (or tap Dry-Run / Run 1 Cycle).</span>';
+        ul.appendChild(li);
+        return;
+      }
+      for (const ev of feed.slice(0, maxItems)) {
+        const li = document.createElement('li');
+        li.className = 'log-entry';
+        const cls = ev.level === 'fault' ? 'log-lvl-fault' : ev.level === 'warn' ? 'log-lvl-warn' : 'log-lvl-ok';
+        li.innerHTML = `<span class="log-time"></span><span class="${cls}"></span><span></span>`;
+        li.children[0].textContent = ev.time || '--:--';
+        li.children[1].textContent = `[${(ev.stage || 'auto').toUpperCase()}]`;
+        li.children[2].textContent = ev.message || '';
+        ul.appendChild(li);
+      }
+    };
+    renderFeed('b9-peek-feed-list', 5);
+    renderFeed('b9-ctrl-feed-list', 10);
 
     for (const k of ['bottleneck', 'genes', 'experiments', 'brief']) {
       const c = h.cards[k];
@@ -3472,6 +3536,56 @@
     }
   }
 
+  async function saveBlock9Autopilot(updates) {
+    try {
+      const res = await api('POST', 'api/v1/block9/autopilot-config', updates);
+      renderBlock9(res.block9);
+      const c = res.config;
+      notify(`Autopilot ${c.enabled ? 'ON' : 'PAUSED'} · Cap: ${c.max_reels_per_day} Reel(s) & ${c.max_credits_per_day} cr/day`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Autopilot error: ${err.message}`);
+    }
+  }
+
+  const toggleAp = () => saveBlock9Autopilot({ enabled: !Boolean(latestBlock9?.autopilot?.enabled) });
+  document.getElementById('b9-peek-ap-toggle')?.addEventListener('click', toggleAp);
+  document.getElementById('b9-ctrl-ap-toggle')?.addEventListener('click', toggleAp);
+  const saveCaps = () => saveBlock9Autopilot({
+    max_reels_per_day: Number(document.getElementById('b9-ap-max-reels')?.value || 1),
+    max_credits_per_day: Number(document.getElementById('b9-ap-max-cr')?.value || 24),
+    auto_publish_mode: document.getElementById('b9-ap-mode')?.value || 'schedule_prime',
+  });
+  document.getElementById('b9-ap-max-reels')?.addEventListener('change', saveCaps);
+  document.getElementById('b9-ap-max-cr')?.addEventListener('change', saveCaps);
+  document.getElementById('b9-ap-mode')?.addEventListener('change', saveCaps);
+
+  document.getElementById('b9-btn-ap-dry')?.addEventListener('click', async () => {
+    try {
+      const res = await api('POST', 'api/v1/block9/autopilot-run', { dry_run: true });
+      renderBlock9(res.block9);
+      notify('Running 0-credit Autopilot Dry-Run Plan...');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Dry-run error: ${err.message}`);
+    }
+  });
+
+  document.getElementById('b9-btn-ap-run')?.addEventListener('click', () => {
+    openConfirm(
+      'Run 1 Full Autopilot Reel Cycle (24 cr)?',
+      'Will design a Flow-linted hook ($0), generate 8s 9:16 video in Google Flow (24 cr), assemble 1080×1920 Reel + 4K Jar B-roll + Cyan Captions (-14 LUFS), and enqueue according to your After Build setting.',
+      'Run Autopilot Cycle',
+      async () => {
+        try {
+          const res = await api('POST', 'api/v1/block9/autopilot-run', { dry_run: false });
+          renderBlock9(res.block9);
+          notify('Full Autopilot cycle started — watch Live Feed!');
+        } catch (err) {
+          if (err.message !== 'AUTH_REQUIRED') notify(`Autopilot error: ${err.message}`);
+        }
+      }
+    );
+  });
+
   document.getElementById('b9-peek-gen-brief')?.addEventListener('click', (e) => runBlock9Brief(e.currentTarget));
   document.getElementById('b9-ctrl-gen-brief')?.addEventListener('click', (e) => runBlock9Brief(e.currentTarget));
   document.getElementById('b9-peek-refresh')?.addEventListener('click', () => refreshBlock9(false));
@@ -3509,7 +3623,7 @@
         if (activeBlock === 6 || latestBlock6?.build_job?.running) refreshBlock6(true);
         if (activeBlock === 7 || latestBlock7?.publish_job?.running) refreshBlock7(true);
         if (activeBlock === 8) refreshBlock8(true);
-        if (activeBlock === 9) refreshBlock9(true);
+        if (activeBlock === 9 || latestBlock9?.autopilot?.running) refreshBlock9(true);
       }
     }, 6000);
   }

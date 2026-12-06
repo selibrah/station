@@ -642,6 +642,37 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertIn("Costco", parsed["arm_a_hook"])
         self.assertIn("Walmart", parsed["arm_b_hook"])
 
+        # Autopilot user-editable caps & fail-closed budget enforcement
+        ap_cfg = block9_strategist.save_autopilot_config(
+            {"enabled": True, "max_reels_per_day": 9, "max_credits_per_day": 500, "auto_publish_mode": "schedule_prime"},
+            cfg_file=tmp / "ap.json",
+        )
+        self.assertEqual(ap_cfg["max_reels_per_day"], 3)     # clamped safe max 3
+        self.assertEqual(ap_cfg["max_credits_per_day"], 120) # clamped safe max 120
+
+        ok1, _ = block9_strategist.can_run_autopilot_now(
+            {"max_reels_per_day": 1, "max_credits_per_day": 24},
+            {"reels_24h": 0, "credits_24h": 0},
+            {"live_balance": 23900, "hard_floor_balance": 20000},
+        )
+        self.assertTrue(ok1)
+
+        ok_reel_cap, reason1 = block9_strategist.can_run_autopilot_now(
+            {"max_reels_per_day": 1, "max_credits_per_day": 48},
+            {"reels_24h": 1, "credits_24h": 24},
+            {"live_balance": 23900, "hard_floor_balance": 20000},
+        )
+        self.assertFalse(ok_reel_cap)
+        self.assertIn("Reel cap", reason1)
+
+        ok_cr_cap, reason2 = block9_strategist.can_run_autopilot_now(
+            {"max_reels_per_day": 3, "max_credits_per_day": 24},
+            {"reels_24h": 0, "credits_24h": 24},
+            {"live_balance": 23900, "hard_floor_balance": 20000},
+        )
+        self.assertFalse(ok_cr_cap)
+        self.assertIn("credit cap", reason2)
+
 
 if __name__ == "__main__":
     unittest.main()

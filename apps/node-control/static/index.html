@@ -2217,9 +2217,22 @@
               <p class="peek-explain" id="b9-peek-explain">Combines 81 creative genes, 10 A/B experiments, Clientele DNA, and live Amazon Lens sales to guide your next winning Reel.</p>
             </div>
             <div class="peek-cta-stack">
-              <button type="button" class="btn btn-primary btn-lg" id="b9-peek-gen-brief">Generate Next A/B Brief ($0)</button>
-              <button type="button" class="btn" id="b9-peek-open-control">Open Experiments &amp; Genes</button>
+              <button type="button" class="btn btn-danger btn-lg" id="b9-peek-ap-toggle">Pause Full Autopilot</button>
+              <button type="button" class="btn" id="b9-peek-gen-brief">Generate A/B Brief ($0)</button>
+              <button type="button" class="btn btn-sm" id="b9-peek-open-control">Caps &amp; Activity Feed</button>
             </div>
+          </section>
+
+          <!-- Easy Peek Live Autopilot Feed (keeps you 100% aware of every move) -->
+          <section class="panel" id="b9-peek-feed-panel" aria-live="polite">
+            <div class="panel-head">
+              <div>
+                <h2>Autopilot Live Feed (What your phone is doing)</h2>
+                <span class="panel-sub" id="b9-peek-feed-sub">Full closed loop: Strategist -> Flow -> Video Factory -> US Prime-Time Schedule</span>
+              </div>
+              <span class="state-chip ok" id="b9-peek-cap-chip">0/1 Reels · 0/24 cr</span>
+            </div>
+            <ul class="log-list" id="b9-peek-feed-list"></ul>
           </section>
 
           <!-- Easy Peek Generated A/B Brief Card -->
@@ -2303,6 +2316,50 @@
 
         <!-- BLOCK 9: FULL CONTROL & QUICK FIX -->
         <div id="panel-b9-control" class="control-wrap" hidden>
+          <!-- Full Autopilot Control & Editable Daily Budget Caps -->
+          <section class="panel" aria-labelledby="b9-ap-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b9-ap-heading">Full Autonomous Growth Autopilot (User-Controlled Caps)</h2>
+                <span class="panel-sub" id="b9-ap-status-line">Checking Autopilot state...</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm" id="b9-btn-ap-dry">Dry-Run Plan (0 cr)</button>
+                <button type="button" class="btn btn-sm btn-primary" id="b9-btn-ap-run">Run 1 Reel Cycle (24 cr)</button>
+                <button type="button" class="btn btn-sm btn-danger" id="b9-ctrl-ap-toggle">Pause Autopilot</button>
+              </div>
+            </div>
+            <div class="tool-body" style="gap:10px">
+              <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+                <label class="field-label" style="margin:0;display:flex;align-items:center;gap:6px">
+                  Max Reels/day
+                  <select id="b9-ap-max-reels" class="field-select">
+                    <option value="1" selected>1 Reel / day (Safe)</option>
+                    <option value="2">2 Reels / day</option>
+                    <option value="3">3 Reels / day (Max)</option>
+                  </select>
+                </label>
+                <label class="field-label" style="margin:0;display:flex;align-items:center;gap:6px">
+                  Max Flow Credits/day
+                  <select id="b9-ap-max-cr" class="field-select">
+                    <option value="24" selected>24 cr / day (1 clip)</option>
+                    <option value="48">48 cr / day (2 clips)</option>
+                    <option value="72">72 cr / day (3 clips)</option>
+                    <option value="96">96 cr / day (4 clips)</option>
+                  </select>
+                </label>
+                <label class="field-label" style="margin:0;display:flex;align-items:center;gap:6px">
+                  After Build
+                  <select id="b9-ap-mode" class="field-select">
+                    <option value="schedule_prime" selected>Auto-Schedule US Prime Time</option>
+                    <option value="ready_only">Save to Ready Queue Only</option>
+                  </select>
+                </label>
+              </div>
+              <ul class="log-list" id="b9-ctrl-feed-list"></ul>
+            </div>
+          </section>
+
           <!-- 4 Calibrated Vitals -->
           <section class="vitals-grid" aria-label="Growth Strategist vitals">
             <article class="vital-box">
