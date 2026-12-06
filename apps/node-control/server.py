@@ -605,14 +605,14 @@ def probe_all_services() -> tuple[list[dict[str, Any]], dict[str, Any]]:
         },
         {
             "id": "monitor",
-            "name": "Rootation Monitor API",
-            "role": "Legacy monitor + closer lock",
+            "name": "Legacy Monitor (:8787)",
+            "role": "Retired — consolidated into :19840",
             "endpoint": "127.0.0.1:8787",
-            "state": "ok" if (mon_ok and mon_code == 200) else "fault",
-            "label": "Running" if (mon_ok and mon_code == 200) else "Stopped",
-            "metric": f"HTTP {mon_code or 'ERR'} · {mon_ms} ms",
-            "latency_ms": mon_ms,
-            "restartable": True,
+            "state": "warn" if (mon_ok and mon_code == 200) else "ok",
+            "label": "Legacy Active" if (mon_ok and mon_code == 200) else "Retired (in :19840)",
+            "metric": f"HTTP {mon_code} ({mon_ms} ms)" if (mon_ok and mon_code == 200) else "Consolidated cleanly",
+            "latency_ms": mon_ms if (mon_ok and mon_code == 200) else 0.0,
+            "restartable": False,
         },
         {
             "id": "tailscale",
@@ -1017,9 +1017,9 @@ def action_auto_heal() -> dict[str, Any]:
 
 def action_restart_stack() -> dict[str, Any]:
     results = {}
-    for sid in ("mcp_gateway", "pocket_ai", "monitor"):
+    for sid in ("mcp_gateway", "pocket_ai"):
         results[sid] = action_restart_service(sid)
-    append_event("ok", "Restarted Termux daemon stack (MCP Gateway, Pocket AI, Monitor)")
+    append_event("ok", "Restarted Termux daemon stack (MCP Gateway, Pocket AI)")
     return {"ok": True, "results": results}
 
 
@@ -1080,7 +1080,7 @@ def watchdog_loop() -> None:
                 streaks = _WATCHDOG_STATE["service_fail_streaks"]
                 for svc in services:
                     sid = svc["id"]
-                    if not svc["restartable"] or sid == "brave":
+                    if not svc["restartable"] or sid in ("brave", "monitor"):
                         continue
                     if svc["state"] == "fault":
                         streaks[sid] = streaks.get(sid, 0) + 1
