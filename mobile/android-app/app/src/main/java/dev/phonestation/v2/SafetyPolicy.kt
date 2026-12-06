@@ -60,7 +60,7 @@ object SafetyPolicy {
     )
 
     private val CHECKOUT_SCREEN_REGEX = Regex(
-        "(?i)\\b(cvv|cvc|card number|3d.?secure|netcetera|billing address|payment method|total to pay|apple pay|google pay|expiry date)\\b"
+        "(?i)\\b(cvv|cvc|card number|3d.?secure|netcetera|billing address|payment methods?|total amount to pay|amount to pay|total to pay|credit cards?|apple pay|google pay|expiry date|montant à payer|carte bancaire|cmi)\\b"
     )
 
     private val CARD_CANDIDATE_REGEX = Regex("(?<!\\d)(?:\\d[ -]?){13,19}(?!\\d)")

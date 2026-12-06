@@ -59,6 +59,8 @@ class LocalHttpServer(
             "snapshot" -> handleSnapshot()
             "screenshot" -> handleScreenshot()
             "act" -> handleAct(params)
+            "volume" -> VolumeController.handleVolume(context, params)
+            "ota_update" -> OtaUpdater.startUpdate(context, wsClient, params)
             "deep_link", "open_preset" -> {
                 val preset = params.optString("preset", "")
                 val allowed = parseAllowedPackages(params)
@@ -148,6 +150,20 @@ class LocalHttpServer(
             return handleAct(req)
         }
 
+        if ((method == "GET" || method == "POST") && path == "/volume") {
+            val req = try { JSONObject(bodyStr.ifBlank { "{}" }) } catch (_: Exception) {
+                return 400 to JSONObject().put("ok", false).put("error", "Invalid JSON")
+            }
+            return VolumeController.handleVolume(context, req)
+        }
+
+        if (method == "POST" && path == "/ota_update") {
+            val req = try { JSONObject(bodyStr.ifBlank { "{}" }) } catch (_: Exception) {
+                return 400 to JSONObject().put("ok", false).put("error", "Invalid JSON")
+            }
+            return OtaUpdater.startUpdate(context, wsClient, req)
+        }
+
         return 404 to JSONObject().put("ok", false).put("error", "Unknown endpoint $method $path")
     }
 
@@ -155,9 +171,20 @@ class LocalHttpServer(
         val svc = StationAccessibilityService.instance.get()
         val mem = Debug.MemoryInfo()
         Debug.getMemoryInfo(mem)
+        val pkgInfo = try {
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        } catch (_: Exception) { null }
+        val verName = pkgInfo?.versionName ?: "0.3.1-ota"
+        val verCode = pkgInfo?.longVersionCode ?: 4L
+        val installerPkg = OtaUpdater.installerPackageName(context)
         return 200 to JSONObject().apply {
             put("ok", true)
-            put("version", "0.3.0-selfheal")
+            put("version", verName)
+            put("version_code", verCode)
+            put("installer_package", installerPkg)
+            put("ota_ready", OtaUpdater.canRequestInstalls(context))
+            put("ota_unattended_eligible", installerPkg == context.packageName && OtaUpdater.canRequestInstalls(context))
+            put("ota_last", OtaUpdater.lastStatusJson(context))
             put("device_id", "SM-G781B-RFCR708JM5A")
             put("a11y_connected", svc != null)
             put("ws_connected", wsClient.isConnected())

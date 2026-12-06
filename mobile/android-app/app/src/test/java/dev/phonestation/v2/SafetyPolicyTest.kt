@@ -84,4 +84,30 @@ class SafetyPolicyTest {
         assertEquals(PolicyVerdict.REQUIRE_BIOMETRIC, unlabeledCheckout.verdict)
         assertEquals("CHECKOUT_UNLABELED_CTA_GATE", unlabeledCheckout.code)
     }
+
+    @Test
+    fun detectsOncfAndCmiCheckoutWording() {
+        assertTrue(SafetyPolicy.isCheckoutScreen("Total amount to pay 50 DH · Payment methods · Credit cards"))
+        assertTrue(SafetyPolicy.isCheckoutScreen("Montant à payer 120 MAD via CMI"))
+        assertFalse(SafetyPolicy.isCheckoutScreen("CASA VOYAGEURS -> RABAT VILLE · 06:40"))
+    }
+
+    @Test
+    fun volumePercentMappingClampsCleanly() {
+        assertEquals(0, VolumeController.percentToIndex(0, 0, 15))
+        assertEquals(15, VolumeController.percentToIndex(100, 0, 15))
+        assertEquals(15, VolumeController.percentToIndex(150, 0, 15))
+        assertEquals(8, VolumeController.percentToIndex(50, 0, 15))
+        assertEquals(100, VolumeController.indexToPercent(15, 0, 15))
+        assertEquals(0, VolumeController.indexToPercent(0, 0, 15))
+    }
+
+    @Test
+    fun otaUpdaterPinsExactGatewayHostAndHttps() {
+        val gw = "wss://jazolino.taile2f93c.ts.net/phone-station/ws/device"
+        assertTrue(OtaUpdater.isAllowedOtaUrl("https://jazolino.taile2f93c.ts.net/phone-station/ota/latest.apk", gw))
+        assertFalse(OtaUpdater.isAllowedOtaUrl("http://jazolino.taile2f93c.ts.net/phone-station/ota/latest.apk", gw))
+        assertFalse(OtaUpdater.isAllowedOtaUrl("https://evil.example.com/app.apk", gw))
+        assertTrue(OtaUpdater.isAllowedOtaUrl("http://127.0.0.1:19829/ota/latest.apk", "ws://127.0.0.1:19829/ws/device"))
+    }
 }

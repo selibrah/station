@@ -22,6 +22,26 @@ const BASE_PATH = (process.env.BASE_PATH || "").replace(/\/+$/, "");
 const REQUIRE_AUTH = process.env.REQUIRE_AUTH !== "0";
 const MAC_STATION_BASE = process.env.MAC_STATION_BASE || "http://127.0.0.1:19826";
 const MAC_TOKEN_PATH = process.env.MAC_TOKEN_PATH || path.join(process.env.HOME || "/Users/rocket", ".flossi", "station.token");
+const OTA_APK_PATH =
+  process.env.OTA_APK_PATH ||
+  path.join(__dirname, "..", "android-app", "app", "build", "outputs", "apk", "debug", "app-debug.apk");
+const PUBLIC_CANONICAL_BASE = `${(process.env.PUBLIC_URL || "https://jazolino.taile2f93c.ts.net").replace(/\/+$/, "")}${BASE_PATH}`;
+
+function getOtaApkInfo() {
+  if (!fs.existsSync(OTA_APK_PATH)) {
+    return { exists: false, path: OTA_APK_PATH };
+  }
+  const st = fs.statSync(OTA_APK_PATH);
+  const buf = fs.readFileSync(OTA_APK_PATH);
+  const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+  return {
+    exists: true,
+    path: OTA_APK_PATH,
+    bytes: st.size,
+    sha256,
+    mtime_iso: st.mtime.toISOString(),
+  };
+}
 
 const STATE_DIR = process.env.STATE_DIR || path.join(__dirname, "state");
 fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
@@ -506,6 +526,27 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {} },
   },
   {
+    name: "phone_volume",
+    description: "Get or set Android phone volume wirelessly via AudioManager (0-100%, delta, or mute/unmute across media, ring, notification, alarm, call streams). Call with no arguments to inspect all current levels.",
+    annotations: { title: "Phone Volume Control", readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        stream: { type: "string", enum: ["media", "ring", "notification", "alarm", "call", "system"], description: "Audio stream (default: media)." },
+        percent: { type: "number", description: "Target volume percentage 0..100." },
+        delta: { type: "number", description: "Relative volume change in percent (-100..100)." },
+        mute: { type: "boolean", description: "Mute (true) or unmute (false) the stream." },
+        show_ui: { type: "boolean", description: "Display native Android volume slider overlay (default: true)." },
+      },
+    },
+  },
+  {
+    name: "phone_ota_update",
+    description: "Trigger an authenticated, SHA-256-verified remote OTA self-update of the Phone Station v2 APK over HTTPS (zero USB cable). Stages the latest built APK via Android PackageInstaller.",
+    annotations: { title: "Phone Remote OTA Update", readOnlyHint: false },
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "mac_station_status",
     description: "Check live status, tabs, and windows of Mac Desktop Chrome via local Station v0.5.0 (hybrid companion).",
     annotations: { title: "Mac Chrome Status", readOnlyHint: true },
@@ -617,6 +658,21 @@ async function dispatchTool(name, args, callerId) {
       return toolText(res, !res.ok);
     }
 
+    if (name === "phone_volume") {
+      const res = await callPhoneRpc("volume", args || {}, 10_000);
+      return toolText(res, !res.ok);
+    }
+
+    if (name === "phone_ota_update") {
+      const info = getOtaApkInfo();
+      if (!info.exists) {
+        return toolText({ ok: false, error: `OTA APK not found at ${info.path}. Build with ./gradlew assembleDebug first.` }, true);
+      }
+      const url = `${PUBLIC_CANONICAL_BASE}/ota/latest.apk`;
+      const res = await callPhoneRpc("ota_update", { url, sha256: info.sha256, bytes: info.bytes }, 60_000);
+      return toolText({ ...res, apk_mtime_iso: info.mtime_iso, ota_url: url }, !res.ok);
+    }
+
     // ---- Hybrid Mac Station v0.5.0 Tools ----
     if (name === "mac_station_status") {
       const doc = await callMacStation("/doctor", "GET");
@@ -661,7 +717,7 @@ async function handleMcpRpc(msg, sessionId, principalId) {
       result: {
         protocolVersion: negotiated,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "Phone Station v2", version: "0.2.0" },
+        serverInfo: { name: "Phone Station v2", version: "0.3.1" },
         instructions:
           "Phone Station drives the user's real Android phone (Samsung Galaxy S20 FE 5G) and optionally companion Mac Desktop Chrome (Station v0.5.0). Workflow: 1) Prefer phone_open_deep_link (e.g. preset='flights' with origin/destination/date, or 'glovo'/'ryanair') over clicking through home screens. 2) Call phone_snapshot for compact @e1..@eN refs and phone_act to tap/type/scroll. Always pass task_allowed_packages for prompt-injection containment. 3) Irreversible Pay/Confirm/Transfer actions are hardware-gated by Android BiometricPrompt; never bypass CAPTCHAs or financial denylists.",
       },
@@ -726,17 +782,52 @@ const server = http.createServer(async (req, res) => {
 
   // Public health check
   if (req.method === "GET" && (pathname === "/health" || pathname === "/")) {
+    const ota = getOtaApkInfo();
     sendJson(res, 200, {
       ok: true,
       service: "Phone Station MCP Gateway",
-      version: "0.2.0",
+      version: "0.3.1",
       mcp_url: `${publicBase}/mcp`,
       ws_url: `${publicBase.replace(/^http/, "ws")}/ws/device`,
+      ota_ready: ota.exists,
+      ota_sha256: ota.exists ? ota.sha256 : null,
       connected_phones: [...connectedDevices.keys()],
       oauth_clients: oauth.clients.size,
       oauth_tokens: oauth.tokens.size,
       active_lease: activePhoneLease,
     });
+    return;
+  }
+
+  // Authenticated OTA APK endpoints (device-token protected)
+  if (req.method === "GET" && (pathname === "/ota/manifest.json" || pathname === "/ota/latest.apk")) {
+    const devTok = (req.headers["x-device-token"] || "").toString().trim();
+    if (!constantTimeEqual(devTok, DEVICE_TOKEN)) {
+      sendJson(res, 401, { ok: false, error: "Unauthorized device token" });
+      return;
+    }
+    const info = getOtaApkInfo();
+    if (!info.exists) {
+      sendJson(res, 404, { ok: false, error: "OTA APK not built yet" });
+      return;
+    }
+    if (pathname === "/ota/manifest.json") {
+      sendJson(res, 200, {
+        ok: true,
+        bytes: info.bytes,
+        sha256: info.sha256,
+        mtime_iso: info.mtime_iso,
+        apk_url: `${PUBLIC_CANONICAL_BASE}/ota/latest.apk`,
+      });
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": "application/vnd.android.package-archive",
+      "Content-Length": String(info.bytes),
+      "X-Apk-Sha256": info.sha256,
+      "Cache-Control": "no-store",
+    });
+    fs.createReadStream(info.path).pipe(res);
     return;
   }
 

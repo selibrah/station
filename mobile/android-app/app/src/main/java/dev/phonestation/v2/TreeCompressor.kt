@@ -175,6 +175,7 @@ object TreeCompressor {
                 cls.contains("Button", true) -> "button"
                 cls.contains("CheckBox", true) -> "checkbox"
                 cls.contains("Switch", true) || cls.contains("Toggle", true) -> "switch"
+                cls.contains("SeekBar", true) || cls.contains("Slider", true) || node.rangeInfo != null -> "slider"
                 cls.contains("WebView", true) -> "webview"
                 cls.contains("RecyclerView", true) || cls.contains("ListView", true) || cls.contains("ScrollView", true) -> "list"
                 cls.contains("Image", true) -> "image"
@@ -211,9 +212,18 @@ object TreeCompressor {
             redactedTotal += redOwn.count
             var label = clean(redOwn.text)
 
-            val interactive = isClickable || isEditable || node.isCheckable
+            val isSlider = (node.className?.toString()?.let { it.contains("SeekBar", true) || it.contains("Slider", true) } == true) ||
+                node.rangeInfo != null
+            val interactive = isClickable || isEditable || node.isCheckable || isSlider
             if (interactive && label.isEmpty()) {
                 label = collectDescendantText(node)
+            }
+            if (isSlider) {
+                val ri = node.rangeInfo
+                if (ri != null) {
+                    val rangeStr = "${ri.current.toInt()}/${ri.max.toInt()}"
+                    label = if (label.isEmpty()) rangeStr else "$label ($rangeStr)"
+                }
             }
 
             val include = validBox && (interactive || (label.isNotEmpty() && !node.isScrollable))
