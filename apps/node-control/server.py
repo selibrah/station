@@ -40,9 +40,10 @@ import block4_comments
 import block5_links
 import block6_factory
 import block7_publisher
+import block8_insights
 import buyer_memory
 
-APP_VERSION = "1.8.0-block7-publisher"
+APP_VERSION = "1.9.0-block8-insights"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1121,7 +1122,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7]})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7, 8]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1170,6 +1171,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, block7_publisher.collect_block7_status())
+            return
+        if path == "/api/v1/block8/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block8_insights.collect_block8_status())
             return
         if path == "/api/v1/block6/thumb":
             if not self._require_auth():
@@ -1576,6 +1582,26 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             append_event("warn" if saved["scheduler_paused"] else "ok", f"Block 7 US Prime-Time Scheduler {'PAUSED' if saved['scheduler_paused'] else 'ACTIVE'}")
             self._send_json(HTTPStatus.OK, {"config": saved, "block7": block7_publisher.collect_block7_status()})
             return
+        if path == "/api/v1/block8/sync-all":
+            res = block8_insights.sync_all_telemetry(
+                include_meta=bool(body.get("include_meta", True)),
+                include_linktwin=bool(body.get("include_linktwin", True)),
+                on_event=append_event,
+            )
+            self._send_json(HTTPStatus.OK, {"result": res, "block8": block8_insights.collect_block8_status()})
+            return
+        if path == "/api/v1/block8/push-lens":
+            res = block8_insights.push_lens_earnings_update(
+                lens_window=str(body.get("lens_window") or "Last 30 days"),
+                lens_earnings=body.get("lens_earnings") if isinstance(body.get("lens_earnings"), dict) else {},
+            )
+            self._send_json(HTTPStatus.OK, {"result": res, "block8": block8_insights.collect_block8_status()})
+            return
+        if path == "/api/v1/block8/toggle-auto":
+            saved = block8_insights.save_config({"auto_sync_enabled": bool(body.get("enabled", True))})
+            append_event("ok", f"Block 8 3h Telemetry Auto-Sync {'ENABLED' if saved['auto_sync_enabled'] else 'PAUSED'}")
+            self._send_json(HTTPStatus.OK, {"config": saved, "block8": block8_insights.collect_block8_status()})
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
 
@@ -1682,6 +1708,13 @@ def main() -> None:
             name="block7-auto-publisher",
         )
         t_b7.start()
+        t_b8 = threading.Thread(
+            target=block8_insights.auto_telemetry_daemon_loop,
+            kwargs={"on_event": append_event},
+            daemon=True,
+            name="block8-auto-telemetry",
+        )
+        t_b8.start()
 
     server = ThreadingHTTPServer((HOST, PORT), NodeControlHandler)
     print(f"[node-control] listening on http://{HOST}:{PORT} (node={NODE_NAME}, page={NODE_PAGE_NAME})", flush=True)

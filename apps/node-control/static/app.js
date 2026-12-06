@@ -24,6 +24,7 @@
   let latestBlock5 = null;
   let latestBlock6 = null;
   let latestBlock7 = null;
+  let latestBlock8 = null;
   let b6PreviewBeats = [];
   let b5FilterMode = 'sofia';
   let lastGeneratedDnaHook = null;
@@ -146,7 +147,7 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..7)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..8)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
@@ -159,6 +160,7 @@
     document.getElementById('block-5-view').hidden = activeBlock !== 5;
     document.getElementById('block-6-view').hidden = activeBlock !== 6;
     document.getElementById('block-7-view').hidden = activeBlock !== 7;
+    document.getElementById('block-8-view').hidden = activeBlock !== 8;
 
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
@@ -174,6 +176,8 @@
     document.getElementById('panel-b6-control').hidden = isPeek;
     document.getElementById('panel-b7-peek').hidden = !isPeek;
     document.getElementById('panel-b7-control').hidden = isPeek;
+    document.getElementById('panel-b8-peek').hidden = !isPeek;
+    document.getElementById('panel-b8-control').hidden = isPeek;
 
     document.querySelectorAll('[data-block]').forEach((el) => {
       el.classList.toggle('active', Number(el.dataset.block) === activeBlock);
@@ -187,7 +191,7 @@
   }
 
   function setBlock(num) {
-    activeBlock = [1, 2, 3, 4, 5, 6, 7].includes(num) ? num : 1;
+    activeBlock = [1, 2, 3, 4, 5, 6, 7, 8].includes(num) ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
@@ -197,6 +201,7 @@
     if (activeBlock === 5) refreshBlock5(true);
     if (activeBlock === 6) refreshBlock6(true);
     if (activeBlock === 7) refreshBlock7(true);
+    if (activeBlock === 8) refreshBlock8(true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
@@ -215,6 +220,8 @@
   document.getElementById('b6-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b7-peek-open-control')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b7-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b8-peek-open-control')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b8-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
 
   document.addEventListener('click', (e) => {
     const blkBtn = e.target.closest('[data-block]');
@@ -225,7 +232,7 @@
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
     const savedBlk = Number(localStorage.getItem('snc_block'));
-    if ([1, 2, 3, 4, 5, 6, 7].includes(savedBlk)) activeBlock = savedBlk;
+    if ([1, 2, 3, 4, 5, 6, 7, 8].includes(savedBlk)) activeBlock = savedBlk;
   } catch (_) {}
   syncVisibility();
 
@@ -3112,6 +3119,193 @@
     }
   });
 
+  // ---- BLOCK 8: UNIFIED INSIGHTS & TELEMETRY SYNC ----
+  function renderBlock8(b8) {
+    latestBlock8 = b8;
+    const h = b8.humanized;
+    const m = b8.meta || {};
+    const f = b8.funnel || {};
+    const cfg = b8.config || { auto_sync_enabled: true };
+
+    // Easy Peek Hero
+    document.getElementById('b8-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b8-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b8-peek-led').className = `led ${h.level}`;
+    document.getElementById('b8-peek-badge-text').textContent = h.badge;
+    document.getElementById('b8-peek-verdict').textContent = h.verdict;
+    document.getElementById('b8-peek-explain').textContent = h.explain;
+    document.getElementById('b8-peek-footer').textContent = h.footer;
+
+    for (const k of ['reach', 'funnel', 'ops', 'sync']) {
+      const c = h.cards[k];
+      const chip = document.getElementById(`b8-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b8-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b8-pk-${k}-why`).textContent = c.detail;
+    }
+
+    // Full Control Vitals
+    const setV = (id, chipText, lvl, val, pct, sub) => {
+      const chip = document.getElementById(`${id}-chip`);
+      chip.textContent = chipText;
+      chip.className = `state-chip ${lvl}`;
+      document.getElementById(`${id}-val`).textContent = val;
+      const bar = document.getElementById(`${id}-bar`);
+      bar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+      bar.className = `meter-fill ${lvl === 'ok' ? '' : lvl}`.trim();
+      document.getElementById(`${id}-sub`).textContent = sub;
+    };
+
+    setV(
+      'b8-v-views',
+      f.hold_3s_pct != null ? `${f.hold_3s_pct}% 3s` : 'Sync Brave',
+      f.views > 0 ? 'ok' : 'warn',
+      m.views_raw || (f.views ? f.views.toLocaleString() : '—'),
+      f.hold_3s_pct != null ? Math.min(100, f.hold_3s_pct * 2) : 15,
+      `${(f.viewers || 0).toLocaleString()} viewers · Watch: ${m.watch_time || '—'}`
+    );
+
+    setV(
+      'b8-v-fol',
+      `${m.visits_raw || '0'} visits`,
+      (m.net_follows || 0) > 0 ? 'ok' : 'warn',
+      `+${(m.net_follows || 0).toLocaleString()}`,
+      Math.min(100, Math.round(((m.net_follows || 0) / 2000) * 100)),
+      `${m.interactions_raw || '0'} interactions · ${m.conversations || 0} DMs (${m.response_rate_pct ?? '—'}% resp)`
+    );
+
+    setV(
+      'b8-v-rev',
+      `${f.orders || 0} orders`,
+      (f.orders || 0) > 0 ? 'ok' : 'warn',
+      `$${(f.sales_usd || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      Math.min(100, Math.round(((f.sales_usd || 0) / 1000) * 100)),
+      `${f.atc || 0} ATC (${f.atc_to_order_pct ?? '—'}% buy) · ${f.bio150_share_pct ?? 100}% via 150% Bio`
+    );
+
+    setV(
+      'b8-v-eco',
+      `AOV $${(f.aov_usd || 0).toFixed(2)}`,
+      'ok',
+      `$${(f.rpm_usd || 0).toFixed(2)} / 1K`,
+      85,
+      `Click->ATC: ${f.click_to_atc_pct ?? '—'}% · ${f.us_pct ?? '—'}% US clicks`
+    );
+
+    const autoBtn = document.getElementById('b8-btn-toggle-auto');
+    if (autoBtn) autoBtn.textContent = cfg.auto_sync_enabled ? 'Auto-Sync 3h: ON' : 'Auto-Sync 3h: OFF';
+
+    // Unified Stepped Funnel Bars
+    const fWrap = document.getElementById('b8-funnel-bars');
+    fWrap.innerHTML = '';
+    const stages = [
+      { label: '1. Meta Organic Views (28d)', val: `${(f.views || 0).toLocaleString()} (${m.non_follower_pct ?? '—'}% non-followers)`, pct: 100 },
+      { label: '2. 3-Second Hook Hold', val: `${(f.views_3s || 0).toLocaleString()} (${f.hold_3s_pct ?? '—'}% hold rate)`, pct: Math.max(8, Math.min(100, f.hold_3s_pct || 10)) },
+      { label: '3. Facebook Page Visits', val: `${(f.visits || 0).toLocaleString()} (${f.visit_rate_pct ?? '—'}% of viewers)`, pct: 48 },
+      { label: '4. LinkTw.in Amazon Clicks', val: `${(f.linktwin_clicks || 0).toLocaleString()} (${f.us_pct ?? '—'}% US external)`, pct: 34 },
+      { label: '5. Amazon Add-to-Cart (Lens)', val: `${(f.atc || 0).toLocaleString()} (${f.click_to_atc_pct ?? '—'}% of Lens clicks)`, pct: 24 },
+      { label: '6. Amazon Verified Purchases', val: `${(f.orders || 0).toLocaleString()} orders · $${(f.sales_usd || 0).toFixed(2)} (${f.atc_to_order_pct ?? '—'}% of ATC)`, pct: 18 },
+    ];
+    for (const st of stages) {
+      const row = document.createElement('div');
+      row.className = 'dna-bar-row';
+      row.innerHTML = `<div class="dna-bar-head"><span></span><span class="mono"></span></div><div class="meter-track"><div class="meter-fill" style="width:${st.pct}%"></div></div>`;
+      row.querySelector('.dna-bar-head').children[0].textContent = st.label;
+      row.querySelector('.dna-bar-head').children[1].textContent = st.val;
+      fWrap.appendChild(row);
+    }
+
+    // Top Performing Reels Table
+    const reels = b8.top_reels || [];
+    document.getElementById('b8-reels-count').textContent = `${reels.length} reels`;
+    const rBody = document.getElementById('b8-reels-tbody');
+    rBody.innerHTML = '';
+    for (const rl of reels) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <th scope="row"><span class="svc-name"></span><span class="svc-role"></span></th>
+        <td class="mono" data-label="Views"></td>
+        <td class="mono" data-label="Retention"></td>
+        <td class="mono" data-label="Engagement"></td>
+      `;
+      tr.querySelector('.svc-name').textContent = rl.caption || 'Reel';
+      tr.querySelector('.svc-role').textContent = `${rl.page} · ${rl.published}`;
+      tr.children[1].textContent = rl.views.toLocaleString();
+      tr.children[2].textContent = `${rl.hold_3s_pct != null ? `${rl.hold_3s_pct}%` : '—'} · ${rl.avg_watch_sec != null ? `${rl.avg_watch_sec}s` : '—'}`;
+      tr.children[3].textContent = `♥${rl.likes} · 💬${rl.comments} · ↗${rl.shares} · 🔖${rl.saves}`;
+      rBody.appendChild(tr);
+    }
+
+    // SQLite History Table
+    const hist = b8.history || [];
+    document.getElementById('b8-hist-count').textContent = `${hist.length} snapshots`;
+    const hBody = document.getElementById('b8-hist-tbody');
+    hBody.innerHTML = '';
+    if (!hist.length) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td colspan="4" style="color:var(--ink-muted)">Tap Sync Meta + LinkTw.in Now to capture your first unified snapshot.</td>';
+      hBody.appendChild(tr);
+    } else {
+      for (const s of hist) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <th scope="row" class="mono"></th>
+          <td class="mono" data-label="Meta"></td>
+          <td class="mono" data-label="LinkTw.in"></td>
+          <td class="mono" data-label="Amazon Lens"></td>
+        `;
+        tr.children[0].textContent = s.time;
+        tr.children[1].textContent = `${s.meta_views.toLocaleString()} views · +${s.meta_net_follows}`;
+        tr.children[2].textContent = `${s.lt_clicks} clicks (${s.lt_us_pct ?? '—'}% US)`;
+        tr.children[3].textContent = `$${s.lens_sales_usd.toFixed(2)} · ${s.lens_orders} ord · ${s.lens_atc} ATC`;
+        hBody.appendChild(tr);
+      }
+    }
+  }
+
+  async function refreshBlock8(silent = true) {
+    try {
+      const b8 = await api('GET', 'api/v1/block8/status');
+      renderBlock8(b8);
+      if (!silent) notify('Unified Insights refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 8 error: ${err.message}`);
+    }
+  }
+
+  async function runBlock8Sync(btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    try {
+      notify('Syncing live Meta Insights (Brave) + LinkTw.in API on S20 FE...');
+      const res = await api('POST', 'api/v1/block8/sync-all', { include_meta: true, include_linktwin: true });
+      renderBlock8(res.block8);
+      if (res.result.ok) {
+        notify(`Telemetry synced (${(res.result.latency_ms / 1000).toFixed(1)}s): ${res.block8.meta?.views_raw || '0'} views`);
+      } else {
+        notify(`Sync issue: ${res.result.error}`);
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Sync error: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  document.getElementById('b8-peek-sync')?.addEventListener('click', (e) => runBlock8Sync(e.currentTarget));
+  document.getElementById('b8-btn-sync-now')?.addEventListener('click', (e) => runBlock8Sync(e.currentTarget));
+  document.getElementById('b8-peek-refresh')?.addEventListener('click', () => refreshBlock8(false));
+  document.getElementById('b8-btn-toggle-auto')?.addEventListener('click', async () => {
+    const cur = Boolean(latestBlock8?.config?.auto_sync_enabled);
+    try {
+      const res = await api('POST', 'api/v1/block8/toggle-auto', { enabled: !cur });
+      renderBlock8(res.block8);
+      notify(res.config.auto_sync_enabled ? '3h Telemetry Auto-Sync ENABLED' : '3h Telemetry Auto-Sync PAUSED');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Toggle error: ${err.message}`);
+    }
+  });
+
   // Live polling (pauses when tab is hidden to save mobile battery; faster polling during render jobs)
   function startPolling() {
     stopPolling();
@@ -3124,6 +3318,7 @@
         if (activeBlock === 5) refreshBlock5(true);
         if (activeBlock === 6 || latestBlock6?.build_job?.running) refreshBlock6(true);
         if (activeBlock === 7 || latestBlock7?.publish_job?.running) refreshBlock7(true);
+        if (activeBlock === 8) refreshBlock8(true);
       }
     }, 6000);
   }
@@ -3139,6 +3334,7 @@
       if (activeBlock === 5) refreshBlock5(true);
       if (activeBlock === 6) refreshBlock6(true);
       if (activeBlock === 7) refreshBlock7(true);
+      if (activeBlock === 8) refreshBlock8(true);
       startPolling();
     } else {
       stopPolling();
@@ -3152,5 +3348,6 @@
   refreshBlock5(true);
   refreshBlock6(true);
   refreshBlock7(true);
+  refreshBlock8(true);
   startPolling();
 })();

@@ -536,6 +536,67 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertEqual(rates["day_count"], 3)
         self.assertFalse(rates["allowed"])
 
+    def test_block8_meta_overview_parser_funnel_and_history(self):
+        import block8_insights
+
+        self.assertEqual(block8_insights.parse_compact_number("594.2K"), 594200)
+        self.assertEqual(block8_insights.parse_compact_number("309,655"), 309655)
+        self.assertEqual(block8_insights.parse_compact_number("1.6K"), 1600)
+
+        fake_snap = {
+            "elements": [
+                {"role": "button", "label": "Last 28 days: 8 Nov 2026 - 5 Dec 2026"},
+                {"role": "text", "label": "Views"},
+                {"role": "text", "label": "594.2K"},
+                {"role": "text", "label": "From non-followers"},
+                {"role": "text", "label": "99.0%"},
+                {"role": "text", "label": "Viewers"},
+                {"role": "text", "label": "309,655"},
+                {"role": "text", "label": "Follows"},
+                {"role": "text", "label": "1.6K"},
+                {"role": "text", "label": "Net follows"},
+                {"role": "text", "label": "1,560"},
+                {"role": "text", "label": "Facebook visits"},
+                {"role": "text", "label": "6.1K"},
+                {"role": "text", "label": "Content interactions"},
+                {"role": "text", "label": "7.5K"},
+                {"role": "text", "label": "3-second views"},
+                {"role": "text", "label": "222.4K"},
+                {"role": "text", "label": "Watch time"},
+                {"role": "text", "label": "47d 10h"},
+                {"role": "text", "label": "Conversations started"},
+                {"role": "text", "label": "75"},
+                {"role": "text", "label": "Response rate"},
+                {"role": "text", "label": "80.5%"},
+            ]
+        }
+        meta = block8_insights.parse_meta_insights_overview(fake_snap)
+        self.assertTrue(meta["ok"])
+        self.assertEqual(meta["views"], 594200)
+        self.assertEqual(meta["viewers"], 309655)
+        self.assertEqual(meta["net_follows"], 1560)
+        self.assertAlmostEqual(meta["hold_3s_pct"], 37.4, places=1)
+        self.assertEqual(meta["watch_time"], "47d 10h")
+        self.assertEqual(meta["response_rate_pct"], 80.5)
+
+        funnel = block8_insights.compute_funnel_metrics(
+            meta,
+            {
+                "totals": {"linktwin_period_clicks": 512, "lens_clicks": 546, "added_to_cart": 73, "purchases": 19, "sales_usd": 850.80, "bio150_share_pct": 100.0},
+                "geo": {"us_pct_external": 70.9},
+            },
+        )
+        self.assertAlmostEqual(funnel["aov_usd"], 44.78, places=2)
+        self.assertAlmostEqual(funnel["rpm_usd"], 1.43, places=2)
+        self.assertAlmostEqual(funnel["atc_to_order_pct"], 26.0, places=1)
+
+        db_p = Path(self.tmp.name) / "b8_tel.db"
+        block8_insights.record_telemetry_snapshot({"meta": meta, "funnel": funnel, "ops": {"dms_24h": 7, "c2dms_24h": 2}}, db_path=db_p)
+        hist = block8_insights.get_telemetry_history(5, db_path=db_p)
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]["meta_views"], 594200)
+        self.assertEqual(hist[0]["lens_orders"], 19)
+
 
 if __name__ == "__main__":
     unittest.main()
