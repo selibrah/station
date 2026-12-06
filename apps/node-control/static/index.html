@@ -2317,6 +2317,21 @@
             </article>
           </section>
 
+          <!-- Easy Peek: Visual Per-Account Views / Clicks / Sales Source Split -->
+          <section class="panel attr-peek-panel" aria-labelledby="b8-peek-split-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b8-peek-split-heading">Where Views, Clicks &amp; Sales Come From</h2>
+                <span class="panel-sub">Tap any account to drill into its conversion funnel &amp; Reels</span>
+              </div>
+              <button type="button" class="btn btn-sm" id="b8-peek-open-matrix">Full Matrix</button>
+            </div>
+            <div class="tool-body">
+              <div class="attr-share-stack" id="b8-peek-share-bars"></div>
+              <div class="attr-peek-pills" id="b8-peek-account-pills"></div>
+            </div>
+          </section>
+
           <div class="peek-footer-bar">
             <span id="b8-peek-footer">Syncing Block 8 telemetry...</span>
             <div class="peek-footer-actions">
@@ -2328,6 +2343,20 @@
 
         <!-- BLOCK 8: FULL CONTROL & QUICK FIX -->
         <div id="panel-b8-control" class="control-wrap" hidden>
+          <!-- Interactive Scope Bar: Global Combined vs Individual Account Drill-Down -->
+          <section class="attr-scope-bar" id="b8-scope-bar" role="tablist" aria-label="Account analytics scope">
+            <div class="attr-scope-tabs" id="b8-scope-tabs">
+              <button type="button" class="attr-scope-tab active" role="tab" aria-selected="true" data-b8-scope="all">All Accounts (Global)</button>
+              <button type="button" class="attr-scope-tab" role="tab" aria-selected="false" data-b8-scope="sofia"><span class="char-dot char-dot--sofia" aria-hidden="true"></span>Sofía Bienestar</button>
+              <button type="button" class="attr-scope-tab" role="tab" aria-selected="false" data-b8-scope="carlos"><span class="char-dot char-dot--carlos" aria-hidden="true"></span>Carlos Rutina Real</button>
+              <button type="button" class="attr-scope-tab" role="tab" aria-selected="false" data-b8-scope="lupita"><span class="char-dot char-dot--lupita" aria-hidden="true"></span>Doña Lupita</button>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-primary btn-sm" id="b8-btn-sync-now">Sync Meta + LinkTw.in Now</button>
+              <button type="button" class="btn btn-sm" id="b8-btn-toggle-auto">Auto-Sync 3h: ON</button>
+            </div>
+          </section>
+
           <!-- 4 Calibrated Vitals -->
           <section class="vitals-grid" aria-label="Unified Insights vitals">
             <article class="vital-box">
@@ -2371,19 +2400,47 @@
             </article>
           </section>
 
+          <!-- NEW: Where Views, Clicks & Sales Come From — Stacked Share Bars + Full Comparison Matrix -->
+          <section class="panel" id="b8-attr-panel" aria-labelledby="b8-attr-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b8-attr-heading">Account Attribution &amp; Conversion Breakdown</h2>
+                <span class="panel-sub" id="b8-attr-sub">Exact share of Views, Clicks &amp; Amazon Sales per account — click any row to inspect its funnel</span>
+              </div>
+              <span class="mono" id="b8-attr-badge">3 active accounts</span>
+            </div>
+            <div class="tool-body" style="display:flex;flex-direction:column;gap:16px">
+              <div class="attr-share-stack" id="b8-share-bars"></div>
+              <div class="attr-legend" id="b8-share-legend"></div>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b8-attr-heading">
+              <table class="services-table attr-matrix-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Account &amp; Strategy</th>
+                    <th scope="col">Views &amp; Share</th>
+                    <th scope="col">Engagement (3s · Eng% · +Fol)</th>
+                    <th scope="col">Traffic → Clicks (V→C%)</th>
+                    <th scope="col">Amazon Conversion (ATC · Ord · $)</th>
+                    <th scope="col">Bot Ops &amp; Diagnosis</th>
+                  </tr>
+                </thead>
+                <tbody id="b8-acc-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+
           <!-- Unified End-to-End Conversion Funnel Panel -->
           <section class="panel" aria-labelledby="b8-funnel-heading">
             <div class="panel-head">
               <div>
-                <h2 id="b8-funnel-heading">End-to-End Sofía Bienestar Conversion Funnel</h2>
-                <span class="panel-sub" id="b8-funnel-sub">Live on-phone attribution from Meta Views -> 3s Hold -> Clicks -> Add-to-Cart -> Amazon Orders</span>
+                <h2 id="b8-funnel-heading">Global All-Accounts Conversion Funnel</h2>
+                <span class="panel-sub" id="b8-funnel-sub">Live attribution from Meta Views -> 3s Hold -> Page Visits -> Clicks -> Add-to-Cart -> Amazon Orders</span>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button type="button" class="btn btn-primary btn-sm" id="b8-btn-sync-now">Sync Meta + LinkTw.in Now</button>
-                <button type="button" class="btn btn-sm" id="b8-btn-toggle-auto">Auto-Sync 3h: ON</button>
-              </div>
+              <span class="state-chip ok" id="b8-funnel-scope-chip">Global Fleet</span>
             </div>
             <div class="tool-body">
+              <div id="b8-funnel-diagnosis" class="attr-diag-banner" hidden></div>
               <div class="dna-bars" id="b8-funnel-bars"></div>
             </div>
           </section>

@@ -609,6 +609,223 @@ def build_block8_humanized(meta: dict[str, Any], funnel: dict[str, Any], ops: di
     }
 
 
+def _infer_page_key_from_name(raw_page: str) -> str:
+    low = (raw_page or "").strip().lower()
+    if "carlos" in low:
+        return "carlos"
+    if "lupita" in low or "dona" in low or "doña" in low:
+        return "lupita"
+    if "maya" in low:
+        return "maya"
+    if "mateo" in low:
+        return "mateo"
+    return "sofia"
+
+
+def _diagnose_account(acc: dict[str, Any], us_pct: float | None = None) -> dict[str, str]:
+    """Deterministic plain-English diagnosis & next action for each account's conversion chain."""
+    views = int(acc.get("views") or 0)
+    orders = int(acc.get("orders") or 0)
+    atc = int(acc.get("atc") or 0)
+    lt_clicks = int(acc.get("linktwin_clicks") or 0)
+    lens_clicks = int(acc.get("lens_clicks") or 0)
+    resp = acc.get("response_rate_pct")
+    mode = acc.get("mode") or "exploit"
+    v2c = acc.get("visit_to_click_pct")
+    rpm = float(acc.get("rpm_usd") or 0.0)
+    epc = float(acc.get("epc_usd") or 0.0)
+
+    if views == 0:
+        return {
+            "status_chip": "Launch Phase" if mode == "crazy_lab" else "Warming Up",
+            "level": "warn",
+            "diagnosis": f"New page ({lt_clicks} LinkTw.in clicks tracked; Meta 28d Insights populate ~24h after debut Reel).",
+            "next_action": "Publish 1–2 Lab Reels/day & keep isolated 150% Bio link active to gather first 3s-hold signal.",
+        }
+    if orders > 0:
+        geo_note = f" Bottleneck: US Geo {us_pct}% (<75% target)." if (us_pct is not None and us_pct < 75.0) else ""
+        return {
+            "status_chip": "Cash Cow",
+            "level": "ok",
+            "diagnosis": f"Generating {acc['views_share_pct']}% of views · ${rpm:.2f} RPM · ${epc:.2f} EPC · {acc['atc_to_order_pct'] or '—'}% ATC->Order.{geo_note}",
+            "next_action": "Scale winning US-store hooks (Costco/Walmart) & protect 80%+ DM response speed.",
+        }
+    if resp is not None and resp < 50.0 and int(acc.get("conversations") or 0) >= 5:
+        return {
+            "status_chip": "Inbox Bottleneck",
+            "level": "warn",
+            "diagnosis": f"Strong early reach ({acc['views_raw']} views · {acc['hold_3s_pct'] or '—'}% 3s hold · {lens_clicks} Lens clicks), but {resp}% Meta response rate.",
+            "next_action": "Auto-Closer (min_score=65) is catching up waiting DMs — post 1 Reel/day to push first Amazon orders.",
+        }
+    if lens_clicks >= 15 and atc == 0:
+        return {
+            "status_chip": "Click->ATC Gap",
+            "level": "warn",
+            "diagnosis": f"{acc['views_raw']} views -> {lens_clicks} Amazon clicks ({v2c or '—'}% Visit->Click), 0 Add-to-Cart yet.",
+            "next_action": "Show the real burgundy Rootation jar clearly in first 4s so buyers recognize the Amazon listing.",
+        }
+    return {
+        "status_chip": "Growing",
+        "level": "ok",
+        "diagnosis": f"{acc['views_raw']} views ({acc['views_share_pct']}% share) · {acc['hold_3s_pct'] or '—'}% 3s hold · {lt_clicks} LinkTw.in clicks.",
+        "next_action": "Keep consistent US prime-time posting and track Visit->Click & Click->ATC lift.",
+    }
+
+
+def build_per_account_attribution(
+    *,
+    pages: list[dict[str, Any]],
+    meta: dict[str, Any],
+    b5: dict[str, Any],
+    db_path: Path | None = None,
+    ready_reels: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Build complete per-account attribution (Reach -> Engagement -> Clicks -> ATC -> Orders -> $ Sales + % Share)."""
+    by_page_meta = meta.get("by_page") if isinstance(meta.get("by_page"), dict) else {}
+    links_rows = b5.get("links") or []
+    us_pct = (b5.get("geo") or {}).get("us_pct_external")
+    ready_list = ready_reels if ready_reels is not None else []
+
+    raw_accounts: list[dict[str, Any]] = []
+    for pg in pages:
+        pk = str(pg.get("page_key") or "").strip().lower()
+        aid = str(pg.get("asset_id") or "").strip()
+        pm = by_page_meta.get(pk) or {}
+        if not pm and pk == "sofia" and not by_page_meta and meta.get("views"):
+            pm = meta
+
+        pg_links = [r for r in links_rows if r.get("page_key") == pk]
+        seen_slugs: set[str] = set()
+        unique_lt_clicks = 0
+        for r in pg_links:
+            sl = str(r.get("slug") or "").strip().lower()
+            if sl and sl in seen_slugs:
+                continue
+            if sl:
+                seen_slugs.add(sl)
+            unique_lt_clicks += int(r.get("linktwin_clicks") or 0)
+
+        lens_clicks = sum(int(r.get("lens_clicks") or 0) for r in pg_links)
+        amz_pvs = sum(int(r.get("page_views") or 0) for r in pg_links)
+        atc = sum(int(r.get("added_to_cart") or 0) for r in pg_links)
+        orders = sum(int(r.get("purchases") or 0) for r in pg_links)
+        sales_usd = round(sum(float(r.get("sales_usd") or 0.0) for r in pg_links), 2)
+        bio150_sales = sum(float(r.get("sales_usd") or 0.0) for r in pg_links if r.get("placement") in ("bio", "experiment"))
+        bio150_share = round(100.0 * bio150_sales / sales_usd, 1) if sales_usd > 0 else 100.0
+
+        views = int(pm.get("views") or 0)
+        viewers = int(pm.get("viewers") or 0)
+        views_3s = int(pm.get("views_3s") or 0)
+        follows = int(pm.get("follows") or 0)
+        net_follows = int(pm.get("net_follows") or 0)
+        visits = int(pm.get("visits") or 0)
+        interactions = int(pm.get("interactions") or 0)
+        conversations = int(pm.get("conversations") or 0)
+
+        hold_3s = round(100.0 * views_3s / views, 1) if views > 0 and views_3s > 0 else pm.get("hold_3s_pct")
+        eng_rate = round(100.0 * interactions / views, 2) if views > 0 and interactions > 0 else None
+        follow_rate = round(100.0 * net_follows / viewers, 2) if viewers > 0 and net_follows > 0 else None
+        visit_rate = round(100.0 * visits / viewers, 2) if viewers > 0 and visits > 0 else None
+        v2c_pct = round(100.0 * unique_lt_clicks / visits, 1) if visits > 0 and unique_lt_clicks > 0 else None
+        view2click = round(100.0 * unique_lt_clicks / views, 3) if views > 0 and unique_lt_clicks > 0 else None
+        click_to_atc = round(100.0 * atc / lens_clicks, 1) if lens_clicks > 0 else None
+        atc_to_order = round(100.0 * orders / atc, 1) if atc > 0 else None
+        click_to_order = round(100.0 * orders / lens_clicks, 2) if lens_clicks > 0 else None
+        aov_usd = round(sales_usd / orders, 2) if orders > 0 else 0.0
+        rpm_usd = round(sales_usd / (views / 1000.0), 2) if views > 0 else 0.0
+        epc_usd = round(sales_usd / lens_clicks, 2) if lens_clicks > 0 else 0.0
+
+        pg_dm = block3_closer.get_rate_stats("direct_dm", db_path=db_path, asset_id=aid) if aid else {"day_count": 0}
+        pg_cm = block4_comments.get_comment_rates(db_path=db_path, asset_id=aid) if aid else {"c2dm": {"day_count": 0}, "public_comment": {"day_count": 0}}
+        dms_24h = int(pg_dm.get("day_count") or 0)
+        c2dms_24h = int((pg_cm.get("c2dm") or {}).get("day_count") or 0)
+        pub_24h = int((pg_cm.get("public_comment") or {}).get("day_count") or 0)
+        pg_ready_cnt = sum(
+            1 for r in ready_list
+            if pages_registry.infer_page_key_from_filename(str(r.get("name") or "")) == pk
+        )
+
+        raw_accounts.append({
+            "page_key": pk,
+            "page_name": pg.get("page_name") or pk,
+            "enabled": bool(pg.get("enabled")),
+            "mode": pg.get("mode") or "exploit",
+            "audience": pg.get("audience") or "",
+            "bio_link": pg.get("bio_link") or "",
+            "views": views,
+            "views_raw": pm.get("views_raw") or format_compact_number(views),
+            "viewers": viewers,
+            "non_follower_pct": pm.get("non_follower_pct"),
+            "views_3s": views_3s,
+            "views_3s_raw": pm.get("views_3s_raw") or format_compact_number(views_3s),
+            "hold_3s_pct": hold_3s,
+            "watch_time": pm.get("watch_time") or "—",
+            "follows": follows,
+            "net_follows": net_follows,
+            "follow_rate_pct": follow_rate,
+            "visits": visits,
+            "visits_raw": pm.get("visits_raw") or format_compact_number(visits),
+            "visit_rate_pct": visit_rate,
+            "interactions": interactions,
+            "interactions_raw": pm.get("interactions_raw") or format_compact_number(interactions),
+            "engagement_rate_pct": eng_rate,
+            "conversations": conversations,
+            "response_rate_pct": pm.get("response_rate_pct"),
+            "linktwin_clicks": unique_lt_clicks,
+            "lens_clicks": lens_clicks,
+            "amazon_page_views": amz_pvs,
+            "atc": atc,
+            "orders": orders,
+            "sales_usd": sales_usd,
+            "bio150_share_pct": bio150_share,
+            "view_to_click_pct": view2click,
+            "visit_to_click_pct": v2c_pct,
+            "click_to_atc_pct": click_to_atc,
+            "atc_to_order_pct": atc_to_order,
+            "click_to_order_pct": click_to_order,
+            "aov_usd": aov_usd,
+            "rpm_usd": rpm_usd,
+            "epc_usd": epc_usd,
+            "dms_24h": dms_24h,
+            "c2dms_24h": c2dms_24h,
+            "public_24h": pub_24h,
+            "total_touches_24h": dms_24h + c2dms_24h + pub_24h,
+            "ready_reels_count": pg_ready_cnt,
+        })
+
+    tot_views = sum(a["views"] for a in raw_accounts)
+    tot_lt_clicks = sum(a["linktwin_clicks"] for a in raw_accounts)
+    tot_lens_clicks = sum(a["lens_clicks"] for a in raw_accounts)
+    tot_atc = sum(a["atc"] for a in raw_accounts)
+    tot_orders = sum(a["orders"] for a in raw_accounts)
+    tot_sales = round(sum(a["sales_usd"] for a in raw_accounts), 2)
+    tot_touches = sum(a["total_touches_24h"] for a in raw_accounts)
+
+    for a in raw_accounts:
+        a["views_share_pct"] = round(100.0 * a["views"] / tot_views, 1) if tot_views > 0 else 0.0
+        a["clicks_share_pct"] = round(100.0 * a["linktwin_clicks"] / tot_lt_clicks, 1) if tot_lt_clicks > 0 else 0.0
+        a["sales_share_pct"] = round(100.0 * a["sales_usd"] / tot_sales, 1) if tot_sales > 0 else 0.0
+        a["atc_share_pct"] = round(100.0 * a["atc"] / tot_atc, 1) if tot_atc > 0 else 0.0
+        a.update(_diagnose_account(a, us_pct=us_pct))
+
+    shares = {
+        "totals": {
+            "views": tot_views,
+            "views_raw": format_compact_number(tot_views),
+            "linktwin_clicks": tot_lt_clicks,
+            "lens_clicks": tot_lens_clicks,
+            "atc": tot_atc,
+            "orders": tot_orders,
+            "sales_usd": tot_sales,
+            "touches_24h": tot_touches,
+        },
+        "views": [{"page_key": a["page_key"], "page_name": a["page_name"], "value": a["views"], "raw": a["views_raw"], "pct": a["views_share_pct"]} for a in raw_accounts],
+        "clicks": [{"page_key": a["page_key"], "page_name": a["page_name"], "value": a["linktwin_clicks"], "raw": str(a["linktwin_clicks"]), "pct": a["clicks_share_pct"]} for a in raw_accounts],
+        "sales": [{"page_key": a["page_key"], "page_name": a["page_name"], "value": a["sales_usd"], "raw": f"${a['sales_usd']:.2f}", "pct": a["sales_share_pct"]} for a in raw_accounts],
+    }
+    return raw_accounts, shares
+
+
 def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Path | None = None, db_path: Path | None = None) -> dict[str, Any]:
     meta = _read_json(meta_cache_file or META_CACHE_FILE, {})
     last_sync = _read_json(sync_file or LAST_SYNC_FILE, {})
@@ -620,6 +837,7 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
     c_rates = block4_comments.get_comment_rates(db_path=db_path, all_pages=True)
     p_rates = block7_publisher.get_publish_rates(db_path=db_path)
     dna = buyer_memory.build_clientele_dna(db_path=db_path)
+    ready_reels = block6_factory.list_ready_reels()
 
     ops = {
         "dms_24h": int(dm_rates.get("day_count") or 0),
@@ -627,79 +845,49 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         "public_24h": int((c_rates.get("public_comment") or {}).get("day_count") or 0),
         "buyer_profiles": int(dna.get("total_profiles") or 0),
         "published_total": int(p_rates.get("total_published") or 0),
-        "ready_reels": len(block6_factory.list_ready_reels()),
+        "ready_reels": len(ready_reels),
     }
 
-    # Per-account unified scorecard (Meta 28d + LinkTw.in + Amazon Lens + 24h bot ops + Strategy)
-    by_page_meta = meta.get("by_page") if isinstance(meta.get("by_page"), dict) else {}
-    links_rows = b5.get("links") or []
-    per_account: list[dict[str, Any]] = []
-    for pg in pages_registry.load_pages():
-        pk = str(pg.get("page_key") or "").strip().lower()
-        aid = str(pg.get("asset_id") or "").strip()
-        pm = by_page_meta.get(pk) or {}
-        if not pm and pk == "sofia" and not by_page_meta and meta.get("views"):
-            pm = meta
-        pg_links = [r for r in links_rows if r.get("page_key") == pk]
-        seen_slugs: set[str] = set()
-        unique_lt_clicks = 0
-        for r in pg_links:
-            sl = str(r.get("slug") or "").strip().lower()
-            if sl and sl in seen_slugs:
-                continue
-            if sl:
-                seen_slugs.add(sl)
-            unique_lt_clicks += int(r.get("linktwin_clicks") or 0)
-        pg_dm = block3_closer.get_rate_stats("direct_dm", db_path=db_path, asset_id=aid) if aid else {"day_count": 0}
-        pg_cm = block4_comments.get_comment_rates(db_path=db_path, asset_id=aid) if aid else {"c2dm": {"day_count": 0}, "public_comment": {"day_count": 0}}
-        per_account.append({
-            "page_key": pk,
-            "page_name": pg.get("page_name") or pk,
-            "enabled": bool(pg.get("enabled")),
-            "mode": pg.get("mode") or "exploit",
-            "audience": pg.get("audience") or "",
-            "bio_link": pg.get("bio_link") or "",
-            "views": int(pm.get("views") or 0),
-            "views_raw": pm.get("views_raw") or format_compact_number(int(pm.get("views") or 0)),
-            "viewers": int(pm.get("viewers") or 0),
-            "hold_3s_pct": pm.get("hold_3s_pct"),
-            "watch_time": pm.get("watch_time") or "—",
-            "net_follows": int(pm.get("net_follows") or 0),
-            "visits": int(pm.get("visits") or 0),
-            "conversations": int(pm.get("conversations") or 0),
-            "response_rate_pct": pm.get("response_rate_pct"),
-            "linktwin_clicks": unique_lt_clicks,
-            "lens_clicks": sum(int(r.get("lens_clicks") or 0) for r in pg_links),
-            "atc": sum(int(r.get("added_to_cart") or 0) for r in pg_links),
-            "orders": sum(int(r.get("purchases") or 0) for r in pg_links),
-            "sales_usd": round(sum(float(r.get("sales_usd") or 0.0) for r in pg_links), 2),
-            "dms_24h": int(pg_dm.get("day_count") or 0),
-            "c2dms_24h": int((pg_cm.get("c2dm") or {}).get("day_count") or 0),
-            "public_24h": int((pg_cm.get("public_comment") or {}).get("day_count") or 0),
-        })
+    per_account, attribution_shares = build_per_account_attribution(
+        pages=pages_registry.load_pages(),
+        meta=meta,
+        b5=b5,
+        db_path=db_path,
+        ready_reels=ready_reels,
+    )
 
-    # Top Reels performance from last_sync.json meta_content_rows
+    # Top Reels performance from last_sync.json meta_content_rows (enriched with page_key & engagement %)
     raw_rows = last_sync.get("meta_content_rows") or []
-    top_reels = sorted(
-        [
-            {
-                "page": r.get("page") or "Sofía Bienestar",
-                "caption": (r.get("caption") or "")[:95],
-                "published": r.get("published_label") or "",
-                "views": int(r.get("views") or 0),
-                "viewers": int(r.get("viewers") or 0),
-                "hold_3s_pct": r.get("hold_3s_pct"),
-                "avg_watch_sec": r.get("avg_watch_sec"),
-                "likes": int(r.get("likes") or 0),
-                "comments": int(r.get("comments") or 0),
-                "shares": int(r.get("shares") or 0),
-                "saves": int(r.get("saves") or 0),
-            }
-            for r in raw_rows
-            if isinstance(r, dict)
-        ],
-        key=lambda x: -x["views"],
-    )[:12]
+    total_meta_views = max(1, int(meta.get("views") or 0))
+    top_reels: list[dict[str, Any]] = []
+    for r in raw_rows:
+        if not isinstance(r, dict):
+            continue
+        pg_name = r.get("page") or "Sofía Bienestar"
+        views_i = int(r.get("views") or 0)
+        likes_i = int(r.get("likes") or 0)
+        cmts_i = int(r.get("comments") or 0)
+        shares_i = int(r.get("shares") or 0)
+        saves_i = int(r.get("saves") or 0)
+        eng_tot = likes_i + cmts_i + shares_i + saves_i
+        top_reels.append({
+            "page": pg_name,
+            "page_key": _infer_page_key_from_name(pg_name),
+            "caption": (r.get("caption") or "")[:95],
+            "published": r.get("published_label") or "",
+            "views": views_i,
+            "views_share_pct": round(100.0 * views_i / total_meta_views, 1) if views_i > 0 else 0.0,
+            "viewers": int(r.get("viewers") or 0),
+            "hold_3s_pct": r.get("hold_3s_pct"),
+            "avg_watch_sec": r.get("avg_watch_sec"),
+            "likes": likes_i,
+            "comments": cmts_i,
+            "shares": shares_i,
+            "saves": saves_i,
+            "engagement_rate_pct": round(100.0 * eng_tot / views_i, 2) if views_i > 0 else None,
+        })
+    top_reels.sort(key=lambda x: -x["views"])
+    top_reels = top_reels[:18]
 
     cfg = load_config()
     history = get_telemetry_history(12, db_path=db_path)
@@ -714,6 +902,7 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         "funnel": funnel,
         "ops": ops,
         "per_account": per_account,
+        "attribution_shares": attribution_shares,
         "top_reels": top_reels,
         "history": history,
         "humanized": humanized,

@@ -1279,6 +1279,49 @@ class TestNodeControlBlock1(unittest.TestCase):
         for k in ("public_hr", "public_day", "meta_views", "lens_sales_usd", "lens_orders", "lens_atc"):
             self.assertIn(k, m0)
 
+    def test_block8_per_account_attribution_and_shares(self):
+        import block8_insights
+
+        pages = [
+            {"page_key": "sofia", "page_name": "Sofía Bienestar", "asset_id": "1538603465993151", "enabled": True, "mode": "exploit", "audience": "US Hispanic Women 45+", "bio_link": "https://linktw.in/lpsneg"},
+            {"page_key": "carlos", "page_name": "Carlos Rutina Real", "asset_id": "1503088536215663", "enabled": True, "mode": "exploit", "audience": "US Hispanic Men 45+", "bio_link": "https://linktwin.co/slgfhg"},
+            {"page_key": "lupita", "page_name": "Doña Lupita Sin Filtro", "asset_id": "1538148346050856", "enabled": True, "mode": "crazy_lab", "audience": "Crazy Lab", "bio_link": "https://linktwin.co/zrpgtq"},
+        ]
+        meta = {
+            "views": 620800,
+            "by_page": {
+                "sofia": {"views": 594200, "views_raw": "594.2K", "viewers": 309655, "views_3s": 222400, "hold_3s_pct": 37.4, "net_follows": 1560, "visits": 6100, "interactions": 7500, "conversations": 75, "response_rate_pct": 80.5},
+                "carlos": {"views": 26600, "views_raw": "26.6K", "viewers": 18090, "views_3s": 9700, "hold_3s_pct": 36.5, "net_follows": 90, "visits": 477, "interactions": 257, "conversations": 14, "response_rate_pct": 14.3},
+                "lupita": {"views": 0, "views_raw": "0", "viewers": 0, "views_3s": 0, "net_follows": 0, "visits": 0, "interactions": 0, "conversations": 0},
+            },
+        }
+        b5 = {
+            "geo": {"us_pct_external": 72.0},
+            "links": [
+                {"name": "sofiabienestar-es-fb-bio", "page_key": "sofia", "slug": "lpsneg", "placement": "bio", "linktwin_clicks": 396, "lens_clicks": 467, "added_to_cart": 65, "purchases": 15, "sales_usd": 684.84},
+                {"name": "exp003-sofia-arm4", "page_key": "sofia", "slug": "lpsneg", "placement": "experiment", "linktwin_clicks": 396, "lens_clicks": 0, "added_to_cart": 0, "purchases": 0, "sales_usd": 0.0},
+                {"name": "carlosrutinareal-es-fb-bio", "page_key": "carlos", "slug": "slgfhg", "placement": "bio", "linktwin_clicks": 22, "lens_clicks": 23, "added_to_cart": 0, "purchases": 0, "sales_usd": 0.0},
+                {"name": "donalupita-es-fb-bio", "page_key": "lupita", "slug": "zrpgtq", "placement": "bio", "linktwin_clicks": 5, "lens_clicks": 0, "added_to_cart": 0, "purchases": 0, "sales_usd": 0.0},
+            ],
+        }
+        db_p = Path(self.tmp.name) / "b8_attr.db"
+        accs, shares = block8_insights.build_per_account_attribution(pages=pages, meta=meta, b5=b5, db_path=db_p)
+        by_k = {a["page_key"]: a for a in accs}
+
+        # Exact % shares and slug deduplication
+        self.assertAlmostEqual(by_k["sofia"]["views_share_pct"], 95.7, places=1)
+        self.assertAlmostEqual(by_k["carlos"]["views_share_pct"], 4.3, places=1)
+        self.assertEqual(by_k["lupita"]["views_share_pct"], 0.0)
+        self.assertEqual(by_k["sofia"]["linktwin_clicks"], 396)  # lpsneg deduped!
+        self.assertEqual(by_k["sofia"]["sales_share_pct"], 100.0)
+        self.assertGreater(by_k["sofia"]["epc_usd"], 1.0)
+        self.assertAlmostEqual(by_k["carlos"]["visit_to_click_pct"], 4.6, places=1)
+        self.assertEqual(by_k["sofia"]["status_chip"], "Cash Cow")
+        self.assertEqual(by_k["carlos"]["status_chip"], "Inbox Bottleneck")
+        self.assertEqual(by_k["lupita"]["status_chip"], "Launch Phase")
+        self.assertEqual(shares["totals"]["views"], 620800)
+        self.assertEqual(len(shares["views"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

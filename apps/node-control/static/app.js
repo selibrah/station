@@ -3422,12 +3422,45 @@
   });
 
   // ---- BLOCK 8: UNIFIED INSIGHTS & TELEMETRY SYNC ----
+  function buildShareBarRow(label, totalLabel, segments) {
+    const track = safeEl('div', { className: 'attr-share-track', role: 'img', 'aria-label': `${label}: ${totalLabel}` });
+    for (const seg of (segments || [])) {
+      const pct = Number(seg.pct || 0);
+      if (pct <= 0) continue;
+      const pk = inferCharKey({ page_key: seg.page_key, name: seg.page_name }, 'sofia');
+      const segEl = safeEl('div', {
+        className: `attr-share-seg attr-share-seg--${pk}`,
+        style: { width: `${Math.max(2, pct)}%` },
+        title: `${seg.page_name || pk}: ${seg.raw || seg.value} (${pct}%)`,
+      });
+      track.appendChild(segEl);
+    }
+    const partsText = (segments || [])
+      .map((s) => `${(PERSONA_META[s.page_key]?.label || s.page_name || s.page_key)}: ${s.pct}%`)
+      .join(' · ');
+    return safeEl(
+      'div',
+      { className: 'attr-share-row' },
+      safeEl(
+        'div',
+        { className: 'attr-share-head' },
+        safeEl('span', { textContent: label }),
+        safeEl('span', { className: 'mono', textContent: `${totalLabel}${partsText ? ` (${partsText})` : ''}` })
+      ),
+      track
+    );
+  }
+
   function renderBlock8(b8) {
     latestBlock8 = b8;
     const h = b8.humanized;
     const m = b8.meta || {};
     const f = b8.funnel || {};
     const cfg = b8.config || { auto_sync_enabled: true };
+    const perAcc = Array.isArray(b8.per_account) ? b8.per_account : [];
+    const shares = b8.attribution_shares || {};
+    const scopeKey = ['sofia', 'carlos', 'lupita'].includes(activeCharacter) ? activeCharacter : 'all';
+    const selAcc = scopeKey !== 'all' ? perAcc.find((a) => a.page_key === scopeKey) : null;
 
     // Easy Peek Hero
     document.getElementById('b8-peek-hero').className = `peek-hero ${h.level}`;
@@ -3447,7 +3480,42 @@
       document.getElementById(`b8-pk-${k}-why`).textContent = c.detail;
     }
 
-    // Full Control Vitals
+    // Easy Peek Share Bars & Quick Account Drill-Down Pills
+    const peekBars = document.getElementById('b8-peek-share-bars');
+    if (peekBars) {
+      peekBars.replaceChildren();
+      const sTot = shares.totals || {};
+      peekBars.appendChild(buildShareBarRow('Views Share (28d)', sTot.views_raw || m.views_raw || '0', shares.views || []));
+      peekBars.appendChild(buildShareBarRow('Clicks Share (LinkTw.in)', `${sTot.linktwin_clicks ?? f.linktwin_clicks ?? 0} clicks`, shares.clicks || []));
+      peekBars.appendChild(buildShareBarRow('Sales Share (Amazon Lens)', `$${Number(sTot.sales_usd ?? f.sales_usd ?? 0).toFixed(2)}`, shares.sales || []));
+    }
+    const peekPills = document.getElementById('b8-peek-account-pills');
+    if (peekPills) {
+      peekPills.replaceChildren();
+      for (const acc of perAcc) {
+        const pk = inferCharKey({ page_key: acc.page_key, name: acc.page_name }, 'sofia');
+        const btn = safeEl(
+          'button',
+          { type: 'button', className: 'attr-scope-tab' },
+          safeEl('span', { className: `char-dot char-dot--${pk}`, 'aria-hidden': 'true' }),
+          `${PERSONA_META[pk]?.label || acc.page_name}: ${acc.views_raw || '0'} (${acc.views_share_pct ?? 0}%) · $${Number(acc.sales_usd || 0).toFixed(0)}`
+        );
+        btn.addEventListener('click', () => {
+          setActiveCharacter(pk);
+          setMode('control');
+        });
+        peekPills.appendChild(btn);
+      }
+    }
+
+    // Sync Scope Tab UI
+    document.querySelectorAll('#b8-scope-tabs .attr-scope-tab[data-b8-scope]').forEach((btn) => {
+      const isAct = btn.dataset.b8Scope === scopeKey;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+
+    // Full Control Vitals (dynamically scoped to Global OR selected Account!)
     const setV = (id, chipText, lvl, val, pct, sub) => {
       const chip = document.getElementById(`${id}-chip`);
       chip.textContent = chipText;
@@ -3459,129 +3527,247 @@
       document.getElementById(`${id}-sub`).textContent = sub;
     };
 
+    const viewNum = selAcc ? selAcc.views : (f.views || 0);
+    const viewRaw = selAcc ? selAcc.views_raw : (m.views_raw || (f.views ? f.views.toLocaleString() : '—'));
+    const viewersNum = selAcc ? selAcc.viewers : (f.viewers || 0);
+    const hold3s = selAcc ? selAcc.hold_3s_pct : f.hold_3s_pct;
+    const watchTime = selAcc ? selAcc.watch_time : (m.watch_time || '—');
+    const netFol = selAcc ? selAcc.net_follows : (m.net_follows || 0);
+    const visitsRaw = selAcc ? selAcc.visits_raw : (m.visits_raw || '0');
+    const visitsNum = selAcc ? selAcc.visits : (f.visits || 0);
+    const interRaw = selAcc ? selAcc.interactions_raw : (m.interactions_raw || '0');
+    const convsNum = selAcc ? selAcc.conversations : (m.conversations || 0);
+    const respPct = selAcc ? selAcc.response_rate_pct : m.response_rate_pct;
+    const ltClicks = selAcc ? selAcc.linktwin_clicks : (f.linktwin_clicks || 0);
+    const lensClicks = selAcc ? selAcc.lens_clicks : (f.lens_clicks || 0);
+    const atcNum = selAcc ? selAcc.atc : (f.atc || 0);
+    const ordersNum = selAcc ? selAcc.orders : (f.orders || 0);
+    const salesNum = selAcc ? selAcc.sales_usd : (f.sales_usd || 0);
+    const aovNum = selAcc ? selAcc.aov_usd : (f.aov_usd || 0);
+    const rpmNum = selAcc ? selAcc.rpm_usd : (f.rpm_usd || 0);
+    const epcNum = selAcc ? selAcc.epc_usd : (lensClicks > 0 ? (salesNum / lensClicks) : 0);
+    const c2aPct = selAcc ? selAcc.click_to_atc_pct : f.click_to_atc_pct;
+    const a2oPct = selAcc ? selAcc.atc_to_order_pct : f.atc_to_order_pct;
+    const v2cPct = selAcc ? selAcc.visit_to_click_pct : (visitsNum > 0 && ltClicks > 0 ? Number(((100 * ltClicks) / visitsNum).toFixed(1)) : null);
+    const bio150Pct = selAcc ? selAcc.bio150_share_pct : (f.bio150_share_pct ?? 100);
+    const nonFolPct = selAcc ? selAcc.non_follower_pct : m.non_follower_pct;
+    const views3sNum = selAcc ? selAcc.views_3s : (f.views_3s || 0);
+    const visitRatePct = selAcc ? selAcc.visit_rate_pct : f.visit_rate_pct;
+
     setV(
       'b8-v-views',
-      f.hold_3s_pct != null ? `${f.hold_3s_pct}% 3s` : 'Sync Brave',
-      f.views > 0 ? 'ok' : 'warn',
-      m.views_raw || (f.views ? f.views.toLocaleString() : '—'),
-      f.hold_3s_pct != null ? Math.min(100, f.hold_3s_pct * 2) : 15,
-      `${(f.viewers || 0).toLocaleString()} viewers · Watch: ${m.watch_time || '—'}`
+      selAcc ? `${selAcc.views_share_pct}% share` : (hold3s != null ? `${hold3s}% 3s` : 'Sync Brave'),
+      viewNum > 0 ? 'ok' : 'warn',
+      viewRaw,
+      hold3s != null ? Math.min(100, hold3s * 2) : 15,
+      `${viewersNum.toLocaleString()} viewers · ${hold3s != null ? `${hold3s}% 3s hold` : '—'} · Watch: ${watchTime}`
     );
 
     setV(
       'b8-v-fol',
-      `${m.visits_raw || '0'} visits`,
-      (m.net_follows || 0) > 0 ? 'ok' : 'warn',
-      `+${(m.net_follows || 0).toLocaleString()}`,
-      Math.min(100, Math.round(((m.net_follows || 0) / 2000) * 100)),
-      `${m.interactions_raw || '0'} interactions · ${m.conversations || 0} DMs (${m.response_rate_pct ?? '—'}% resp)`
+      `${visitsRaw} visits`,
+      netFol > 0 ? 'ok' : 'warn',
+      `+${netFol.toLocaleString()}`,
+      Math.min(100, Math.round((netFol / (selAcc ? 500 : 2000)) * 100)),
+      `${interRaw} interactions · ${convsNum} DMs (${respPct ?? '—'}% resp)`
     );
 
     setV(
       'b8-v-rev',
-      `${f.orders || 0} orders`,
-      (f.orders || 0) > 0 ? 'ok' : 'warn',
-      `$${(f.sales_usd || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      Math.min(100, Math.round(((f.sales_usd || 0) / 1000) * 100)),
-      `${f.atc || 0} ATC (${f.atc_to_order_pct ?? '—'}% buy) · ${f.bio150_share_pct ?? 100}% via 150% Bio`
+      `${ordersNum} orders`,
+      ordersNum > 0 ? 'ok' : 'warn',
+      `$${Number(salesNum || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      Math.min(100, Math.round((salesNum / 1000) * 100)),
+      `${atcNum} ATC (${a2oPct ?? '—'}% buy) · ${bio150Pct}% via 150% Bio`
     );
 
     setV(
       'b8-v-eco',
-      `AOV $${(f.aov_usd || 0).toFixed(2)}`,
-      'ok',
-      `$${(f.rpm_usd || 0).toFixed(2)} / 1K`,
-      85,
-      `Click->ATC: ${f.click_to_atc_pct ?? '—'}% · ${f.us_pct ?? '—'}% US clicks`
+      `EPC $${Number(epcNum || 0).toFixed(2)}`,
+      salesNum > 0 ? 'ok' : 'warn',
+      `$${Number(rpmNum || 0).toFixed(2)} / 1K`,
+      salesNum > 0 ? 85 : 20,
+      `AOV $${Number(aovNum || 0).toFixed(2)} · V→C: ${v2cPct ?? '—'}% · C→ATC: ${c2aPct ?? '—'}%`
     );
 
     const autoBtn = document.getElementById('b8-btn-toggle-auto');
     if (autoBtn) autoBtn.textContent = cfg.auto_sync_enabled ? 'Auto-Sync 3h: ON' : 'Auto-Sync 3h: OFF';
 
-    // Unified Stepped Funnel Bars (plus per-account Scorecard when synced across Sofía / Carlos / Doña Lupita)
-    const fWrap = document.getElementById('b8-funnel-bars');
-    fWrap.innerHTML = '';
-    const perAcc = Array.isArray(b8.per_account) && b8.per_account.length ? b8.per_account : [];
-    if (perAcc.length > 0) {
-      const grid = safeEl('div', {
-        style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px', marginBottom: '12px' },
-      });
+    // Full Control: Stacked Attribution Share Bars & Legend
+    const shareWrap = document.getElementById('b8-share-bars');
+    if (shareWrap) {
+      shareWrap.replaceChildren();
+      const sTot = shares.totals || {};
+      shareWrap.appendChild(buildShareBarRow('1. Meta Organic Views (Where Reach Comes From)', sTot.views_raw || '0', shares.views || []));
+      shareWrap.appendChild(buildShareBarRow('2. LinkTw.in Amazon Clicks (Where Traffic Comes From)', `${sTot.linktwin_clicks ?? 0} clicks`, shares.clicks || []));
+      shareWrap.appendChild(buildShareBarRow('3. Amazon Verified Sales (Where Revenue Comes From)', `$${Number(sTot.sales_usd ?? 0).toFixed(2)}`, shares.sales || []));
+    }
+    const legWrap = document.getElementById('b8-share-legend');
+    if (legWrap) {
+      legWrap.replaceChildren();
       for (const acc of perAcc) {
         const pk = inferCharKey({ page_key: acc.page_key, name: acc.page_name }, 'sofia');
-        const isDim = activeCharacter !== 'all' && pk !== activeCharacter;
-        const card = safeEl(
-          'div',
-          {
-            style: {
-              padding: '10px 12px',
-              border: '1px solid var(--border)',
-              borderRadius: '10px',
-              background: 'var(--bg-subtle, rgba(255,255,255,0.02))',
-              opacity: isDim ? '0.42' : '1',
-            },
-          },
+        legWrap.appendChild(safeEl(
+          'span',
+          { className: 'attr-legend-item' },
+          safeEl('span', { className: `char-dot char-dot--${pk}`, 'aria-hidden': 'true' }),
+          `${acc.page_name}: ${acc.views_raw} views (${acc.views_share_pct}%) · ${acc.linktwin_clicks} clicks (${acc.clicks_share_pct}%) · $${Number(acc.sales_usd || 0).toFixed(2)} (${acc.sales_share_pct}%)`
+        ));
+      }
+    }
+    const attrBadge = document.getElementById('b8-attr-badge');
+    if (attrBadge) attrBadge.textContent = `${perAcc.filter((a) => a.enabled).length} active accounts · ${shares.totals?.views_raw || m.views_raw || '0'} total views`;
+
+    // Full Control: Side-by-Side Per-Account Comparison Matrix
+    const accBody = document.getElementById('b8-acc-tbody');
+    if (accBody) {
+      accBody.replaceChildren();
+      for (const acc of perAcc) {
+        const pk = inferCharKey({ page_key: acc.page_key, name: acc.page_name }, 'sofia');
+        const isSel = scopeKey === pk;
+        const isDim = scopeKey !== 'all' && !isSel;
+        const tr = safeEl('tr', {
+          className: isSel ? 'attr-row-selected' : '',
+          style: isDim ? { opacity: '0.52' } : {},
+          title: `Click to inspect ${acc.page_name} funnel`,
+        });
+        tr.addEventListener('click', () => setActiveCharacter(isSel ? 'all' : pk));
+
+        const colAcc = safeEl(
+          'th',
+          { scope: 'row' },
           safeEl(
             'div',
-            { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginBottom: '6px' } },
-            PERSONA_META[pk] ? createPersonaBadge(pk) : safeEl('strong', { textContent: acc.page_name || pk }),
+            { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' } },
+            PERSONA_META[pk] ? createPersonaBadge(pk) : safeEl('strong', { textContent: acc.page_name }),
             safeEl('span', { className: `state-chip ${acc.mode === 'crazy_lab' ? 'warn' : 'ok'}`, textContent: acc.mode === 'crazy_lab' ? 'Crazy Lab' : 'Exploit' })
           ),
-          safeEl('div', {
-            className: 'mono',
-            style: { fontSize: '12px', fontWeight: '600', marginBottom: '3px' },
-            textContent: `${acc.views_raw || 0} views · ${acc.hold_3s_pct != null ? `${acc.hold_3s_pct}% 3s` : '—'} · +${acc.net_follows || 0} fol`,
-          }),
-          safeEl('div', {
-            className: 'mono',
-            style: { fontSize: '11.5px', color: 'var(--ink-secondary)', marginBottom: '3px' },
-            textContent: `$${(acc.sales_usd || 0).toFixed(2)} (${acc.orders || 0} ord · ${acc.atc || 0} ATC) · ${acc.linktwin_clicks || 0} LT clicks`,
-          }),
-          safeEl('div', {
-            className: 'mono',
-            style: { fontSize: '11px', color: 'var(--ink-muted)' },
-            textContent: `24h: ${acc.dms_24h || 0} DM · ${acc.c2dms_24h || 0} C2DM · ${acc.public_24h || 0} Pub · Resp ${acc.response_rate_pct != null ? `${acc.response_rate_pct}%` : '—'}`,
-          })
+          safeEl('div', { className: 'attr-cell-sub', textContent: (acc.audience || '').slice(0, 58) })
         );
-        grid.appendChild(card);
+
+        const colViews = safeEl(
+          'td',
+          { className: 'mono', dataset: { label: 'Views & Share' } },
+          safeEl('div', { className: 'attr-cell-main', textContent: `${acc.views_raw || '0'} (${acc.views_share_pct ?? 0}%)` }),
+          safeEl('div', { className: 'attr-cell-sub', textContent: `${(acc.viewers || 0).toLocaleString()} viewers · ${acc.non_follower_pct != null ? `${acc.non_follower_pct}% new` : '—'}` })
+        );
+
+        const colEng = safeEl(
+          'td',
+          { className: 'mono', dataset: { label: 'Engagement' } },
+          safeEl('div', { className: 'attr-cell-main', textContent: `${acc.hold_3s_pct != null ? `${acc.hold_3s_pct}% 3s` : '—'} · ${acc.engagement_rate_pct != null ? `${acc.engagement_rate_pct}% eng` : '—'}` }),
+          safeEl('div', { className: 'attr-cell-sub', textContent: `+${acc.net_follows || 0} fol · Watch: ${acc.watch_time || '—'}` })
+        );
+
+        const colClicks = safeEl(
+          'td',
+          { className: 'mono', dataset: { label: 'Traffic -> Clicks' } },
+          safeEl('div', { className: 'attr-cell-main', textContent: `${acc.linktwin_clicks || 0} LT / ${acc.lens_clicks || 0} Lens` }),
+          safeEl('div', { className: 'attr-cell-sub', textContent: `${acc.visits_raw || '0'} visits · V→C: ${acc.visit_to_click_pct != null ? `${acc.visit_to_click_pct}%` : '—'}` })
+        );
+
+        const colAmz = safeEl(
+          'td',
+          { className: 'mono', dataset: { label: 'Amazon Conversion' } },
+          safeEl('div', { className: 'attr-cell-main', textContent: `$${Number(acc.sales_usd || 0).toFixed(2)} · ${acc.orders || 0} ord · ${acc.atc || 0} ATC` }),
+          safeEl('div', { className: 'attr-cell-sub', textContent: `C→ATC ${acc.click_to_atc_pct ?? '—'}% · RPM $${Number(acc.rpm_usd || 0).toFixed(2)} · EPC $${Number(acc.epc_usd || 0).toFixed(2)}` })
+        );
+
+        const colOps = safeEl(
+          'td',
+          { dataset: { label: 'Bot Ops & Diagnosis' } },
+          safeEl(
+            'div',
+            { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px' } },
+            safeEl('span', { className: `state-chip ${acc.level || 'ok'}`, textContent: acc.status_chip || 'Active' }),
+            safeEl('span', { className: 'mono', style: { fontSize: '11.5px' }, textContent: `${acc.dms_24h || 0} DM · ${acc.c2dms_24h || 0} C2DM · Resp ${acc.response_rate_pct ?? '—'}%` })
+          ),
+          safeEl('div', { className: 'attr-cell-sub', textContent: acc.diagnosis || '' })
+        );
+
+        tr.append(colAcc, colViews, colEng, colClicks, colAmz, colOps);
+        accBody.appendChild(tr);
       }
-      fWrap.appendChild(grid);
     }
+
+    // Scoped 6-Step Conversion Funnel (Global OR Selected Account)
+    const fHeading = document.getElementById('b8-funnel-heading');
+    const fChip = document.getElementById('b8-funnel-scope-chip');
+    const fDiag = document.getElementById('b8-funnel-diagnosis');
+    if (fHeading) fHeading.textContent = selAcc ? `${selAcc.page_name} — End-to-End Conversion Funnel` : 'Global All-Accounts Conversion Funnel';
+    if (fChip) {
+      fChip.textContent = selAcc ? `${selAcc.status_chip || selAcc.page_name} (${selAcc.views_share_pct}% views)` : `Global Fleet (${perAcc.length} accounts)`;
+      fChip.className = `state-chip ${selAcc ? (selAcc.level || 'ok') : 'ok'}`;
+    }
+    if (fDiag) {
+      if (selAcc) {
+        fDiag.hidden = false;
+        fDiag.replaceChildren(
+          safeEl('strong', { textContent: `${selAcc.page_name} Diagnosis: ` }),
+          document.createTextNode(`${selAcc.diagnosis || ''} `),
+          safeEl('strong', { textContent: 'Next Action: ' }),
+          document.createTextNode(selAcc.next_action || '')
+        );
+      } else {
+        fDiag.hidden = true;
+      }
+    }
+
+    const fWrap = document.getElementById('b8-funnel-bars');
+    fWrap.replaceChildren();
     const stages = [
-      { label: '1. Meta Organic Views (28d)', val: `${(f.views || 0).toLocaleString()} (${m.non_follower_pct ?? '—'}% non-followers)`, pct: 100 },
-      { label: '2. 3-Second Hook Hold', val: `${(f.views_3s || 0).toLocaleString()} (${f.hold_3s_pct ?? '—'}% hold rate)`, pct: Math.max(8, Math.min(100, f.hold_3s_pct || 10)) },
-      { label: '3. Facebook Page Visits', val: `${(f.visits || 0).toLocaleString()} (${f.visit_rate_pct ?? '—'}% of viewers)`, pct: 48 },
-      { label: '4. LinkTw.in Amazon Clicks', val: `${(f.linktwin_clicks || 0).toLocaleString()} (${f.us_pct ?? '—'}% US external)`, pct: 34 },
-      { label: '5. Amazon Add-to-Cart (Lens)', val: `${(f.atc || 0).toLocaleString()} (${f.click_to_atc_pct ?? '—'}% of Lens clicks)`, pct: 24 },
-      { label: '6. Amazon Verified Purchases', val: `${(f.orders || 0).toLocaleString()} orders · $${(f.sales_usd || 0).toFixed(2)} (${f.atc_to_order_pct ?? '—'}% of ATC)`, pct: 18 },
+      { label: '1. Meta Organic Views (28d)', val: `${viewNum.toLocaleString()} (${nonFolPct ?? '—'}% non-followers)`, pct: viewNum > 0 ? 100 : 4 },
+      { label: '2. 3-Second Hook Hold', val: `${views3sNum.toLocaleString()} (${hold3s ?? '—'}% hold rate)`, pct: Math.max(4, Math.min(100, hold3s || 6)) },
+      { label: '3. Facebook Page Visits', val: `${visitsNum.toLocaleString()} (${visitRatePct ?? '—'}% of viewers)`, pct: visitsNum > 0 ? 48 : 4 },
+      { label: '4. LinkTw.in Amazon Clicks', val: `${ltClicks.toLocaleString()} (Visit→Click: ${v2cPct ?? '—'}%${selAcc ? '' : ` · ${f.us_pct ?? '—'}% US`})`, pct: ltClicks > 0 ? 34 : 4 },
+      { label: '5. Amazon Add-to-Cart (Lens)', val: `${atcNum.toLocaleString()} (${c2aPct ?? '—'}% of ${lensClicks} Lens clicks)`, pct: atcNum > 0 ? 24 : 4 },
+      { label: '6. Amazon Verified Purchases', val: `${ordersNum.toLocaleString()} orders · $${Number(salesNum || 0).toFixed(2)} (${a2oPct ?? '—'}% of ATC · EPC $${Number(epcNum || 0).toFixed(2)})`, pct: ordersNum > 0 ? 18 : 4 },
     ];
     for (const st of stages) {
-      const row = document.createElement('div');
-      row.className = 'dna-bar-row';
-      row.innerHTML = `<div class="dna-bar-head"><span></span><span class="mono"></span></div><div class="meter-track"><div class="meter-fill" style="width:${st.pct}%"></div></div>`;
-      row.querySelector('.dna-bar-head').children[0].textContent = st.label;
-      row.querySelector('.dna-bar-head').children[1].textContent = st.val;
+      const row = safeEl(
+        'div',
+        { className: 'dna-bar-row' },
+        safeEl('div', { className: 'dna-bar-head' }, safeEl('span', { textContent: st.label }), safeEl('span', { className: 'mono', textContent: st.val })),
+        safeEl('div', { className: 'meter-track' }, safeEl('div', { className: 'meter-fill', style: { width: `${st.pct}%` } }))
+      );
       fWrap.appendChild(row);
     }
 
-    // Top Performing Reels Table
-    const reels = b8.top_reels || [];
-    document.getElementById('b8-reels-count').textContent = `${reels.length} reels`;
+    // Top Performing Reels Table (Persona Badge + Engagement % + Filtered by Active Account)
+    const allReels = b8.top_reels || [];
+    const shownReels = scopeKey !== 'all'
+      ? allReels.filter((rl) => (rl.page_key || inferCharKey({ name: rl.page }, 'sofia')) === scopeKey)
+      : allReels;
+    document.getElementById('b8-reels-count').textContent = scopeKey !== 'all'
+      ? `${shownReels.length} of ${allReels.length} reels (${PERSONA_META[scopeKey]?.label || scopeKey})`
+      : `${allReels.length} reels`;
     const rBody = document.getElementById('b8-reels-tbody');
-    rBody.innerHTML = '';
-    for (const rl of reels) {
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <th scope="row"><span class="svc-name"></span><span class="svc-role"></span></th>
-        <td class="mono" data-label="Views"></td>
-        <td class="mono" data-label="Retention"></td>
-        <td class="mono" data-label="Engagement"></td>
-      `;
-      tr.querySelector('.svc-name').textContent = rl.caption || 'Reel';
-      tr.querySelector('.svc-role').textContent = `${rl.page} · ${rl.published}`;
-      tr.children[1].textContent = rl.views.toLocaleString();
-      tr.children[2].textContent = `${rl.hold_3s_pct != null ? `${rl.hold_3s_pct}%` : '—'} · ${rl.avg_watch_sec != null ? `${rl.avg_watch_sec}s` : '—'}`;
-      tr.children[3].textContent = `♥${rl.likes} · 💬${rl.comments} · ↗${rl.shares} · 🔖${rl.saves}`;
-      rBody.appendChild(tr);
+    rBody.replaceChildren();
+    if (!shownReels.length) {
+      rBody.appendChild(safeEl('tr', {}, safeEl('td', { colSpan: 4, style: { color: 'var(--ink-muted)' }, textContent: `No Meta Reel performance rows synced for ${PERSONA_META[scopeKey]?.label || scopeKey} yet (new pages populate ~24h after debut).` })));
+    } else {
+      for (const rl of shownReels) {
+        const rpk = rl.page_key || inferCharKey({ name: rl.page }, 'sofia');
+        const tr = safeEl(
+          'tr',
+          {},
+          safeEl(
+            'th',
+            { scope: 'row' },
+            safeEl('span', { className: 'svc-name', textContent: rl.caption || 'Reel' }),
+            safeEl(
+              'div',
+              { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginTop: '3px' } },
+              PERSONA_META[rpk] ? createPersonaBadge(rpk) : safeEl('span', { className: 'svc-role', textContent: rl.page }),
+              safeEl('span', { className: 'svc-role', textContent: rl.published || '' })
+            )
+          ),
+          safeEl('td', { className: 'mono', dataset: { label: 'Views' }, textContent: `${rl.views.toLocaleString()}${rl.views_share_pct ? ` (${rl.views_share_pct}%)` : ''}` }),
+          safeEl('td', { className: 'mono', dataset: { label: 'Retention' }, textContent: `${rl.hold_3s_pct != null ? `${rl.hold_3s_pct}%` : '—'} · ${rl.avg_watch_sec != null ? `${rl.avg_watch_sec}s` : '—'}` }),
+          safeEl('td', { className: 'mono', dataset: { label: 'Engagement' }, textContent: `${rl.engagement_rate_pct != null ? `${rl.engagement_rate_pct}% · ` : ''}♥${rl.likes} · 💬${rl.comments} · ↗${rl.shares} · 🔖${rl.saves}` })
+        );
+        rBody.appendChild(tr);
+      }
     }
 
     // SQLite History Table
@@ -3642,6 +3828,11 @@
   document.getElementById('b8-peek-sync')?.addEventListener('click', (e) => runBlock8Sync(e.currentTarget));
   document.getElementById('b8-btn-sync-now')?.addEventListener('click', (e) => runBlock8Sync(e.currentTarget));
   document.getElementById('b8-peek-refresh')?.addEventListener('click', () => refreshBlock8(false));
+  document.getElementById('b8-peek-open-matrix')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b8-scope-tabs')?.addEventListener('click', (e) => {
+    const tab = e.target.closest('.attr-scope-tab[data-b8-scope]');
+    if (tab) setActiveCharacter(tab.dataset.b8Scope);
+  });
   document.getElementById('b8-btn-toggle-auto')?.addEventListener('click', async () => {
     const cur = Boolean(latestBlock8?.config?.auto_sync_enabled);
     try {
