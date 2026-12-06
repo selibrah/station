@@ -290,12 +290,16 @@ def inspect_flow_ledger() -> dict[str, Any]:
             "status": str(e.get("status") or "ok"),
         })
 
+    project_url = (
+        os.environ.get("FLOW_PROJECT_URL", "").strip()
+        or str(raw.get("flow_project_url") or "https://flow.google.com/")
+    )
     return {
         "available": True,
         "state": state,
         "label": label,
-        "account": str(raw.get("account") or "selibrah13@gmail.com"),
-        "project_url": str(raw.get("flow_project_url") or "https://flow.google.com/"),
+        "account": os.environ.get("FLOW_ACCOUNT", "").strip() or str(raw.get("account") or "selibrah13@gmail.com"),
+        "project_url": project_url,
         "starting_balance": start_bal,
         "live_balance": live_bal,
         "authorized_budget": budget,
