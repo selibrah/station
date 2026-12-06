@@ -38,7 +38,7 @@ import block2_ai
 import block3_closer
 import buyer_memory
 
-APP_VERSION = "1.3.0-block3-crm"
+APP_VERSION = "1.4.0-block3-auto"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1319,6 +1319,21 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 append_event("ok", f"Generated 8s Flow hook from Clientele DNA ({res['topic']}): {res['spoken_line'][:80]}")
             self._send_json(HTTPStatus.OK, {"result": res})
             return
+        if path == "/api/v1/block3/auto-sweep":
+            if block3_closer.get_auto_status()["running_sweep"]:
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": "Sweep already running"}, "block3": block3_closer.collect_block3_status()})
+                return
+            t = threading.Thread(
+                target=block3_closer.run_auto_closer_sweep,
+                kwargs={"on_event": append_event, "force": True},
+                daemon=True,
+                name="manual-auto-sweep",
+            )
+            t.start()
+            append_event("ok", "Triggered 1-shot safe Auto-Closer sweep")
+            time.sleep(0.15)
+            self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True}, "block3": block3_closer.collect_block3_status()})
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
 
@@ -1346,6 +1361,12 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             paused = block3_closer.set_closer_paused(bool(body.get("paused", True)))
             append_event("warn" if paused else "ok", f"Block 3 Closer master switch -> {'PAUSED (safe)' if paused else 'ACTIVE'}")
             self._send_json(HTTPStatus.OK, {"ok": True, "paused": paused, "block3": block3_closer.collect_block3_status()})
+            return
+        if path == "/api/v1/block3/auto-config":
+            body = self._read_json_body()
+            cfg = block3_closer.save_auto_config(body)
+            append_event("ok", f"Updated Auto-Closer config: every {cfg['sweep_interval_sec']//60}m, score>={cfg['min_score']}, max {cfg['max_per_sweep']}/sweep")
+            self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg, "block3": block3_closer.collect_block3_status()})
             return
         if path == "/api/v1/block3/profile":
             body = self._read_json_body()
@@ -1398,6 +1419,13 @@ def main() -> None:
     if os.environ.get("NODE_CONTROL_DISABLE_WATCHDOG") != "1":
         t = threading.Thread(target=watchdog_loop, daemon=True, name="block1-watchdog")
         t.start()
+        t_auto = threading.Thread(
+            target=block3_closer.auto_closer_daemon_loop,
+            kwargs={"on_event": append_event},
+            daemon=True,
+            name="block3-auto-closer",
+        )
+        t_auto.start()
 
     server = ThreadingHTTPServer((HOST, PORT), NodeControlHandler)
     print(f"[node-control] listening on http://{HOST}:{PORT} (node={NODE_NAME}, page={NODE_PAGE_NAME})", flush=True)

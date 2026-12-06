@@ -639,8 +639,33 @@
     document.getElementById('b3-peek-badge-text').textContent = h.badge;
     document.getElementById('b3-peek-verdict').textContent = h.verdict;
     document.getElementById('b3-peek-explain').textContent = h.explain;
-    document.getElementById('b3-peek-scan').textContent = h.cta || 'Scan Brave Inbox now';
-    document.getElementById('b3-peek-toggle-pause').textContent = b3.paused ? 'Resume Closer' : 'Pause Closer (Safe)';
+    document.getElementById('b3-peek-scan').textContent = 'Scan Brave Inbox';
+    const autoBtn = document.getElementById('b3-peek-auto-btn');
+    if (autoBtn) {
+      autoBtn.textContent = b3.paused ? 'Start 24/7 Auto-Closer' : 'Pause 24/7 Auto-Closer (Safe)';
+      autoBtn.className = b3.paused ? 'btn btn-primary btn-lg' : 'btn btn-danger btn-lg';
+    }
+    document.getElementById('b3-peek-toggle-pause').textContent = b3.paused ? 'Start 24/7 Auto' : 'Pause Closer (Safe)';
+
+    const autoSt = b3.auto_closer || {};
+    const stLine = document.getElementById('b3-auto-status-line');
+    if (stLine) {
+      stLine.textContent = autoSt.running_sweep
+        ? `WORKING NOW: ${autoSt.current_buyer || 'Scanning Brave Inbox'}...`
+        : autoSt.paused
+        ? `PAUSED (Safe Manual Mode) · ${autoSt.last_summary || 'Ready'}`
+        : `ACTIVE 24/7 · Next sweep in ${autoSt.next_sweep_in_sec}s · Auto-sent: ${autoSt.auto_sent_total} · ${autoSt.last_summary || ''}`;
+    }
+    const sweepBtn = document.getElementById('b3-btn-auto-sweep');
+    if (sweepBtn) sweepBtn.disabled = Boolean(autoSt.running_sweep);
+    if (autoSt.config) {
+      const iSel = document.getElementById('b3-cfg-interval');
+      const sSel = document.getElementById('b3-cfg-score');
+      const mSel = document.getElementById('b3-cfg-max');
+      if (iSel && document.activeElement !== iSel) iSel.value = String(autoSt.config.sweep_interval_sec);
+      if (sSel && document.activeElement !== sSel) sSel.value = String(autoSt.config.min_score);
+      if (mSel && document.activeElement !== mSel) mSel.value = String(autoSt.config.max_per_sweep);
+    }
 
     for (const k of ['leads', 'pace', 'safety', 'mode']) {
       const c = h.cards[k];
@@ -825,7 +850,7 @@
     setV3('b3-v-hot', hot.length ? `${hot.length} hot` : 'Clear', hot.length ? 'warn' : 'ok', `${pending.length} waiting`, Math.min(100, pending.length * 10), `${leads.length} visible in Brave Inbox`);
     setV3('b3-v-hr', r.allowed ? 'Safe' : 'Cap hit', r.hr_count >= r.max_hr ? 'warn' : 'ok', `${r.hr_count} / ${r.max_hr}`, Math.round((r.hr_count / r.max_hr) * 100));
     setV3('b3-v-day', r.day_count < r.max_day ? 'Safe' : 'Cap hit', r.day_count >= r.max_day ? 'warn' : 'ok', `${r.day_count} / ${r.max_day}`, Math.round((r.day_count / r.max_day) * 100));
-    setV3('b3-v-mode', b3.paused ? 'Paused' : 'Active', b3.paused ? 'warn' : 'ok', b3.paused ? 'Manual Only' : 'Armed', 100);
+    setV3('b3-v-mode', b3.paused ? 'Paused' : (autoSt.running_sweep ? 'Working' : 'Auto 24/7'), b3.paused ? 'warn' : 'ok', b3.paused ? 'Manual Only' : (autoSt.running_sweep ? 'Replying' : 'Active 24/7'), 100);
 
     document.getElementById('b3-pause-switch').checked = Boolean(b3.paused);
 
@@ -1223,6 +1248,53 @@
   document.getElementById('b3-peek-scan')?.addEventListener('click', (e) => runBlock3Scan(e.currentTarget));
   document.getElementById('b3-btn-scan')?.addEventListener('click', (e) => runBlock3Scan(e.currentTarget));
   document.getElementById('b3-btn-open-inbox')?.addEventListener('click', (e) => runAction('open_inbox', e.currentTarget));
+  document.getElementById('b3-peek-auto-btn')?.addEventListener('click', () => {
+    const currentlyPaused = latestBlock3?.paused ?? true;
+    if (currentlyPaused) {
+      openConfirm(
+        'Enable 24/7 Safe Auto-Closer?',
+        'S20 FE will automatically scan Sofía Inbox every 5 min and reply to Hot Leads (>=75) with Header-Lock, Compliance Linter, Human Auto-Mute, and max 2 buyers/sweep (<=12/hr). You can pause anytime in 1 tap.',
+        'Start 24/7 Auto-Closer',
+        () => toggleBlock3Pause(false)
+      );
+    } else {
+      toggleBlock3Pause(true);
+    }
+  });
+
+  document.getElementById('b3-btn-save-auto-cfg')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const res = await api('PUT', 'api/v1/block3/auto-config', {
+        sweep_interval_sec: Number(document.getElementById('b3-cfg-interval').value),
+        min_score: Number(document.getElementById('b3-cfg-score').value),
+        max_per_sweep: Number(document.getElementById('b3-cfg-max').value),
+      });
+      renderBlock3(res.block3);
+      notify('Saved 24/7 Auto-Closer pace settings');
+    } catch (err) {
+      notify(`Save error: ${err.message}`);
+    } finally {
+      e.currentTarget.disabled = false;
+    }
+  });
+
+  document.getElementById('b3-btn-auto-sweep')?.addEventListener('click', () => {
+    openConfirm(
+      'Run 1 safe autonomous sweep now?',
+      'Will scan Sofía Inbox and auto-reply to up to ' + (latestBlock3?.auto_closer?.config?.max_per_sweep || 2) + ' Hot Leads using Header-Lock + $0 AI + verified delivery.',
+      'Run sweep now',
+      async () => {
+        try {
+          const res = await api('POST', 'api/v1/block3/auto-sweep');
+          renderBlock3(res.block3);
+          notify(res.result.ok ? 'Autonomous sweep started on S20 FE!' : res.result.error);
+        } catch (err) {
+          notify(`Sweep error: ${err.message}`);
+        }
+      }
+    );
+  });
 
   async function toggleBlock3Pause(newState) {
     try {

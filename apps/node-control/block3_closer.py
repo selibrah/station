@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -35,6 +37,29 @@ DEFAULT_PAGE_NAME = os.environ.get("ROOTATION_PAGE_NAME", "Sofía Bienestar")
 BIO_LINK = os.environ.get("ROOTATION_BIO_LINK", "https://linktw.in/lpsneg")
 STATE_DB = Path(os.environ.get("BRAVE_STATE_DB", str(Path.home() / "rootation-sofia" / "brave_transport.db")))
 CLOSER_PAUSE_FILE = Path(os.environ.get("CLOSER_PAUSE_FILE", str(Path.home() / "rootation" / "monitor" / ".closer_paused")))
+AUTO_CFG_FILE = Path(os.environ.get("CLOSER_AUTO_CFG_FILE", str(Path.home() / "station-node-control" / "data" / "closer_auto.json")))
+
+DEFAULT_AUTO_CONFIG: dict[str, Any] = {
+    "sweep_interval_sec": 300,  # 5 min safe cadence
+    "min_score": 75,            # Hot leads only by default
+    "max_per_sweep": 2,         # Max 2 buyers per sweep
+    "delay_min_sec": 16,        # Human jitter between sends
+    "delay_max_sec": 26,
+}
+
+_BRAVE_LOCK = threading.Lock()
+_AUTO_STATE: dict[str, Any] = {
+    "state": "paused",  # paused | idle | scanning | replying | halted_checkpoint
+    "running_sweep": False,
+    "current_buyer": "",
+    "last_sweep_ts": 0.0,
+    "next_sweep_ts": 0.0,
+    "last_summary": "Not run yet",
+    "sweeps_total": 0,
+    "auto_sent_total": 0,
+    "last_error": "",
+    "recent_fail_buyers": {},  # buyer_key -> ts (1h retry cooldown on failure)
+}
 
 CHECKPOINT_PATTERNS = (
     "verify you are human",
@@ -159,10 +184,272 @@ def set_closer_paused(paused: bool) -> bool:
     CLOSER_PAUSE_FILE.parent.mkdir(parents=True, exist_ok=True)
     if paused:
         CLOSER_PAUSE_FILE.touch(exist_ok=True)
+        _AUTO_STATE["state"] = "paused"
     else:
         if CLOSER_PAUSE_FILE.exists():
             CLOSER_PAUSE_FILE.unlink()
+        if not _AUTO_STATE["running_sweep"]:
+            _AUTO_STATE["state"] = "idle"
+            _AUTO_STATE["next_sweep_ts"] = time.time() + 15.0
     return is_closer_paused()
+
+
+def load_auto_config() -> dict[str, Any]:
+    cfg = dict(DEFAULT_AUTO_CONFIG)
+    if AUTO_CFG_FILE.is_file():
+        try:
+            raw = json.loads(AUTO_CFG_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cfg["sweep_interval_sec"] = max(120, min(1800, int(raw.get("sweep_interval_sec", cfg["sweep_interval_sec"]))))
+                cfg["min_score"] = max(60, min(95, int(raw.get("min_score", cfg["min_score"]))))
+                cfg["max_per_sweep"] = max(1, min(3, int(raw.get("max_per_sweep", cfg["max_per_sweep"]))))
+        except Exception:
+            pass
+    return cfg
+
+
+def save_auto_config(updates: dict[str, Any]) -> dict[str, Any]:
+    cfg = load_auto_config()
+    if "sweep_interval_sec" in updates:
+        cfg["sweep_interval_sec"] = max(120, min(1800, int(updates["sweep_interval_sec"])))
+    if "min_score" in updates:
+        cfg["min_score"] = max(60, min(95, int(updates["min_score"])))
+    if "max_per_sweep" in updates:
+        cfg["max_per_sweep"] = max(1, min(3, int(updates["max_per_sweep"])))
+    AUTO_CFG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = AUTO_CFG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    tmp.replace(AUTO_CFG_FILE)
+    return cfg
+
+
+def select_auto_candidates(
+    leads: list[dict[str, Any]],
+    *,
+    min_score: int = 75,
+    max_per_sweep: int = 2,
+    recent_fail_buyers: dict[str, float] | None = None,
+    now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Pure deterministic safety filter choosing which waiting buyers are safe for autonomous replies."""
+    t_now = now if now is not None else time.time()
+    fails = recent_fail_buyers or {}
+    eligible: list[dict[str, Any]] = []
+    for ld in leads:
+        if not ld.get("needs_reply"):
+            continue
+        if int(ld.get("score") or 0) < min_score:
+            continue
+        if ld.get("human_muted"):
+            continue
+        vip = str(ld.get("vip_alert") or "").lower()
+        if "complaint" in vip or "issue" in vip:
+            # Never auto-reply to complaints/refunds — leave for human owner!
+            continue
+        bkey = (ld.get("buyer") or "").strip().lower()
+        if not bkey:
+            continue
+        if (t_now - float(fails.get(bkey, 0.0))) < 3600.0:
+            continue
+        eligible.append(ld)
+        if len(eligible) >= max_per_sweep:
+            break
+    return eligible
+
+
+def _is_phone_busy_with_chrome_or_locked() -> tuple[bool, str]:
+    if block2_ai.get_flow_job().get("running"):
+        return True, "Google Flow video generation running"
+    ok, _, _, ping = _http_json("GET", f"{PHONE_STATION_URL}/ping", timeout=3.0)
+    if not ok or not isinstance(ping, dict):
+        return True, "Phone Station unreachable"
+    if not ping.get("a11y_connected"):
+        return True, "Accessibility bridge disconnected"
+    if ping.get("device_locked") or not ping.get("screen_interactive", True):
+        return True, "Phone screen locked/asleep"
+    if (ping.get("foreground_pkg") or "") == "com.android.chrome":
+        return True, "User active in Chrome / Google Flow"
+    return False, ""
+
+
+def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False) -> dict[str, Any]:
+    """Execute one safe, bounded autonomous DM Closer sweep inside Brave."""
+    def log(lvl: str, msg: str) -> None:
+        if callable(on_event):
+            try:
+                on_event(lvl, msg)
+            except Exception:
+                pass
+
+    cfg = load_auto_config()
+    if is_closer_paused() and not force:
+        _AUTO_STATE["state"] = "paused"
+        return {"ok": True, "skipped": True, "reason": "Closer paused"}
+
+    busy, busy_reason = _is_phone_busy_with_chrome_or_locked()
+    if busy:
+        _AUTO_STATE["last_summary"] = f"Deferred: {busy_reason}"
+        return {"ok": True, "skipped": True, "reason": busy_reason}
+
+    if not _BRAVE_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "reason": "Another Brave operation is in progress"}
+
+    sent_buyers: list[str] = []
+    skipped_reasons: list[str] = []
+    try:
+        _AUTO_STATE["running_sweep"] = True
+        _AUTO_STATE["state"] = "scanning"
+        _AUTO_STATE["current_buyer"] = ""
+        _AUTO_STATE["last_error"] = ""
+        _AUTO_STATE["sweeps_total"] += 1
+
+        rates = get_rate_stats("direct_dm")
+        if not rates["allowed"]:
+            _AUTO_STATE["last_summary"] = f"Resting: {rates['reason']}"
+            return {"ok": True, "skipped": True, "reason": rates["reason"]}
+
+        scan = scan_brave_inbox(ensure_open=True)
+        candidates = select_auto_candidates(
+            scan.get("leads") or [],
+            min_score=cfg["min_score"],
+            max_per_sweep=cfg["max_per_sweep"],
+            recent_fail_buyers=_AUTO_STATE["recent_fail_buyers"],
+        )
+
+        if not candidates:
+            _AUTO_STATE["last_summary"] = f"Inbox checked ({scan.get('pending_count', 0)} waiting, 0 eligible >= {cfg['min_score']})"
+            return {"ok": True, "sent_count": 0, "sent_buyers": [], "summary": _AUTO_STATE["last_summary"]}
+
+        for idx, cand in enumerate(candidates):
+            if is_closer_paused() and not force:
+                skipped_reasons.append("Paused mid-sweep")
+                break
+            rates = get_rate_stats("direct_dm")
+            if not rates["allowed"]:
+                skipped_reasons.append(rates["reason"])
+                break
+
+            buyer = cand["buyer"]
+            bkey = buyer.strip().lower()
+            _AUTO_STATE["state"] = "replying"
+            _AUTO_STATE["current_buyer"] = buyer
+
+            try:
+                dr = open_and_draft_buyer(buyer, preview=cand.get("preview", ""))
+                if not dr.get("ok"):
+                    _AUTO_STATE["recent_fail_buyers"][bkey] = time.time()
+                    skipped_reasons.append(f"{buyer}: {dr.get('error', 'draft failed')}")
+                    log("warn", f"Auto-Closer skipped {buyer}: {dr.get('error', 'draft failed')}")
+                    continue
+                if not dr.get("lint_ok"):
+                    _AUTO_STATE["recent_fail_buyers"][bkey] = time.time()
+                    skipped_reasons.append(f"{buyer}: lint failed")
+                    log("warn", f"Auto-Closer blocked uncompliant draft for {buyer}: {dr.get('lint_issues')}")
+                    continue
+                if is_closer_paused() and not force:
+                    skipped_reasons.append("Paused before send")
+                    break
+
+                snd = send_approved_dm(dr["header_lock_buyer"], dr["draft_text"])
+                if snd.get("sent"):
+                    sent_buyers.append(dr["header_lock_buyer"])
+                    _AUTO_STATE["auto_sent_total"] += 1
+                    log("ok", f"Auto-Closer SENT & verified DM to {dr['header_lock_buyer']} ({snd.get('latency_ms')} ms)")
+                else:
+                    _AUTO_STATE["recent_fail_buyers"][bkey] = time.time()
+                    skipped_reasons.append(f"{buyer}: {snd.get('error', 'not verified')}")
+                    log("warn", f"Auto-Closer could not verify delivery to {buyer}: {snd.get('error')}")
+            except CloserSafetyAbort as se:
+                msg = str(se)
+                if "checkpoint" in msg.lower() or "login" in msg.lower() or "captcha" in msg.lower():
+                    # HARD FAIL-CLOSED: Auto-pause immediately on Meta checkpoint/login wall!
+                    set_closer_paused(True)
+                    _AUTO_STATE["state"] = "halted_checkpoint"
+                    _AUTO_STATE["last_error"] = msg
+                    _AUTO_STATE["last_summary"] = f"HALTED FAIL-CLOSED: {msg}"
+                    log("fault", f"Auto-Closer HALTED & PAUSED on Meta checkpoint: {msg}")
+                    return {"ok": False, "halted": True, "error": msg, "sent_buyers": sent_buyers}
+                _AUTO_STATE["recent_fail_buyers"][bkey] = time.time()
+                skipped_reasons.append(f"{buyer}: {msg}")
+                log("warn", f"Auto-Closer Header-Lock skipped {buyer}: {msg}")
+
+            # Human jitter delay before moving to next buyer in same sweep
+            if idx + 1 < len(candidates) and not (is_closer_paused() and not force):
+                # Re-open clean inbox list for next buyer after short human pause
+                jitter = random.uniform(cfg["delay_min_sec"], cfg["delay_max_sec"])
+                time.sleep(jitter)
+                scan_brave_inbox(ensure_open=True)
+
+        summary = (
+            f"Sent {len(sent_buyers)} DM(s): {', '.join(sent_buyers)}"
+            if sent_buyers
+            else f"0 sent ({'; '.join(skipped_reasons[:2]) or 'no eligible hot leads'})"
+        )
+        _AUTO_STATE["last_summary"] = summary
+        return {"ok": True, "sent_count": len(sent_buyers), "sent_buyers": sent_buyers, "skipped": skipped_reasons, "summary": summary}
+    except CloserSafetyAbort as se:
+        msg = str(se)
+        if "checkpoint" in msg.lower() or "login" in msg.lower() or "captcha" in msg.lower():
+            set_closer_paused(True)
+            _AUTO_STATE["state"] = "halted_checkpoint"
+        _AUTO_STATE["last_error"] = msg
+        _AUTO_STATE["last_summary"] = f"Safety abort: {msg}"
+        log("fault", f"Auto-Closer safety abort: {msg}")
+        return {"ok": False, "error": msg, "sent_buyers": sent_buyers}
+    except Exception as e:
+        _AUTO_STATE["last_error"] = str(e)[:180]
+        _AUTO_STATE["last_summary"] = f"Sweep error: {str(e)[:120]}"
+        log("warn", f"Auto-Closer error: {str(e)[:140]}")
+        return {"ok": False, "error": str(e)[:180], "sent_buyers": sent_buyers}
+    finally:
+        _AUTO_STATE["running_sweep"] = False
+        _AUTO_STATE["current_buyer"] = ""
+        _AUTO_STATE["last_sweep_ts"] = time.time()
+        _AUTO_STATE["next_sweep_ts"] = time.time() + cfg["sweep_interval_sec"]
+        if _AUTO_STATE["state"] != "halted_checkpoint":
+            _AUTO_STATE["state"] = "paused" if is_closer_paused() else "idle"
+        _BRAVE_LOCK.release()
+
+
+def get_auto_status() -> dict[str, Any]:
+    cfg = load_auto_config()
+    paused = is_closer_paused()
+    now = time.time()
+    next_in = max(0, int(_AUTO_STATE["next_sweep_ts"] - now)) if (not paused and _AUTO_STATE["next_sweep_ts"] > now) else 0
+    return {
+        "paused": paused,
+        "state": "paused" if (paused and not _AUTO_STATE["running_sweep"] and _AUTO_STATE["state"] != "halted_checkpoint") else _AUTO_STATE["state"],
+        "running_sweep": _AUTO_STATE["running_sweep"],
+        "current_buyer": _AUTO_STATE["current_buyer"],
+        "last_sweep_ts": _AUTO_STATE["last_sweep_ts"],
+        "next_sweep_in_sec": next_in,
+        "last_summary": _AUTO_STATE["last_summary"],
+        "sweeps_total": _AUTO_STATE["sweeps_total"],
+        "auto_sent_total": _AUTO_STATE["auto_sent_total"],
+        "last_error": _AUTO_STATE["last_error"],
+        "config": cfg,
+    }
+
+
+def auto_closer_daemon_loop(on_event: Any = None) -> None:
+    """24/7 background thread on S20 FE: sleeps when paused, wakes every sweep_interval_sec when active."""
+    time.sleep(12.0)
+    while True:
+        try:
+            cfg = load_auto_config()
+            if is_closer_paused():
+                _AUTO_STATE["state"] = "paused"
+                time.sleep(5.0)
+                continue
+            now = time.time()
+            if _AUTO_STATE["next_sweep_ts"] == 0.0:
+                _AUTO_STATE["next_sweep_ts"] = now + 10.0
+            if now >= _AUTO_STATE["next_sweep_ts"]:
+                run_auto_closer_sweep(on_event=on_event, force=False)
+            else:
+                time.sleep(5.0)
+        except Exception:
+            time.sleep(15.0)
 
 
 def score_buyer_lead(buyer: str, preview: str, recently_sent: bool = False) -> dict[str, Any]:
@@ -377,9 +664,11 @@ def scan_brave_inbox(ensure_open: bool = True) -> dict[str, Any]:
     )
     if ensure_open and not on_sofia_inbox:
         snap = _snap_brave(navigate_inbox=True)
-        # Poll up to 8s for Meta Business Suite React SPA to render inbox threads
+        # Poll up to 8s for Meta Business Suite React SPA + Instagram banner to finish layout shift
         for _ in range(5):
             if parse_inbox_threads(snap):
+                time.sleep(1.8)
+                snap = _snap_brave(ensure_open=False)
                 break
             time.sleep(1.5)
             snap = _snap_brave(ensure_open=False)
@@ -402,6 +691,9 @@ def scan_brave_inbox(ensure_open: bool = True) -> dict[str, Any]:
         for _ in range(5):
             threads = parse_inbox_threads(snap, rates["recent_buyers_24h"])
             if threads:
+                time.sleep(1.8)
+                snap = _snap_brave(ensure_open=False)
+                threads = parse_inbox_threads(snap, rates["recent_buyers_24h"])
                 break
             time.sleep(1.5)
             snap = _snap_brave(ensure_open=False)
@@ -510,28 +802,46 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
     assert_brave_valid(snap)
     verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
 
-    # If target buyer is visible in inbox list, tap them cleanly
-    threads = parse_inbox_threads(snap)
-    match = next((t for t in threads if t["buyer"].lower() == target_buyer.lower()), None)
-    if match:
-        preview = preview or match["preview"]
-        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
-        time.sleep(1.8)
-        snap = _snap_brave(ensure_open=False)
-        assert_brave_valid(snap)
-        verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
+    # Tap buyer thread and verify Header-Lock (with 1 automatic clean-reload retry if a new message shifted rows mid-tap)
+    locked_buyer = ""
+    active: dict[str, Any] = {}
+    for attempt in range(2):
+        threads = parse_inbox_threads(snap)
+        match = next((t for t in threads if t["buyer"].lower() == target_buyer.lower()), None)
+        if match:
+            preview = preview or match["preview"]
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
+            time.sleep(2.0)
+            snap = _snap_brave(ensure_open=False)
+            assert_brave_valid(snap)
+            verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
 
-    active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
-
-    # If active chat isn't visible yet (portrait or panned left), swipe left gently to bring chat column into view
-    if not active["reply_ref"] and not active["buyer_messages"]:
-        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "left"}, timeout=6.0)
-        time.sleep(0.9)
-        snap = _snap_brave(ensure_open=False)
-        assert_brave_valid(snap)
         active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
+        if not active["reply_ref"] and not active["buyer_messages"]:
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "left"}, timeout=6.0)
+            time.sleep(0.9)
+            snap = _snap_brave(ensure_open=False)
+            assert_brave_valid(snap)
+            active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
 
-    locked_buyer = verify_header_lock(active, target_buyer, expected_preview=preview)
+        try:
+            locked_buyer = verify_header_lock(active, target_buyer, expected_preview=preview)
+            break
+        except CloserSafetyAbort:
+            if attempt == 0:
+                # Row likely shifted due to Instagram banner or incoming message — reload clean inbox and retry ONCE
+                snap = _snap_brave(navigate_inbox=True)
+                for _ in range(5):
+                    if parse_inbox_threads(snap):
+                        time.sleep(1.8)
+                        snap = _snap_brave(ensure_open=False)
+                        break
+                    time.sleep(1.5)
+                    snap = _snap_brave(ensure_open=False)
+                assert_brave_valid(snap)
+                verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
+            else:
+                raise
     # Burst-group all consecutive buyer messages + sidebar bio into persistent Buyer Memory & Persona classifier
     msgs = active["buyer_messages"] or ([preview] if preview else [])
     if preview and not any(preview.lower()[:20] in m.lower() for m in msgs):
@@ -561,7 +871,10 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
         "5. Output ONLY the exact plain-text message to send."
     )
 
-    ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 180}, timeout=30.0)
+    ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 180}, timeout=45.0)
+    if not ai_ok:
+        time.sleep(2.0)
+        ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 180}, timeout=45.0)
     if not ai_ok or not isinstance(ai_data, dict) or not ai_data.get("ok"):
         return {"ok": False, "error": f"Pocket AI failed (HTTP {code}): {ai_data}"}
 
@@ -769,12 +1082,28 @@ def build_block3_humanized(paused: bool, rates: dict[str, Any], leads: list[dict
     }
 
     # Card 4: Closer Mode
-    c_mode = {
-        "chip": "Paused (Safe)" if paused else "Armed",
-        "level": "ok" if not paused else "warn",
-        "headline": "Manual review mode (background auto-send paused)." if paused else "Closer active — ready for manual approvals & sweeps.",
-        "detail": "You can pause or resume anytime with one tap from your phone.",
-    }
+    auto_st = get_auto_status()
+    if paused:
+        c_mode = {
+            "chip": "Paused (Safe)",
+            "level": "warn",
+            "headline": "Background Auto-Closer is paused (Manual 1-tap mode).",
+            "detail": "Tap Start 24/7 Auto-Closer when you want the phone to reply to hot leads automatically.",
+        }
+    elif auto_st["running_sweep"]:
+        c_mode = {
+            "chip": "Replying now",
+            "level": "ok",
+            "headline": f"Auto-Closer is working right now ({auto_st['current_buyer'] or 'scanning inbox'}).",
+            "detail": f"Safe cadence: max {auto_st['config']['max_per_sweep']} hot buyers every {auto_st['config']['sweep_interval_sec'] // 60} min.",
+        }
+    else:
+        c_mode = {
+            "chip": "Auto 24/7 ON",
+            "level": "ok",
+            "headline": f"24/7 Auto-Closer is ACTIVE ({auto_st['auto_sent_total']} auto-sent · next sweep in {auto_st['next_sweep_in_sec']}s).",
+            "detail": f"Last sweep: {auto_st['last_summary']}. Tap Pause anytime to stop immediately.",
+        }
 
     if not rates["allowed"]:
         level, badge = "warn", "Hourly/daily cap reached"
@@ -834,6 +1163,7 @@ def collect_block3_status() -> dict[str, Any]:
         "last_scan_ts": last_scan_ts,
         "leads": leads,
         "active_draft": _CLOSER_CACHE.get("active_draft"),
+        "auto_closer": get_auto_status(),
         "clientele_dna": dna,
         "personas": personas,
         "profiles": profiles,

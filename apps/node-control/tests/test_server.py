@@ -233,6 +233,36 @@ class TestNodeControlBlock1(unittest.TestCase):
         pb_res = buyer_memory.update_persona_playbook("burned_skeptic", "Custom skeptic playbook", db_path=db_p)
         self.assertTrue(pb_res["ok"])
 
+    def test_auto_closer_safety_candidate_filter_and_config(self):
+        leads = [
+            {"buyer": "Hot Muted", "needs_reply": True, "score": 98, "human_muted": True, "vip_alert": ""},
+            {"buyer": "Complaint VIP", "needs_reply": True, "score": 96, "human_muted": False, "vip_alert": "Order issue / Complaint — handle personally"},
+            {"buyer": "Failed Recently", "needs_reply": True, "score": 95, "human_muted": False, "vip_alert": ""},
+            {"buyer": "Eliada Cruz", "needs_reply": True, "score": 94, "human_muted": False, "vip_alert": ""},
+            {"buyer": "Lupe Heredia", "needs_reply": True, "score": 94, "human_muted": False, "vip_alert": ""},
+            {"buyer": "Victor Menera", "needs_reply": True, "score": 94, "human_muted": False, "vip_alert": ""},
+            {"buyer": "Low Warm", "needs_reply": True, "score": 68, "human_muted": False, "vip_alert": ""},
+        ]
+        now = 10000.0
+        picked = block3_closer.select_auto_candidates(
+            leads,
+            min_score=75,
+            max_per_sweep=2,
+            recent_fail_buyers={"failed recently": now - 600.0},
+            now=now,
+        )
+        self.assertEqual([c["buyer"] for c in picked], ["Eliada Cruz", "Lupe Heredia"])
+
+        orig_cfg = block3_closer.AUTO_CFG_FILE
+        try:
+            block3_closer.AUTO_CFG_FILE = Path(self.tmp.name) / "auto.json"
+            saved = block3_closer.save_auto_config({"sweep_interval_sec": 30, "max_per_sweep": 99, "min_score": 10})
+            self.assertEqual(saved["sweep_interval_sec"], 120)  # clamped safe min
+            self.assertEqual(saved["max_per_sweep"], 3)         # clamped safe max
+            self.assertEqual(saved["min_score"], 60)            # clamped safe min
+        finally:
+            block3_closer.AUTO_CFG_FILE = orig_cfg
+
 
 if __name__ == "__main__":
     unittest.main()
