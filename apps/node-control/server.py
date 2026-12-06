@@ -44,9 +44,10 @@ import block8_insights
 import block9_strategist
 import block10_safety
 import block11_fleet
+import block12_chronicle
 import buyer_memory
 
-APP_VERSION = "2.0.0-fleet-complete"
+APP_VERSION = "2.1.0-flight-recorder"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -228,6 +229,10 @@ def append_event(level: str, message: str) -> dict[str, Any]:
                 EVENTS_FILE.write_text("\n".join(lines[-200:]) + "\n", encoding="utf-8")
         except Exception:
             pass
+    try:
+        block12_chronicle.record_legacy_event(ev["level"], ev["message"])
+    except Exception:
+        pass
     return ev
 
 
@@ -961,11 +966,22 @@ def apply_wake_lock(enabled: bool) -> None:
 def watchdog_loop() -> None:
     """24/7 on-phone self-healing loop (runs every 30s with zero Mac dependency)."""
     time.sleep(5.0)
+    tick_count = 0
     while True:
         try:
+            tick_count += 1
             guards = load_guards()
             _WATCHDOG_STATE["last_tick_ts"] = time.time()
             services, meta = probe_all_services()
+
+            # Zero-noise Flight Recorder state-delta observer (records only real transitions)
+            try:
+                batt_obs = read_battery(force=False)
+                block12_chronicle.observe_state_deltas(services=services, meta=meta, battery=batt_obs)
+                if tick_count % 10 == 1:
+                    block12_chronicle.sync_economic_and_delivery_deltas()
+            except Exception:
+                pass
 
             # 1. Auto-refocus Brave ONLY when phone drifted to idle/launcher/systemui (never hijack active Chrome/Flow!)
             fg_pkg = meta["fg_pkg"] or ""
@@ -1125,7 +1141,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1194,6 +1210,47 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, block11_fleet.collect_block11_status())
+            return
+        if path == "/api/v1/block12/status":
+            if not self._require_auth():
+                return
+            from urllib.parse import parse_qs as _parse_qs
+            qp = _parse_qs(query)
+            win = (qp.get("window") or ["7d"])[0]
+            cat = (qp.get("category") or ["all"])[0]
+            blk_raw = (qp.get("block") or ["0"])[0]
+            blk = int(blk_raw) if blk_raw.isdigit() else 0
+            sev = (qp.get("severity") or ["all"])[0]
+            srch = (qp.get("q") or [""])[0]
+            self._send_json(
+                HTTPStatus.OK,
+                block12_chronicle.collect_block12_status(
+                    window=win,
+                    category=cat,
+                    block=blk or None,
+                    severity=sev,
+                    search=srch,
+                ),
+            )
+            return
+        if path == "/api/v1/block12/ai-pack":
+            if not self._require_auth():
+                return
+            from urllib.parse import parse_qs as _parse_qs
+            qp = _parse_qs(query)
+            win = (qp.get("window") or ["7d"])[0]
+            fmt = (qp.get("format") or ["json"])[0].lower()
+            pack = block12_chronicle.build_ai_context_pack(window=win)
+            if fmt in ("md", "markdown", "text"):
+                raw = pack["markdown"].encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self._send_json(HTTPStatus.OK, pack)
             return
         if path == "/api/v1/block6/thumb":
             if not self._require_auth():
@@ -1732,6 +1789,51 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             )
             self._send_json(HTTPStatus.OK, {"result": res})
             return
+        if path == "/api/v1/block12/sync":
+            services, meta = probe_all_services()
+            d_state = block12_chronicle.observe_state_deltas(services=services, meta=meta, battery=read_battery(force=False))
+            d_econ = block12_chronicle.sync_economic_and_delivery_deltas()
+            win = str(body.get("window") or "7d")
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "result": {"ok": True, "state_deltas": len(d_state), **d_econ},
+                    "block12": block12_chronicle.collect_block12_status(window=win),
+                },
+            )
+            return
+        if path == "/api/v1/block12/note":
+            title = str(body.get("title") or "").strip()
+            summary = str(body.get("summary") or "").strip()
+            blk = int(body.get("block") or 0)
+            sev = str(body.get("severity") or "info")
+            if not title:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Note title is required"})
+                return
+            rec = block12_chronicle.record(
+                block=blk,
+                category="note",
+                severity=sev,
+                event_code="OWNER_NOTE",
+                actor="owner",
+                title=title,
+                summary=summary or title,
+                context={"pinned_by": "owner"},
+            )
+            self._send_json(
+                HTTPStatus.OK,
+                {"result": rec, "block12": block12_chronicle.collect_block12_status(window=str(body.get("window") or "7d"))},
+            )
+            return
+        if path == "/api/v1/block12/resolve":
+            eid = int(body.get("id") or 0)
+            note = str(body.get("note") or "Marked resolved by owner")
+            res = block12_chronicle.resolve_event(eid, note)
+            self._send_json(
+                HTTPStatus.OK,
+                {"result": res, "block12": block12_chronicle.collect_block12_status(window=str(body.get("window") or "7d"))},
+            )
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
 
@@ -1812,6 +1914,10 @@ def main() -> None:
     save_guards(guards)
     if guards.get("keep_screen_awake"):
         apply_wake_lock(True)
+    try:
+        block12_chronicle.ensure_initial_backfill()
+    except Exception:
+        pass
     append_event("ok", f"Station Node Control {APP_VERSION} started on :{PORT} (24/7 standalone mode)")
 
     if os.environ.get("NODE_CONTROL_DISABLE_WATCHDOG") != "1":

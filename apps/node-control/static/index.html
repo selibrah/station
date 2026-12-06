@@ -92,7 +92,7 @@
         </div>
 
         <div class="rail-group">
-          <h2 class="rail-section-title">System roadmap (11 blocks)</h2>
+          <h2 class="rail-section-title">System roadmap (12 blocks)</h2>
           <ul class="block-list">
             <li><button type="button" class="block-btn active" data-block="1"><span>1. Phone Runtime 24/7</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="2"><span>2. Pocket AI &amp; Flow</span><span class="block-pill">Live</span></button></li>
@@ -105,6 +105,7 @@
             <li><button type="button" class="block-btn" data-block="9"><span>9. Growth Strategist</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="10"><span>10. Safety &amp; Watchdog</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="11"><span>11. Multi-Phone Fleet</span><span class="block-pill">Live</span></button></li>
+            <li><button type="button" class="block-btn" data-block="12"><span>12. Flight Recorder &amp; AI Log</span><span class="block-pill">Live</span></button></li>
           </ul>
         </div>
       </div>
@@ -130,6 +131,7 @@
         <button type="button" class="block-strip-btn" data-block="9">9. Strategist</button>
         <button type="button" class="block-strip-btn" data-block="10">10. Safety</button>
         <button type="button" class="block-strip-btn" data-block="11">11. Fleet</button>
+        <button type="button" class="block-strip-btn" data-block="12">12. Flight Log</button>
       </nav>
 
       <!-- Top Mode Switcher + Live Sync Indicator -->
@@ -2808,6 +2810,266 @@
           </div>
         </div>
       </div><!-- /block-11-view -->
+
+      <!-- BLOCK 12 CONTAINER: SIGNAL-ONLY FLIGHT RECORDER & AI SELF-HEALING JOURNAL -->
+      <div id="block-12-view" hidden>
+        <!-- BLOCK 12: EASY PEEK (HUMAN-READY DAILY & WEEKLY STORY) -->
+        <div id="panel-b12-peek" class="peek-wrap">
+          <section class="peek-hero ok" id="b12-peek-hero">
+            <div class="peek-hero-copy">
+              <span class="status-badge ok" id="b12-peek-badge">
+                <span class="led ok" id="b12-peek-led" style="margin-top:0" aria-hidden="true"></span>
+                <span id="b12-peek-badge-text">Flight Recorder</span>
+              </span>
+              <h1 class="peek-verdict" id="b12-peek-verdict">Loading high-signal daily &amp; weekly history...</h1>
+              <p class="peek-explain" id="b12-peek-explain">Zero-noise black-box recorder: captures every real action, state change, revenue jump, error, and self-heal — formatted for both AI self-healing and human review.</p>
+            </div>
+            <div class="peek-cta-stack">
+              <button type="button" class="btn btn-primary btn-lg" id="b12-peek-copy-ai">Copy AI Pack (7d)</button>
+              <button type="button" class="btn" id="b12-peek-sync">Sync &amp; Scan Now</button>
+              <button type="button" class="btn btn-sm" id="b12-peek-open-control">Open Full Journal &amp; AI Pack</button>
+            </div>
+          </section>
+
+          <section class="peek-grid" aria-label="Flight Recorder summary cards">
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Today (24h Pulse)</span>
+                <span class="state-chip ok" id="b12-pk-today-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b12-pk-today-human">Checking last 24 hours of actions...</p>
+              <p class="peek-card-why" id="b12-pk-today-why">Routine polling noise is automatically filtered out.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">7-Day Health &amp; Heals</span>
+                <span class="state-chip ok" id="b12-pk-week-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b12-pk-week-human">Checking weekly actions &amp; recoveries...</p>
+              <p class="peek-card-why" id="b12-pk-week-why">90-day SQLite retention with automatic duplicate coalescing.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Open Issues / Drift</span>
+                <span class="state-chip ok" id="b12-pk-issues-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b12-pk-issues-human">Checking unresolved warnings and errors...</p>
+              <p class="peek-card-why" id="b12-pk-issues-why">Self-healed faults auto-close; unresolved errors stay pinned for fixing.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">AI Diagnostic Pack</span>
+                <span class="state-chip ok" id="b12-pk-ai_pack-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b12-pk-ai_pack-human">AI Self-Healing &amp; Improvement Context Pack is ready.</p>
+              <p class="peek-card-why" id="b12-pk-ai_pack-why">Token-dense &amp; secret-redacted for instant Antigravity analysis.</p>
+            </article>
+          </section>
+
+          <!-- Human-Ready Story Feed -->
+          <section class="panel" aria-labelledby="b12-story-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b12-story-heading">Human-Ready Story Timeline (Zero Noise)</h2>
+                <span class="panel-sub" id="b12-story-sub">Clean summary of important events, actions, revenue jumps &amp; self-heals</span>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm" id="b12-story-win-24h">Today (24h)</button>
+                <button type="button" class="btn btn-sm btn-primary" id="b12-story-win-7d">This Week (7d)</button>
+              </div>
+            </div>
+            <div class="tool-body">
+              <div class="dna-obj-list" id="b12-peek-story"></div>
+            </div>
+          </section>
+
+          <div class="peek-footer-bar">
+            <span id="b12-peek-footer">Syncing Flight Recorder...</span>
+            <div class="peek-footer-actions">
+              <button type="button" class="btn btn-sm" id="b12-peek-refresh">Refresh Journal</button>
+              <button type="button" class="btn btn-sm" id="b12-peek-goto-ctrl-2">Full AI Pack &amp; Filters</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 12: FULL CONTROL (DEEP BLACK-BOX FILTERS + AI SELF-HEALING PACK + PIN NOTE) -->
+        <div id="panel-b12-control" class="control-wrap" hidden>
+          <!-- Filter & Sync Toolbar -->
+          <section class="panel" aria-labelledby="b12-filter-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b12-filter-heading">Signal-Only Flight Recorder Controls</h2>
+                <span class="panel-sub">Filter by timeframe, category, block, or errors — all secrets auto-redacted</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm btn-primary" id="b12-ctrl-sync">Sync State &amp; Deliveries</button>
+                <button type="button" class="btn btn-sm" id="b12-ctrl-copy-ai">Copy AI Pack</button>
+              </div>
+            </div>
+            <div class="tool-body" style="flex-direction:row;flex-wrap:wrap;gap:10px;align-items:flex-end">
+              <div>
+                <label class="field-label" for="b12-f-window">Window</label>
+                <select id="b12-f-window" class="field-select">
+                  <option value="24h">Today (24h)</option>
+                  <option value="7d" selected>Last 7 Days</option>
+                  <option value="30d">Last 30 Days</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="b12-f-category">Category</label>
+                <select id="b12-f-category" class="field-select">
+                  <option value="all" selected>All High-Signal</option>
+                  <option value="action">Actions (DM/C2DM/Reels)</option>
+                  <option value="state_change">State Changes</option>
+                  <option value="error">Errors / Drift</option>
+                  <option value="heal">Self-Heals</option>
+                  <option value="revenue">Revenue / Sales</option>
+                  <option value="config">Config &amp; Caps</option>
+                  <option value="audit">Audits &amp; Auth</option>
+                  <option value="note">Owner Notes</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="b12-f-block">Block</label>
+                <select id="b12-f-block" class="field-select">
+                  <option value="0" selected>All Blocks</option>
+                  <option value="1">B1 Runtime</option>
+                  <option value="2">B2 Pocket AI &amp; Flow</option>
+                  <option value="3">B3 DM Closer</option>
+                  <option value="4">B4 Comments &amp; C2DM</option>
+                  <option value="5">B5 Lens &amp; Links</option>
+                  <option value="6">B6 Video Factory</option>
+                  <option value="7">B7 Auto-Publisher</option>
+                  <option value="8">B8 Insights</option>
+                  <option value="9">B9 Strategist</option>
+                  <option value="10">B10 Safety</option>
+                  <option value="11">B11 Fleet</option>
+                  <option value="12">B12 Flight Log</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="b12-f-severity">Severity</label>
+                <select id="b12-f-severity" class="field-select">
+                  <option value="all" selected>All</option>
+                  <option value="warn+">Warnings &amp; Errors Only</option>
+                </select>
+              </div>
+              <div style="flex:1;min-width:160px">
+                <label class="field-label" for="b12-f-search">Search</label>
+                <input id="b12-f-search" type="search" class="auth-input" style="font-family:var(--font-sans);margin:0" placeholder="Buyer, error code, service...">
+              </div>
+              <button type="button" class="btn btn-sm" id="b12-f-apply">Apply</button>
+            </div>
+          </section>
+
+          <!-- Daily Rollup Table -->
+          <section class="panel" aria-labelledby="b12-daily-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b12-daily-heading">Daily &amp; Weekly Rollup</h2>
+                <span class="panel-sub">Day-by-day summary of actions, revenue jumps, errors, self-heals &amp; config edits</span>
+              </div>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b12-daily-heading">
+              <table class="services-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Day (UTC)</th>
+                    <th scope="col">Actions</th>
+                    <th scope="col">Revenue</th>
+                    <th scope="col">Errors</th>
+                    <th scope="col">Self-Heals</th>
+                    <th scope="col">Configs</th>
+                    <th scope="col">Highlights</th>
+                  </tr>
+                </thead>
+                <tbody id="b12-daily-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Main Split: Signal-Only Black-Box Event Stream + AI Context Pack & Self-Improve Candidates -->
+          <div class="ops-grid">
+            <section class="panel" aria-labelledby="b12-events-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b12-events-heading">High-Signal Black-Box Stream</h2>
+                  <span class="panel-sub" id="b12-events-sub">Coalesced events (duplicate bursts merged into ×N)</span>
+                </div>
+                <span class="mono" id="b12-events-count">0 entries</span>
+              </div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b12-events-heading" style="max-height:460px;overflow:auto">
+                <table class="services-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Time</th>
+                      <th scope="col">Source</th>
+                      <th scope="col">Signal</th>
+                      <th scope="col" class="col-actions">State</th>
+                    </tr>
+                  </thead>
+                  <tbody id="b12-events-tbody"></tbody>
+                </table>
+              </div>
+
+              <!-- Quick Owner Note Pinning -->
+              <form id="b12-note-form" class="tool-body" style="border-top:1px solid var(--border)">
+                <div style="font-weight:600;font-size:13px">Pin Important Note to Black Box (for future AI &amp; human review)</div>
+                <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px">
+                  <input id="b12-note-title" type="text" class="auth-input" style="font-family:var(--font-sans);margin:0" required placeholder="e.g. Swapped USB charger / Testing new hook angle">
+                  <select id="b12-note-block" class="field-select">
+                    <option value="0">Global</option>
+                    <option value="1">B1 Runtime</option>
+                    <option value="2">B2 Flow</option>
+                    <option value="3">B3 DM Closer</option>
+                    <option value="4">B4 Comments</option>
+                    <option value="5">B5 Lens/Links</option>
+                    <option value="6">B6 Factory</option>
+                    <option value="7">B7 Publisher</option>
+                    <option value="8">B8 Insights</option>
+                    <option value="9">B9 Strategist</option>
+                    <option value="10">B10 Safety</option>
+                    <option value="11">B11 Fleet</option>
+                  </select>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <input id="b12-note-summary" type="text" class="auth-input" style="font-family:var(--font-sans);margin:0;flex:1" placeholder="Optional details / why this matters...">
+                  <button type="submit" class="btn btn-primary btn-sm" id="b12-btn-pin-note">Pin Note</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="panel" aria-labelledby="b12-ai-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b12-ai-heading">AI-Optimized Diagnostic &amp; Self-Improve Pack</h2>
+                  <span class="panel-sub">Dense, zero-noise context designed for Antigravity to diagnose &amp; upgrade the OS</span>
+                </div>
+                <span class="state-chip ok" id="b12-ai-tok-chip">~0 tok</span>
+              </div>
+              <div class="tool-body">
+                <div style="font-weight:600;font-size:12.5px;color:var(--ink-muted)">Auto-Detected Self-Improvement Candidates (Tier-0)</div>
+                <div class="dna-obj-list" id="b12-candidates-list"></div>
+
+                <div class="tool-actions" style="justify-content:space-between;margin-top:6px">
+                  <div style="display:flex;gap:6px">
+                    <button type="button" class="btn btn-sm btn-primary" id="b12-pack-fmt-md">AI Compact MD</button>
+                    <button type="button" class="btn btn-sm" id="b12-pack-fmt-json">AI Structured JSON</button>
+                  </div>
+                  <div style="display:flex;gap:6px">
+                    <button type="button" class="btn btn-sm btn-primary" id="b12-btn-copy-pack">Copy for AI</button>
+                    <button type="button" class="btn btn-sm" id="b12-btn-dl-pack">Download .md</button>
+                  </div>
+                </div>
+                <textarea id="b12-ai-pack-text" class="field-textarea mono" rows="16" readonly style="font-size:11.5px;line-height:1.45"></textarea>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div><!-- /block-12-view -->
     </main>
   </div>
 

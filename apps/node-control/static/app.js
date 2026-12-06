@@ -28,7 +28,10 @@
   let latestBlock9 = null;
   let latestBlock10 = null;
   let latestBlock11 = null;
+  let latestBlock12 = null;
   let b11ProvisionInitialized = false;
+  let b12Window = '7d';
+  let b12PackFmt = 'md';
   let b6PreviewBeats = [];
   let b5FilterMode = 'sofia';
   let lastGeneratedDnaHook = null;
@@ -151,20 +154,20 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..11)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..12)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
     document.getElementById('tab-control').setAttribute('aria-selected', String(!isPeek));
 
-    for (let i = 1; i <= 11; i++) {
+    for (let i = 1; i <= 12; i++) {
       const v = document.getElementById(`block-${i}-view`);
       if (v) v.hidden = activeBlock !== i;
     }
 
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
-    for (let i = 2; i <= 11; i++) {
+    for (let i = 2; i <= 12; i++) {
       const pk = document.getElementById(`panel-b${i}-peek`);
       const ct = document.getElementById(`panel-b${i}-control`);
       if (pk) pk.hidden = !isPeek;
@@ -183,7 +186,7 @@
   }
 
   function setBlock(num) {
-    activeBlock = num >= 1 && num <= 11 ? num : 1;
+    activeBlock = num >= 1 && num <= 12 ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
@@ -197,13 +200,14 @@
     if (activeBlock === 9) refreshBlock9(true);
     if (activeBlock === 10) refreshBlock10(true);
     if (activeBlock === 11) refreshBlock11(true);
+    if (activeBlock === 12) refreshBlock12(true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
   document.getElementById('tab-control').addEventListener('click', () => setMode('control'));
   document.getElementById('peek-open-control').addEventListener('click', () => setMode('control'));
   document.getElementById('peek-goto-control-2').addEventListener('click', () => setMode('control'));
-  for (let i = 2; i <= 11; i++) {
+  for (let i = 2; i <= 12; i++) {
     document.getElementById(`b${i}-peek-open-control`)?.addEventListener('click', () => setMode('control'));
     document.getElementById(`b${i}-peek-goto-ctrl-2`)?.addEventListener('click', () => setMode('control'));
   }
@@ -217,7 +221,7 @@
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
     const savedBlk = Number(localStorage.getItem('snc_block'));
-    if (savedBlk >= 1 && savedBlk <= 11) activeBlock = savedBlk;
+    if (savedBlk >= 1 && savedBlk <= 12) activeBlock = savedBlk;
   } catch (_) {}
   syncVisibility();
 
@@ -1236,6 +1240,7 @@
     if (activeBlock === 9) refreshBlock9(true);
     if (activeBlock === 10) refreshBlock10(true);
     if (activeBlock === 11) refreshBlock11(true);
+    if (activeBlock === 12) refreshBlock12(true);
   }
   document.getElementById('btn-top-refresh').addEventListener('click', refreshActiveBlockNow);
   document.getElementById('mobile-refresh').addEventListener('click', refreshActiveBlockNow);
@@ -4062,6 +4067,288 @@
     }
   });
 
+  // ---- BLOCK 12: SIGNAL-ONLY FLIGHT RECORDER & AI SELF-HEALING JOURNAL ----
+  function b12ChipLevel(ev) {
+    if (ev.severity === 'critical' || ev.severity === 'error' || ev.category === 'error') return 'fault';
+    if (ev.severity === 'warn') return 'warn';
+    return 'ok';
+  }
+
+  function renderB12PackText() {
+    if (!latestBlock12) return;
+    const ta = document.getElementById('b12-ai-pack-text');
+    if (!ta) return;
+    if (b12PackFmt === 'json') {
+      const compact = {
+        window: latestBlock12.window,
+        kpis_24h: latestBlock12.kpis_24h,
+        kpis_7d: latestBlock12.kpis_7d,
+        candidates: latestBlock12.candidates,
+        daily_rollup: latestBlock12.daily_rollup,
+        events: (latestBlock12.events || []).slice(0, 45).map((e) => ({
+          t: e.time_human, b: e.block, cat: e.category, sev: e.severity,
+          code: e.event_code, act: e.actor, x: e.occurrences, ok: e.resolved,
+          title: e.title, ctx: e.context,
+        })),
+      };
+      ta.value = JSON.stringify(compact, null, 2);
+    } else {
+      ta.value = latestBlock12.ai_pack?.markdown || '';
+    }
+    document.getElementById('b12-pack-fmt-md')?.classList.toggle('btn-primary', b12PackFmt === 'md');
+    document.getElementById('b12-pack-fmt-json')?.classList.toggle('btn-primary', b12PackFmt === 'json');
+  }
+
+  function renderBlock12(b12) {
+    latestBlock12 = b12;
+    const h = b12.humanized;
+    const evs = b12.events || [];
+
+    // Easy Peek Hero
+    document.getElementById('b12-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b12-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b12-peek-led').className = `led ${h.level}`;
+    document.getElementById('b12-peek-badge-text').textContent = h.badge;
+    document.getElementById('b12-peek-verdict').textContent = h.verdict;
+    document.getElementById('b12-peek-explain').textContent = h.explain;
+    document.getElementById('b12-peek-footer').textContent = h.footer;
+
+    for (const k of ['today', 'week', 'issues', 'ai_pack']) {
+      const c = h.cards[k];
+      if (!c) continue;
+      const chip = document.getElementById(`b12-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b12-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b12-pk-${k}-why`).textContent = c.detail;
+    }
+
+    // Easy Peek Human-Ready Story Feed
+    document.getElementById('b12-story-win-24h')?.classList.toggle('btn-primary', b12Window === '24h');
+    document.getElementById('b12-story-win-7d')?.classList.toggle('btn-primary', b12Window !== '24h');
+    const storyWrap = document.getElementById('b12-peek-story');
+    storyWrap.innerHTML = '';
+    if (!evs.length) {
+      storyWrap.innerHTML = '<div style="font-size:13px;color:var(--ink-muted)">No high-signal events recorded in this timeframe yet. Routine polling noise is hidden automatically.</div>';
+    } else {
+      for (const ev of evs.slice(0, 20)) {
+        const div = document.createElement('div');
+        div.className = 'dna-obj-item';
+        const lvl = b12ChipLevel(ev);
+        const occ = ev.occurrences > 1 ? ` ×${ev.occurrences}` : '';
+        div.innerHTML = `
+          <div class="dna-obj-top">
+            <strong class="b12-st-title" style="font-size:13.5px"></strong>
+            <span class="state-chip ${lvl} b12-st-chip"></span>
+          </div>
+          <div class="b12-st-sub" style="font-size:12.5px;color:var(--ink-muted);margin-top:4px"></div>
+        `;
+        div.querySelector('.b12-st-title').textContent = ev.title;
+        div.querySelector('.b12-st-chip').textContent = `B${ev.block} · ${ev.category.toUpperCase()}${occ}`;
+        div.querySelector('.b12-st-sub').textContent = `${ev.time_human} (${ev.actor}) — ${ev.summary}`;
+        storyWrap.appendChild(div);
+      }
+    }
+
+    // Daily Rollup Table
+    const dTbody = document.getElementById('b12-daily-tbody');
+    dTbody.innerHTML = '';
+    for (const d of b12.daily_rollup || []) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td data-label="Day (UTC)" class="mono"></td>
+        <td data-label="Actions" class="mono"></td>
+        <td data-label="Revenue" class="mono"></td>
+        <td data-label="Errors" class="mono"></td>
+        <td data-label="Self-Heals" class="mono"></td>
+        <td data-label="Configs" class="mono"></td>
+        <td data-label="Highlights" style="font-size:12px;color:var(--ink-muted)"></td>
+      `;
+      tr.children[0].textContent = d.day;
+      tr.children[1].textContent = String(d.actions);
+      tr.children[2].textContent = String(d.revenue);
+      tr.children[3].textContent = String(d.errors);
+      tr.children[4].textContent = String(d.heals);
+      tr.children[5].textContent = String(d.configs);
+      tr.children[6].textContent = (d.highlights || []).join(' · ') || 'Clean run';
+      dTbody.appendChild(tr);
+    }
+
+    // High-Signal Black-Box Stream Table
+    document.getElementById('b12-events-count').textContent = `${evs.length} entries (${b12.window})`;
+    const eTbody = document.getElementById('b12-events-tbody');
+    eTbody.innerHTML = '';
+    for (const ev of evs) {
+      const tr = document.createElement('tr');
+      const lvl = b12ChipLevel(ev);
+      const occ = ev.occurrences > 1 ? ` ×${ev.occurrences}` : '';
+      const isOpen = !ev.resolved && (ev.severity === 'warn' || ev.severity === 'error' || ev.severity === 'critical');
+      tr.innerHTML = `
+        <td data-label="Time" class="mono" style="font-size:11.5px;white-space:nowrap"></td>
+        <td data-label="Source"><span class="state-chip ${lvl}" style="font-size:11px"></span><div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:2px"></div></td>
+        <td data-label="Signal"><strong style="font-size:12.5px"></strong><div style="font-size:12px;color:var(--ink-muted);margin-top:2px"></div></td>
+        <td data-label="State" class="col-actions"></td>
+      `;
+      tr.children[0].textContent = ev.time_human;
+      tr.children[1].querySelector('.state-chip').textContent = `B${ev.block} ${ev.event_code}${occ}`;
+      tr.children[1].querySelector('.mono').textContent = `${ev.category} · ${ev.actor}`;
+      tr.children[2].querySelector('strong').textContent = ev.title;
+      const ctxKeys = Object.keys(ev.context || {});
+      const ctxShort = ctxKeys.length ? ` · ${JSON.stringify(ev.context)}` : '';
+      tr.children[2].querySelector('div').textContent = `${ev.summary}${ctxShort}`.slice(0, 220);
+
+      const actCell = tr.children[3];
+      if (isOpen) {
+        const rBtn = document.createElement('button');
+        rBtn.type = 'button';
+        rBtn.className = 'btn btn-sm';
+        rBtn.textContent = 'Resolve';
+        rBtn.addEventListener('click', async () => {
+          rBtn.disabled = true;
+          try {
+            const res = await api('POST', 'api/v1/block12/resolve', { id: ev.id, window: b12Window });
+            renderBlock12(res.block12);
+            notify(`Marked #${ev.id} resolved`);
+          } catch (err) {
+            if (err.message !== 'AUTH_REQUIRED') notify(`Resolve error: ${err.message}`);
+            rBtn.disabled = false;
+          }
+        });
+        actCell.appendChild(rBtn);
+      } else {
+        const chip = document.createElement('span');
+        chip.className = `state-chip ${lvl === 'fault' ? 'ok' : lvl}`;
+        chip.textContent = ev.resolution_note ? 'Healed' : 'Logged';
+        actCell.appendChild(chip);
+      }
+      eTbody.appendChild(tr);
+    }
+
+    // Self-Improvement Candidates
+    const cWrap = document.getElementById('b12-candidates-list');
+    cWrap.innerHTML = '';
+    for (const c of b12.candidates || []) {
+      const div = document.createElement('div');
+      div.className = 'dna-obj-item';
+      const pCls = c.priority === 'P1' ? 'fault' : (c.priority === 'P2' ? 'warn' : 'ok');
+      div.innerHTML = `
+        <div class="dna-obj-top"><strong style="font-size:12.5px"></strong><span class="state-chip ${pCls}"></span></div>
+        <div style="font-size:12px;color:var(--ink-muted);margin-top:3px"></div>
+      `;
+      div.querySelector('strong').textContent = `${c.area}: ${c.signal}`;
+      div.querySelector('.state-chip').textContent = c.priority;
+      div.querySelectorAll('div')[1].textContent = c.action;
+      cWrap.appendChild(div);
+    }
+
+    // AI Pack Box
+    document.getElementById('b12-ai-tok-chip').textContent = `~${b12.ai_pack?.approx_tokens || 0} tok`;
+    renderB12PackText();
+  }
+
+  async function refreshBlock12(silent = true) {
+    try {
+      const win = document.getElementById('b12-f-window')?.value || b12Window;
+      b12Window = win;
+      const cat = document.getElementById('b12-f-category')?.value || 'all';
+      const blk = document.getElementById('b12-f-block')?.value || '0';
+      const sev = document.getElementById('b12-f-severity')?.value || 'all';
+      const q = document.getElementById('b12-f-search')?.value?.trim() || '';
+      const qs = new URLSearchParams({ window: win, category: cat, block: blk, severity: sev, q }).toString();
+      const b12 = await api('GET', `api/v1/block12/status?${qs}`);
+      renderBlock12(b12);
+      if (!silent) notify('Flight Recorder refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 12 error: ${err.message}`);
+    }
+  }
+
+  async function syncBlock12Now(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block12/sync', { window: b12Window });
+      renderBlock12(res.block12);
+      const r = res.result || {};
+      notify(`Flight Log synced (+${r.state_deltas || 0} state, +${r.deliveries || 0} deliveries, +${r.revenue || 0} revenue)`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Sync error: ${err.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function copyAiPack() {
+    const txt = (b12PackFmt === 'json' ? document.getElementById('b12-ai-pack-text')?.value : latestBlock12?.ai_pack?.markdown) || '';
+    if (!txt) {
+      notify('AI Pack still loading...');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(txt);
+      notify(`AI Diagnostic Pack copied (~${Math.max(1, Math.round(txt.length / 4))} tokens) — paste to Antigravity!`);
+    } catch (_) {
+      const ta = document.getElementById('b12-ai-pack-text');
+      if (ta) ta.select();
+      notify('Selected AI Pack — press Cmd+C to copy');
+    }
+  }
+
+  document.getElementById('b12-peek-copy-ai')?.addEventListener('click', copyAiPack);
+  document.getElementById('b12-ctrl-copy-ai')?.addEventListener('click', copyAiPack);
+  document.getElementById('b12-btn-copy-pack')?.addEventListener('click', copyAiPack);
+  document.getElementById('b12-peek-sync')?.addEventListener('click', (e) => syncBlock12Now(e.currentTarget));
+  document.getElementById('b12-ctrl-sync')?.addEventListener('click', (e) => syncBlock12Now(e.currentTarget));
+  document.getElementById('b12-peek-refresh')?.addEventListener('click', () => refreshBlock12(false));
+  document.getElementById('b12-f-apply')?.addEventListener('click', () => refreshBlock12(false));
+  for (const id of ['b12-f-window', 'b12-f-category', 'b12-f-block', 'b12-f-severity']) {
+    document.getElementById(id)?.addEventListener('change', () => refreshBlock12(true));
+  }
+  document.getElementById('b12-story-win-24h')?.addEventListener('click', () => {
+    b12Window = '24h';
+    const sel = document.getElementById('b12-f-window');
+    if (sel) sel.value = '24h';
+    refreshBlock12(true);
+  });
+  document.getElementById('b12-story-win-7d')?.addEventListener('click', () => {
+    b12Window = '7d';
+    const sel = document.getElementById('b12-f-window');
+    if (sel) sel.value = '7d';
+    refreshBlock12(true);
+  });
+  document.getElementById('b12-pack-fmt-md')?.addEventListener('click', () => { b12PackFmt = 'md'; renderB12PackText(); });
+  document.getElementById('b12-pack-fmt-json')?.addEventListener('click', () => { b12PackFmt = 'json'; renderB12PackText(); });
+  document.getElementById('b12-btn-dl-pack')?.addEventListener('click', () => {
+    const txt = latestBlock12?.ai_pack?.markdown || '';
+    if (!txt) return;
+    const blob = new Blob([txt], { type: 'text/markdown;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `station-flight-recorder-${b12Window}.md`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  document.getElementById('b12-note-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('b12-btn-pin-note');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block12/note', {
+        title: document.getElementById('b12-note-title').value.trim(),
+        summary: document.getElementById('b12-note-summary').value.trim(),
+        block: Number(document.getElementById('b12-note-block').value || 0),
+        window: b12Window,
+      });
+      renderBlock12(res.block12);
+      e.target.reset();
+      notify('Important note pinned to Flight Recorder');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Note error: ${err.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
   // Live polling (pauses when tab is hidden to save mobile battery; faster polling during render jobs)
   function startPolling() {
     stopPolling();
@@ -4078,6 +4365,7 @@
         if (activeBlock === 9 || latestBlock9?.autopilot?.running) refreshBlock9(true);
         if (activeBlock === 10) refreshBlock10(true);
         if (activeBlock === 11) refreshBlock11(true);
+        if (activeBlock === 12) refreshBlock12(true);
       }
     }, 6000);
   }
@@ -4097,6 +4385,7 @@
       if (activeBlock === 9) refreshBlock9(true);
       if (activeBlock === 10) refreshBlock10(true);
       if (activeBlock === 11) refreshBlock11(true);
+      if (activeBlock === 12) refreshBlock12(true);
       startPolling();
     } else {
       stopPolling();
@@ -4114,5 +4403,6 @@
   refreshBlock9(true);
   refreshBlock10(true);
   refreshBlock11(true);
+  refreshBlock12(true);
   startPolling();
 })();

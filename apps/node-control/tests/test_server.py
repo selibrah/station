@@ -755,6 +755,75 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertEqual(status["block"], 11)
         self.assertEqual(status["humanized"]["cards"]["scale"]["chip"], "11 / 11 Complete")
 
+    def test_block12_flight_recorder_dedup_redaction_deltas_and_ai_pack(self):
+        import block12_chronicle
+
+        db_f = Path(self.tmp.name) / "flight_recorder.db"
+
+        # 1. Noise suppression on legacy events
+        self.assertIsNone(block12_chronicle.record_legacy_event("ok", "Auto-Heal finished: all services already healthy", db_path=db_f))
+        self.assertIsNone(block12_chronicle.record_legacy_event("ok", "Scan finished: 0 eligible leads", db_path=db_f))
+
+        # 2. Secret redaction in text & context
+        r1 = block12_chronicle.record(
+            block=2,
+            category="config",
+            severity="ok",
+            event_code="CONFIG_CHANGED",
+            actor="owner",
+            title="Updated key passphrase=supersecret123 snc_session=abcd1234",
+            summary="API key lt_secret1234567890abcd saved",
+            context={"api_key": "raw_secret", "max_credits": 96},
+            db_path=db_f,
+        )
+        self.assertTrue(r1["ok"])
+        evs = block12_chronicle.query_events(window="7d", db_path=db_f)
+        self.assertEqual(len(evs), 1)
+        self.assertNotIn("supersecret123", evs[0]["title"])
+        self.assertNotIn("abcd1234", evs[0]["title"])
+        self.assertNotIn("lt_secret1234567890abcd", evs[0]["summary"])
+        self.assertEqual(evs[0]["context"]["api_key"], "[REDACTED]")
+        self.assertEqual(evs[0]["context"]["max_credits"], 96)
+
+        # 3. Coalescing identical repeating error bursts into occurrences=2
+        e1 = block12_chronicle.record(
+            block=4, category="error", severity="error", event_code="SELECTOR_DRIFT",
+            actor="auto_b4", title="Reply input not found", dedup_key="b4:reply_input", db_path=db_f,
+        )
+        e2 = block12_chronicle.record(
+            block=4, category="error", severity="error", event_code="SELECTOR_DRIFT",
+            actor="auto_b4", title="Reply input not found", dedup_key="b4:reply_input", db_path=db_f,
+        )
+        self.assertFalse(e1["coalesced"])
+        self.assertTrue(e2["coalesced"])
+        self.assertEqual(e2["occurrences"], 2)
+
+        # 4. Zero-noise state-delta observer + auto-resolution on recovery
+        svcs_ok = [{"id": "pocket_ai", "name": "Pocket AI", "state": "ok", "metric": "2ms"}]
+        svcs_down = [{"id": "pocket_ai", "name": "Pocket AI", "state": "fault", "metric": "timeout"}]
+        self.assertEqual(len(block12_chronicle.observe_state_deltas(services=svcs_ok, db_path=db_f)), 0)  # baseline set
+        self.assertEqual(len(block12_chronicle.observe_state_deltas(services=svcs_ok, db_path=db_f)), 0)  # unchanged = 0 noise
+        d_down = block12_chronicle.observe_state_deltas(services=svcs_down, db_path=db_f)
+        self.assertEqual(len(d_down), 1)
+        d_rec = block12_chronicle.observe_state_deltas(services=svcs_ok, db_path=db_f)
+        self.assertEqual(len(d_rec), 1)
+
+        # SERVICE_DOWN should be auto-resolved by SERVICE_RECOVERED
+        down_rows = [x for x in block12_chronicle.query_events(window="7d", db_path=db_f) if x["event_code"] == "SERVICE_DOWN"]
+        self.assertEqual(len(down_rows), 1)
+        self.assertTrue(down_rows[0]["resolved"])
+
+        # 5. AI Context Pack & Humanized summary
+        pack = block12_chronicle.build_ai_context_pack(window="7d", db_path=db_f)
+        self.assertTrue(pack["ok"])
+        self.assertIn("STATION FLIGHT RECORDER — AI DIAGNOSTIC PACK", pack["markdown"])
+        self.assertIn("SELECTOR_DRIFT", pack["markdown"])
+        self.assertEqual(pack["kpis"]["open_issues"], 1)  # only SELECTOR_DRIFT remains open
+        self.assertEqual(pack["kpis"]["auto_heals"], 1)
+        st = block12_chronicle.collect_block12_status(window="7d", db_path=db_f)
+        self.assertEqual(st["block"], 12)
+        self.assertEqual(st["humanized"]["cards"]["issues"]["chip"], "1 open")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -91,8 +91,8 @@ def _default_nodes() -> list[dict[str, Any]]:
             "ssh_host": "jazolino-s20fe",
             "is_local": True,
             "status": "online",
-            "version": "2.0.0-fleet-complete",
-            "blocks_count": 11,
+            "version": "2.1.0-flight-recorder",
+            "blocks_count": 12,
             "latency_ms": 0.0,
             "last_checked": 0.0,
         },
@@ -347,8 +347,8 @@ def collect_block11_status(*, fleet_file: Path | None = None) -> dict[str, Any]:
     for n in nodes:
         if n.get("is_local"):
             n["status"] = "online"
-            n["version"] = "2.0.0-fleet-complete"
-            n["blocks_count"] = 11
+            n["version"] = "2.1.0-flight-recorder"
+            n["blocks_count"] = 12
     return {
         "ok": True,
         "block": 11,
