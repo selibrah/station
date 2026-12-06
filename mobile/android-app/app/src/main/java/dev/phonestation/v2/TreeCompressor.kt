@@ -84,8 +84,8 @@ data class SnapshotResult(
  */
 object TreeCompressor {
 
-    private const val DEFAULT_MAX_ELEMENTS = 85
-    private const val MAX_DEPTH = 28
+    private const val DEFAULT_MAX_ELEMENTS = 120
+    private const val MAX_DEPTH = 64
     private const val COMPACT_LABEL_MAX = 64
     private val MULTI_WS_REGEX = Regex("\\s+")
 
@@ -320,10 +320,12 @@ object TreeCompressor {
             val cx = (l + r) / 2
             val cy = (t + b) / 2
 
-            val needsChildText = interactive && label.isEmpty()
-            val emitNonInteractive = !interactive && validBox && label.length >= 2 && !isScrollable && !insideInteractiveParent
+            val isFullScreenContainer = (r - l) >= (screenWidth * 0.55) && (b - t) >= (screenHeight * 0.30)
+            val effectiveInteractive = interactive && !isFullScreenContainer
+            val needsChildText = effectiveInteractive && label.isEmpty()
+            val emitNonInteractive = !effectiveInteractive && validBox && label.length >= 2 && !isScrollable && (!insideInteractiveParent || isFullScreenContainer)
 
-            if (validBox && interactive) {
+            if (validBox && effectiveInteractive) {
                 val centerKey = "${cx / 8},${cy / 8}|$label"
                 val dedupKey = "$role|$l,$t,$r,$b|$label"
                 val existingIdx = if (!needsChildText) seenBoundsLabel[dedupKey] else null
@@ -400,7 +402,7 @@ object TreeCompressor {
             for (i in 0 until childCount) {
                 if (elements.size >= maxElements && !needsChildText) break
                 val child = node.getChild(i) ?: continue
-                val sub = walk(child, depth + 1, insideInteractiveParent || interactive)
+                val sub = walk(child, depth + 1, insideInteractiveParent || effectiveInteractive)
                 if (childText != null && sub.isNotEmpty() && childText.length < 100) {
                     if (childText.isNotEmpty()) childText.append(" · ")
                     childText.append(sub)
