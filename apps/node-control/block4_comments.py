@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -50,6 +52,324 @@ _COMMENTS_CACHE: dict[str, Any] = {
     "comments": [],
     "active_draft": None,
 }
+
+DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
+AUTO_CFG_FILE = DATA_DIR / "block4_auto.json"
+DEFAULT_AUTO_CONFIG: dict[str, Any] = {
+    "paused": False,
+    "sweep_interval_sec": 720,   # 12 min -> naturally <= 5 C2DMs/hr (under 6/hr hard cap)
+    "max_per_sweep": 1,          # 1 hot commenter per sweep (anti-ban human pace)
+    "min_score": 80,             # Hot buying-intent comments only
+    "send_c2dm": True,           # Dual: 0-link public reply + Header-Locked C2DM
+    "max_posts_check": 2,        # Inspect up to top 2 newest Reels if #1 is all handled
+}
+
+_AUTO_SWEEP_LOCK = threading.Lock()
+_AUTO_STATE: dict[str, Any] = {
+    "running_sweep": False,
+    "state": "idle",
+    "current_author": "",
+    "last_sweep_ts": 0.0,
+    "next_sweep_ts": 0.0,
+    "sweeps_total": 0,
+    "auto_public_total": 0,
+    "auto_c2dm_total": 0,
+    "last_summary": "Ready (anti-ban 12m cadence · max 1/sweep)",
+    "last_error": "",
+    "recent_fail_authors": {},
+}
+
+
+def load_auto_config() -> dict[str, Any]:
+    cfg = dict(DEFAULT_AUTO_CONFIG)
+    try:
+        if AUTO_CFG_FILE.exists():
+            raw = json.loads(AUTO_CFG_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cfg.update(raw)
+    except Exception:
+        pass
+    cfg["paused"] = bool(cfg.get("paused", False))
+    cfg["sweep_interval_sec"] = max(360, min(1800, int(cfg.get("sweep_interval_sec", 720))))
+    cfg["max_per_sweep"] = max(1, min(2, int(cfg.get("max_per_sweep", 1))))
+    cfg["min_score"] = max(70, min(95, int(cfg.get("min_score", 80))))
+    cfg["send_c2dm"] = bool(cfg.get("send_c2dm", True))
+    cfg["max_posts_check"] = max(1, min(3, int(cfg.get("max_posts_check", 2))))
+    return cfg
+
+
+def save_auto_config(updates: dict[str, Any]) -> dict[str, Any]:
+    cfg = load_auto_config()
+    if "paused" in updates:
+        cfg["paused"] = bool(updates["paused"])
+    if "sweep_interval_sec" in updates:
+        cfg["sweep_interval_sec"] = max(360, min(1800, int(updates["sweep_interval_sec"])))
+    if "max_per_sweep" in updates:
+        cfg["max_per_sweep"] = max(1, min(2, int(updates["max_per_sweep"])))
+    if "min_score" in updates:
+        cfg["min_score"] = max(70, min(95, int(updates["min_score"])))
+    if "send_c2dm" in updates:
+        cfg["send_c2dm"] = bool(updates["send_c2dm"])
+    if "max_posts_check" in updates:
+        cfg["max_posts_check"] = max(1, min(3, int(updates["max_posts_check"])))
+    AUTO_CFG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    AUTO_CFG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    return cfg
+
+
+def is_comments_paused() -> bool:
+    return bool(load_auto_config().get("paused", False))
+
+
+def set_comments_paused(paused: bool) -> bool:
+    return bool(save_auto_config({"paused": bool(paused)}).get("paused", False))
+
+
+def select_auto_comment_candidates(
+    comments: list[dict[str, Any]],
+    *,
+    min_score: int = 80,
+    max_per_sweep: int = 1,
+    send_c2dm: bool = True,
+    recent_fail_authors: dict[str, float] | None = None,
+    now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Pure fail-closed candidate selector: hot only, zero duplicates, respects human mute & 30m fail cooldown."""
+    t_now = time.time() if now is None else now
+    fails = recent_fail_authors or {}
+    eligible: list[dict[str, Any]] = []
+    seen_authors: set[str] = set()
+    for c in comments:
+        if c.get("tier") in ("page", "handled"):
+            continue
+        if int(c.get("score") or 0) < min_score:
+            continue
+        wants_pub = bool(c.get("needs_reply"))
+        wants_c2dm = bool(send_c2dm and c.get("c2dm_eligible") and c.get("has_c2dm"))
+        if not (wants_pub or wants_c2dm):
+            continue
+        if c.get("human_muted") or c.get("vip_alert"):
+            continue
+        akey = (c.get("author") or "").strip().lower()
+        if not akey or akey in seen_authors:
+            continue
+        if (t_now - float(fails.get(akey, 0.0))) < 1800.0:
+            continue
+        seen_authors.add(akey)
+        eligible.append(c)
+        if len(eligible) >= max_per_sweep:
+            break
+    return eligible
+
+
+def get_auto_status() -> dict[str, Any]:
+    cfg = load_auto_config()
+    now = time.time()
+    next_in = max(0, int(_AUTO_STATE["next_sweep_ts"] - now)) if (_AUTO_STATE["next_sweep_ts"] > now and not cfg["paused"]) else 0
+    return {
+        "paused": cfg["paused"],
+        "running_sweep": bool(_AUTO_STATE["running_sweep"]),
+        "state": "paused" if cfg["paused"] and not _AUTO_STATE["running_sweep"] else _AUTO_STATE["state"],
+        "current_author": _AUTO_STATE["current_author"],
+        "last_sweep_ts": _AUTO_STATE["last_sweep_ts"],
+        "next_sweep_in_sec": next_in,
+        "sweeps_total": _AUTO_STATE["sweeps_total"],
+        "auto_public_total": _AUTO_STATE["auto_public_total"],
+        "auto_c2dm_total": _AUTO_STATE["auto_c2dm_total"],
+        "last_summary": _AUTO_STATE["last_summary"],
+        "last_error": _AUTO_STATE["last_error"],
+        "config": cfg,
+    }
+
+
+def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False) -> dict[str, Any]:
+    """Run one safe, anti-ban autonomous Comments + C2DM sweep (max 1 hot commenter, 10-18s human jitter)."""
+    def log(lvl: str, msg: str) -> None:
+        if callable(on_event):
+            try:
+                on_event(lvl, msg)
+            except Exception:
+                pass
+
+    cfg = load_auto_config()
+    if cfg["paused"] and not force:
+        _AUTO_STATE["state"] = "paused"
+        return {"ok": True, "skipped": True, "reason": "Auto-Comments paused"}
+
+    busy, busy_reason = block3_closer._is_phone_busy_with_chrome_or_locked()
+    if busy:
+        _AUTO_STATE["last_summary"] = f"Deferred: {busy_reason}"
+        return {"ok": True, "skipped": True, "reason": busy_reason}
+
+    if block3_closer.get_auto_status().get("running_sweep"):
+        _AUTO_STATE["last_summary"] = "Deferred: Block 3 DM sweep active"
+        return {"ok": True, "skipped": True, "reason": "Block 3 DM sweep active"}
+
+    if not _AUTO_SWEEP_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "reason": "Auto-Comments sweep already running"}
+
+    pub_sent: list[str] = []
+    c2dm_sent: list[str] = []
+    try:
+        _AUTO_STATE["running_sweep"] = True
+        _AUTO_STATE["state"] = "scanning"
+        _AUTO_STATE["current_author"] = ""
+        _AUTO_STATE["last_error"] = ""
+        _AUTO_STATE["sweeps_total"] += 1
+
+        rates = get_comment_rates()
+        if not rates["public_comment"]["allowed"] and not rates["c2dm"]["allowed"]:
+            _AUTO_STATE["last_summary"] = "Resting: Hourly/daily comment & C2DM caps reached"
+            return {"ok": True, "skipped": True, "reason": "Caps reached"}
+
+        scan = scan_facebook_comments()
+        comments = scan.get("comments") or []
+        posts = scan.get("posts") or []
+
+        def enrich_flags(clist: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            out = []
+            for cm in clist:
+                prof = buyer_memory.get_buyer_profile(cm["author"]) if cm.get("author") else None
+                item = dict(cm)
+                if prof:
+                    item["human_muted"] = bool(prof.get("human_muted"))
+                    item["vip_alert"] = prof.get("vip_alert") or ""
+                out.append(item)
+            return out
+
+        candidates = select_auto_comment_candidates(
+            enrich_flags(comments),
+            min_score=cfg["min_score"],
+            max_per_sweep=cfg["max_per_sweep"],
+            send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"],
+            recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
+        )
+
+        # If current Reel has 0 unhandled hot commenters, inspect next fresh Reel (up to max_posts_check)
+        if not candidates and len(posts) > 1 and cfg["max_posts_check"] > 1:
+            active_t = (scan.get("active_post_title") or "").strip().lower()
+            checked = 1
+            for p in posts:
+                if checked >= cfg["max_posts_check"]:
+                    break
+                if active_t and active_t[:25] in (p.get("title") or "").lower():
+                    continue
+                if not p.get("has_new"):
+                    continue
+                checked += 1
+                scan2 = scan_facebook_comments(post_ref=p["ref"])
+                candidates = select_auto_comment_candidates(
+                    enrich_flags(scan2.get("comments") or []),
+                    min_score=cfg["min_score"],
+                    max_per_sweep=cfg["max_per_sweep"],
+                    send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"],
+                    recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
+                )
+                if candidates:
+                    break
+
+        if not candidates:
+            _AUTO_STATE["last_summary"] = f"Checked Reels ({len(posts)} posts) — 0 new hot commenters >= {cfg['min_score']}"
+            return {"ok": True, "public_sent": [], "c2dm_sent": []}
+
+        for idx, cand in enumerate(candidates):
+            author = cand["author"]
+            _AUTO_STATE["state"] = "drafting"
+            _AUTO_STATE["current_author"] = author
+            if idx > 0:
+                time.sleep(random.uniform(14.0, 24.0))
+
+            draft = draft_comment_and_c2dm(author, cand["text"])
+            if not draft.get("ok"):
+                _AUTO_STATE["recent_fail_authors"][author.lower()] = time.time()
+                log("warn", f"Auto-Comments draft failed for {author}: {draft.get('error')}")
+                continue
+
+            did_pub = False
+            did_c2dm = False
+            rates_now = get_comment_rates()
+
+            # 1. Public 0-Link Reply
+            if cand.get("needs_reply") and rates_now["public_comment"]["allowed"] and draft.get("public_lint_ok"):
+                _AUTO_STATE["state"] = "posting_public"
+                p_res = send_public_comment_reply(author, draft["public_reply"])
+                if p_res.get("sent"):
+                    did_pub = True
+                    pub_sent.append(author)
+                    _AUTO_STATE["auto_public_total"] += 1
+                    log("ok", f"Auto-Comments POSTED 0-link reply to {author} ({p_res.get('latency_ms')}ms)")
+                else:
+                    log("warn", f"Auto-Comments public reply skipped for {author}: {p_res.get('error')}")
+
+            # 2. Human anti-ban pause (10-18s) before opening Header-Locked C2DM modal
+            wants_c2 = bool(cfg["send_c2dm"] and cand.get("c2dm_eligible") and cand.get("has_c2dm") and rates_now["c2dm"]["allowed"] and draft.get("c2dm_lint_ok"))
+            if wants_c2:
+                if did_pub:
+                    _AUTO_STATE["state"] = "anti_ban_pause"
+                    time.sleep(random.uniform(10.0, 18.0))
+                _AUTO_STATE["state"] = "sending_c2dm"
+                c_res = send_c2dm_private_reply(author, draft["c2dm_reply"])
+                if c_res.get("sent"):
+                    did_c2dm = True
+                    c2dm_sent.append(author)
+                    _AUTO_STATE["auto_c2dm_total"] += 1
+                    log("ok", f"Auto-Comments SENT Header-Locked C2DM to {author} ({c_res.get('latency_ms')}ms)")
+                else:
+                    log("warn", f"Auto-Comments C2DM skipped for {author}: {c_res.get('error')}")
+
+            if not did_pub and not did_c2dm:
+                _AUTO_STATE["recent_fail_authors"][author.lower()] = time.time()
+
+        _AUTO_STATE["last_summary"] = (
+            f"Handled {', '.join(dict.fromkeys(pub_sent + c2dm_sent))} (pub:{len(pub_sent)} · c2dm:{len(c2dm_sent)})"
+            if (pub_sent or c2dm_sent)
+            else "Checked comments — 0 delivered this cycle"
+        )
+        return {"ok": True, "public_sent": pub_sent, "c2dm_sent": c2dm_sent}
+    except block3_closer.CloserSafetyAbort as e:
+        msg = str(e)
+        _AUTO_STATE["last_error"] = msg
+        if any(k in msg.lower() for k in ("checkpoint", "captcha", "login", "asset_id")):
+            set_comments_paused(True)
+            _AUTO_STATE["last_summary"] = f"AUTO-PAUSED (Safety): {msg}"
+            log("fault", f"Auto-Comments AUTO-PAUSED on safety guard: {msg}")
+        else:
+            _AUTO_STATE["last_summary"] = f"Deferred: {msg}"
+            log("warn", f"Auto-Comments deferred: {msg}")
+        return {"ok": False, "error": msg}
+    except Exception as e:
+        _AUTO_STATE["last_error"] = str(e)[:180]
+        _AUTO_STATE["last_summary"] = f"Sweep error: {str(e)[:100]}"
+        log("warn", f"Auto-Comments error: {str(e)[:140]}")
+        return {"ok": False, "error": str(e)[:180]}
+    finally:
+        _AUTO_STATE["running_sweep"] = False
+        _AUTO_STATE["current_author"] = ""
+        _AUTO_STATE["last_sweep_ts"] = time.time()
+        _AUTO_STATE["state"] = "paused" if is_comments_paused() else "idle"
+        _AUTO_SWEEP_LOCK.release()
+
+
+def auto_comments_daemon_loop(on_event: Any = None) -> None:
+    """Staggered 24/7 anti-ban background loop for Facebook Comments & C2DM (never clashes with Block 3)."""
+    # Staggered boot delay (75s) so Block 3 runs first and loops stay out-of-phase
+    for _ in range(37):
+        time.sleep(2.0)
+    while True:
+        cfg = load_auto_config()
+        interval = cfg["sweep_interval_sec"] + random.randint(0, 45)
+        if not cfg["paused"]:
+            run_auto_comments_sweep(on_event=on_event, force=False)
+        _AUTO_STATE["next_sweep_ts"] = time.time() + interval
+        waited = 0
+        while waited < interval:
+            time.sleep(2.0)
+            waited += 2
+            if is_comments_paused():
+                _AUTO_STATE["next_sweep_ts"] = 0.0
+                break
+        while is_comments_paused():
+            time.sleep(3.0)
 
 
 def _http_json(method: str, url: str, body: dict[str, Any] | None = None, timeout: float = 25.0) -> tuple[bool, int, float, Any]:
@@ -348,8 +668,18 @@ def scan_facebook_comments(post_ref: str = "") -> dict[str, Any]:
         }
 
 
+def parse_dual_draft_output(raw_text: str) -> tuple[str, str]:
+    """Parse combined single-call Pocket AI output ('PUBLIC: ...' / 'C2DM: ...') into (public_reply, c2dm_reply)."""
+    txt = (raw_text or "").strip()
+    m_pub = re.search(r"PUBLIC\s*:\s*(.+?)(?=\n\s*C2DM\s*:|\Z)", txt, re.I | re.S)
+    m_c2 = re.search(r"C2DM\s*:\s*(.+)$", txt, re.I | re.S)
+    pub = block2_ai.sanitize_plain_text(m_pub.group(1)) if m_pub else ""
+    c2 = block2_ai.sanitize_plain_text(m_c2.group(1)) if m_c2 else ""
+    return pub, c2
+
+
 def draft_comment_and_c2dm(author: str, comment_text: str) -> dict[str, Any]:
-    """Generate BOTH a 0-link public comment reply AND a compliant C2DM private reply at $0 (sent=False)."""
+    """Generate BOTH a 0-link public comment reply AND a compliant C2DM private reply in ONE $0 Pocket AI call (sent=False)."""
     author = author.strip()
     comment_text = comment_text.strip()
     if not author or not comment_text:
@@ -358,48 +688,29 @@ def draft_comment_and_c2dm(author: str, comment_text: str) -> dict[str, Any]:
     prof = buyer_memory.ingest_buyer_touchpoint(author, inbound_messages=[comment_text])
     mem_block = buyer_memory.format_memory_and_persona_for_prompt(author)
 
-    # 1. Public Comment Reply (STRICTLY 0 URLs, <= 125 chars!)
-    pub_prompt = (
-        f"You are {DEFAULT_PAGE_NAME}, a warm US Hispanic wellness creator (45+) replying publicly to a Facebook Reel comment.\n"
-        f"Commenter: {author}\n"
-        f"Their comment: \"{comment_text}\"\n\n"
-        "STRICT RULES:\n"
-        "1. Reply in warm, natural US Spanish in ONE short sentence (<= 115 chars).\n"
-        "2. NEVER include ANY URL, link, or domain (ZERO links in public comments!).\n"
-        "3. NEVER use medical words (medicina, cura, diabetes, insulina).\n"
-        "4. Briefly answer their question (e.g. 2 gummies with dinner, sugar-free berberine + Ceylon cinnamon, on Amazon EE. UU.) and invite them to check their Messenger inbox or bio link.\n"
-        "5. Output ONLY the exact plain-text comment."
-    )
-    p_ok, p_code, p_ms, p_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": pub_prompt, "max_tokens": 90}, timeout=45.0)
-    if not p_ok or not isinstance(p_data, dict) or not p_data.get("ok"):
-        time.sleep(1.5)
-        p_ok, p_code, p_ms, p_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": pub_prompt, "max_tokens": 90}, timeout=45.0)
-    if not p_ok or not isinstance(p_data, dict) or not p_data.get("ok"):
-        return {"ok": False, "error": f"Pocket AI failed on public reply (HTTP {p_code}): {p_data}"}
-
-    pub_text = block2_ai.sanitize_plain_text(str(p_data.get("text") or ""))
-    pub_lint_ok, pub_issues = lint_public_comment_reply(pub_text)
-
-    # 2. Private C2DM Reply (includes official Amazon link + persona playbook!)
-    dm_prompt = (
-        f"You are {DEFAULT_PAGE_NAME}, sending a warm private Messenger reply (C2DM) to someone who just commented on your Facebook Reel.\n"
+    dual_prompt = (
+        f"You are {DEFAULT_PAGE_NAME}, a warm US Hispanic wellness creator (45+).\n"
         f"{mem_block}\n"
-        f"Their comment on your Reel: \"{comment_text}\"\n\n"
-        "STRICT RULES:\n"
-        "1. Reply in warm, friendly US Spanish (2-3 short sentences, <= 320 chars), answering their exact comment naturally.\n"
-        "2. NEVER use medical words (medicina, medicamento, cura, curan, sana, diabetes, insulina). Frame strictly as a daily sugar-free berberine + Ceylon cinnamon wellness supplement (2 gummies with dinner).\n"
-        "3. Clarify it is sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, English listing 'Rootation Berberine Gummies', no phone sales).\n"
-        f"4. Include the official raw URL cleanly (no Markdown): {BIO_LINK}\n"
-        "5. Output ONLY the exact plain-text Messenger message."
+        f"Commenter: {author}\n"
+        f"Their Facebook Reel comment: \"{comment_text}\"\n\n"
+        "Generate TWO coordinated Spanish replies in this EXACT two-line format:\n"
+        "PUBLIC: <ONE warm short sentence <= 115 chars replying publicly on the Reel. ZERO URLs, ZERO links, ZERO domains! Answer briefly (2 sugar-free berberine + Ceylon cinnamon gummies with dinner, Amazon EE. UU.) and invite them to check Messenger or bio link.>\n"
+        f"C2DM: <2-3 warm friendly US Spanish sentences <= 320 chars for private Messenger. Mention daily sugar-free berberine + Ceylon cinnamon wellness supplement (2 gummies with dinner), sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, English listing 'Rootation Berberine Gummies', no phone sales). Include raw URL cleanly (no Markdown): {BIO_LINK}>\n\n"
+        "STRICT SAFETY RULES FOR BOTH: NEVER use medical words (medicina, medicamento, cura, curan, sana, diabetes, insulina). Output ONLY the PUBLIC: and C2DM: lines."
     )
-    d_ok, d_code, d_ms, d_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": dm_prompt, "max_tokens": 160}, timeout=45.0)
-    if not d_ok or not isinstance(d_data, dict) or not d_data.get("ok"):
-        time.sleep(1.5)
-        d_ok, d_code, d_ms, d_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": dm_prompt, "max_tokens": 160}, timeout=45.0)
-    if not d_ok or not isinstance(d_data, dict) or not d_data.get("ok"):
-        return {"ok": False, "error": f"Pocket AI failed on C2DM draft (HTTP {d_code}): {d_data}"}
 
-    dm_text = block2_ai.sanitize_plain_text(str(d_data.get("text") or ""))
+    ok, code, ms, data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": dual_prompt, "max_tokens": 240}, timeout=45.0)
+    if not ok or not isinstance(data, dict) or not data.get("ok"):
+        time.sleep(1.5)
+        ok, code, ms, data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": dual_prompt, "max_tokens": 240}, timeout=45.0)
+    if not ok or not isinstance(data, dict) or not data.get("ok"):
+        return {"ok": False, "error": f"Pocket AI failed on dual draft (HTTP {code}): {data}"}
+
+    pub_text, dm_text = parse_dual_draft_output(str(data.get("text") or ""))
+    if not pub_text or not dm_text:
+        return {"ok": False, "error": "Pocket AI did not return both PUBLIC: and C2DM: lines"}
+
+    pub_lint_ok, pub_issues = lint_public_comment_reply(pub_text)
     dm_lint_ok, dm_issues = block2_ai.lint_sofia_text(dm_text, require_amazon=True, forbid_urls=False)
 
     packet = {
@@ -413,7 +724,7 @@ def draft_comment_and_c2dm(author: str, comment_text: str) -> dict[str, Any]:
         "c2dm_reply": dm_text,
         "c2dm_lint_ok": dm_lint_ok,
         "c2dm_lint_issues": dm_issues,
-        "ai_latency_ms": int((p_data.get("latency_ms") or p_ms) + (d_data.get("latency_ms") or d_ms)),
+        "ai_latency_ms": int(data.get("latency_ms") or ms),
         "public_sent": False,
         "c2dm_sent": False,
     }
@@ -534,7 +845,7 @@ def send_public_comment_reply(author: str, reply_text: str) -> dict[str, Any]:
         ok, code, _, data = _http_json(
             "POST",
             f"{PHONE_STATION_URL}/act",
-            {"action": "type", "target": reply_input, "value": clean, "submit": True, "include_snapshot": False},
+            {"action": "type", "target": reply_input, "value": " " + clean, "submit": True, "include_snapshot": False},
             timeout=12.0,
         )
         posted = False
@@ -633,11 +944,13 @@ def send_c2dm_private_reply(author: str, dm_text: str) -> dict[str, Any]:
             timeout=10.0,
         )
         modal_closed = False
-        for _ in range(3):
+        for _ in range(5):
             time.sleep(1.5)
             after_snap = _snap_comments_page(navigate=False)
             els_after = after_snap.get("elements") or []
-            if not any("Reply in Messenger" in (e.get("label") or "") for e in els_after):
+            has_modal_after = any("Reply in Messenger" in (e.get("label") or "") for e in els_after)
+            has_send_btn_after = any(e.get("role") == "button" and (e.get("label") or "").strip().lower() == "send message" for e in els_after)
+            if not has_modal_after or not has_send_btn_after:
                 modal_closed = True
                 break
         sent_ok = bool(s_ok and isinstance(s_data, dict) and s_data.get("ok") and modal_closed)
@@ -660,14 +973,16 @@ def send_c2dm_private_reply(author: str, dm_text: str) -> dict[str, Any]:
         return {"ok": sent_ok, "sent": sent_ok, "author": author, "latency_ms": ms, "error": "" if sent_ok else "Could not confirm C2DM modal closed / sent"}
 
 
-def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], comments: list[dict[str, Any]], last_scan_ts: float) -> dict[str, Any]:
+def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], comments: list[dict[str, Any]], last_scan_ts: float, auto: dict[str, Any]) -> dict[str, Any]:
     hot = [c for c in comments if c.get("tier") == "hot"]
     c2dm_ready = [c for c in comments if c.get("c2dm_eligible") and c.get("has_c2dm")]
     c2 = rates["c2dm"]
     pb = rates["public_comment"]
+    paused = bool(auto.get("paused"))
+    cfg = auto.get("config") or DEFAULT_AUTO_CONFIG
 
     if not last_scan_ts:
-        c_comm = {"chip": "Not scanned", "level": "warn", "headline": "Tap Scan Facebook Comments to load fresh Reel commenters.", "detail": "Reads your Reels comments in Brave with 0 Meta API risk."}
+        c_comm = {"chip": "Auto-scanning" if not paused else "Not scanned", "level": "ok" if not paused else "warn", "headline": "Auto-Comments checks Reels every " + f"{cfg['sweep_interval_sec']//60}m." if not paused else "Tap Scan Facebook Comments to load fresh Reel commenters.", "detail": "Reads your Reels comments in Brave with 0 Meta API risk."}
     elif hot:
         names = ", ".join(h["author"].split()[0] for h in hot[:3])
         c_comm = {"chip": f"{len(hot)} hot", "level": "warn", "headline": f"{len(hot)} hot commenters asking about product/price ({len(c2dm_ready)} ready for C2DM).", "detail": f"Active commenters: {names}."}
@@ -678,7 +993,7 @@ def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], c
         "chip": "Safe cap" if c2["allowed"] else "Cap hit",
         "level": "ok" if c2["allowed"] else "warn",
         "headline": f"Sent {c2['hr_count']} / {c2['max_hr']} C2DMs this hour ({c2['day_count']} / {c2['max_day']} today).",
-        "detail": "Strict 6/hr ceiling keeps cold Comment-to-DM outreach 100% safe from Meta spam filters.",
+        "detail": "Strict 6/hr ceiling + 10-18s human jitter keeps Comment-to-DM outreach 100% anti-ban safe.",
     }
     c_pub = {
         "chip": "0-Link Guard ON",
@@ -686,25 +1001,34 @@ def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], c
         "headline": f"Posted {pb['hr_count']} / {pb['max_hr']} public replies this hour ({pb['day_count']} / {pb['max_day']} today).",
         "detail": "Hard linter blocks ALL URLs in public comments so Reels reach stays maxed and commission stays 150%.",
     }
-    c_sync = {
-        "chip": "Shared Lock",
-        "level": "ok",
-        "headline": "Coordinates cleanly with Block 3's 24/7 DM Auto-Closer.",
-        "detail": "Uses a shared Brave lock and feeds hot commenters directly into your Buyer Memory & Video Fuel.",
-    }
+    if auto.get("running_sweep"):
+        c_sync = {"chip": "Working now", "level": "ok", "headline": f"Auto-Comments active on {auto.get('current_author') or 'Reels'}...", "detail": "Sharing Brave cleanly with Block 3 and using 10-18s anti-ban pacing."}
+    elif not paused:
+        mins = max(1, round((auto.get("next_sweep_in_sec") or cfg["sweep_interval_sec"]) / 60))
+        c_sync = {"chip": "24/7 Active", "level": "ok", "headline": f"Anti-ban Auto-Comments ON (1 commenter every {cfg['sweep_interval_sec']//60}m · next ~{mins}m).", "detail": auto.get("last_summary") or "Never collides with Block 3 DM Closer."}
+    else:
+        c_sync = {"chip": "Manual mode", "level": "warn", "headline": "Auto-Comments paused — safe manual approval mode.", "detail": "Tap Start 24/7 Auto-Comments to let your phone answer hot commenters automatically."}
 
-    if not c2["allowed"]:
+    if auto.get("last_error") and paused:
+        level, badge = "fault", "Auto-paused for safety"
+        verdict = "Auto-Comments paused automatically on a safety guard."
+        explain = auto["last_error"]
+    elif not c2["allowed"]:
         level, badge = "warn", "C2DM hourly cap reached"
-        verdict = "C2DM limit reached (6/hr) — public comments still available."
-        explain = "Holding private Comment-to-DM replies until the next hour to protect Sofía's account health."
+        verdict = "C2DM limit reached (6/hr) — resting cleanly until next hour."
+        explain = "Holding private Comment-to-DM replies to protect Sofía's account health."
+    elif not paused:
+        level, badge = "ok", "24/7 Anti-Ban Auto ON"
+        verdict = f"Auto-Comments is running safely (max {cfg['max_per_sweep']} hot commenter / {cfg['sweep_interval_sec']//60}m)."
+        explain = f"{auto.get('last_summary') or 'Watching Reels for buying questions'} · 0-Link Public + Header-Locked C2DM."
     elif hot:
         level, badge = "warn", f"{len(hot)} hot commenters ready"
         verdict = f"{len(hot)} people commented with buying questions on your Reels."
-        explain = "Draft a 0-link public reply + a private Amazon-link C2DM in one tap at $0 cost."
+        explain = "Start 24/7 Auto-Comments or draft a 0-link public reply + C2DM manually at $0."
     else:
         level, badge = "ok", "Comments engine ready"
         verdict = "Facebook Comments & C2DM guard is ready on your S20 FE."
-        explain = "Tap Scan Facebook Comments to pull the latest Reel comments directly from Brave."
+        explain = "Tap Start 24/7 Auto-Comments or Scan Facebook Comments to pull the latest Reels."
 
     return {
         "level": level,
@@ -712,7 +1036,7 @@ def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], c
         "verdict": verdict,
         "explain": explain,
         "cards": {"comments": c_comm, "c2dm": c_c2dm, "public": c_pub, "sync": c_sync},
-        "footer": f"C2DM {c2['hr_count']}/6 hr · Public {pb['hr_count']}/15 hr · 0-Link Guard Active",
+        "footer": f"Auto {'ON' if not paused else 'PAUSED'} · C2DM {c2['hr_count']}/6 hr · Public {pb['hr_count']}/15 hr · 0-Link Guard",
     }
 
 
@@ -721,11 +1045,14 @@ def collect_block4_status() -> dict[str, Any]:
     posts = list(_COMMENTS_CACHE.get("posts") or [])
     comments = list(_COMMENTS_CACHE.get("comments") or [])
     last_scan_ts = float(_COMMENTS_CACHE.get("last_scan_ts") or 0.0)
-    humanized = build_block4_humanized(rates, posts, comments, last_scan_ts)
+    auto = get_auto_status()
+    humanized = build_block4_humanized(rates, posts, comments, last_scan_ts, auto)
     return {
         "ok": True,
         "block": 4,
         "timestamp": time.time(),
+        "paused": auto["paused"],
+        "auto_comments": auto,
         "rates": {k: v for k, v in rates.items() if not k.endswith("_24h")},
         "last_scan_ts": last_scan_ts,
         "active_post_title": _COMMENTS_CACHE.get("active_post_title") or "",

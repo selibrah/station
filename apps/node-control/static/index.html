@@ -1088,8 +1088,9 @@
               <p class="peek-explain" id="b4-peek-explain">Reads Reel comments directly from Brave, enforces 0 URLs in public replies, and caps private C2DMs at 6/hr.</p>
             </div>
             <div class="peek-cta-stack">
-              <button type="button" class="btn btn-primary btn-lg" id="b4-peek-scan">Scan Facebook Comments</button>
-              <button type="button" class="btn" id="b4-peek-open-control">Open Comments Workbench</button>
+              <button type="button" class="btn btn-danger btn-lg" id="b4-peek-auto-btn">Pause 24/7 Auto-Comments (Safe)</button>
+              <button type="button" class="btn" id="b4-peek-scan">Scan Facebook Comments</button>
+              <button type="button" class="btn btn-sm" id="b4-peek-open-control">Open Comments Workbench</button>
             </div>
           </section>
 
@@ -1185,6 +1186,7 @@
           <div class="peek-footer-bar">
             <span id="b4-peek-footer">Syncing Block 4 telemetry...</span>
             <div class="peek-footer-actions">
+              <button type="button" class="btn btn-sm" id="b4-peek-toggle-pause">Pause Auto</button>
               <button type="button" class="btn btn-sm" id="b4-peek-refresh">Refresh status</button>
               <button type="button" class="btn btn-sm" id="b4-peek-goto-ctrl-2">Posts &amp; Dual Workbench</button>
             </div>
@@ -1193,6 +1195,47 @@
 
         <!-- BLOCK 4: FULL CONTROL & QUICK FIX -->
         <div id="panel-b4-control" class="control-wrap" hidden>
+          <!-- 24/7 Anti-Ban Auto-Comments Control Bar -->
+          <section class="panel" aria-labelledby="b4-auto-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b4-auto-heading">24/7 Anti-Ban Auto-Comments &amp; C2DM Loop</h2>
+                <span class="panel-sub" id="b4-auto-status-line">Checking loop status...</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <button type="button" class="btn btn-sm btn-primary" id="b4-btn-auto-sweep">Run 1 Safe Sweep Now</button>
+                <button type="button" class="btn btn-sm" id="b4-ctrl-toggle-pause">Pause Auto</button>
+              </div>
+            </div>
+            <div class="tool-body" style="flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+              <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+                <label class="field-label" style="margin:0;display:flex;align-items:center;gap:6px">
+                  Check every
+                  <select id="b4-cfg-interval" class="field-select">
+                    <option value="480">8 min</option>
+                    <option value="720" selected>12 min (Anti-Ban)</option>
+                    <option value="1200">20 min (Ultra-Low)</option>
+                  </select>
+                </label>
+                <label class="field-label" style="margin:0;display:flex;align-items:center;gap:6px">
+                  Max/sweep
+                  <select id="b4-cfg-max" class="field-select">
+                    <option value="1" selected>1 commenter (Safe)</option>
+                    <option value="2">2 commenters</option>
+                  </select>
+                </label>
+                <label class="field-label" style="margin:0;display:flex;align-items:center;gap:6px">
+                  Mode
+                  <select id="b4-cfg-mode" class="field-select">
+                    <option value="both" selected>0-Link Public + C2DM</option>
+                    <option value="public_only">0-Link Public Only</option>
+                  </select>
+                </label>
+              </div>
+              <span class="mono" style="font-size:12px;color:var(--ink-muted)">10-18s human jitter · &lt;=6 C2DM/hr · Shared Brave Lock with Block 3</span>
+            </div>
+          </section>
+
           <!-- 4 Calibrated Vitals -->
           <section class="vitals-grid" aria-label="Comments and C2DM vitals">
             <article class="vital-box">

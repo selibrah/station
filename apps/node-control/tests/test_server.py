@@ -334,6 +334,15 @@ class TestNodeControlBlock1(unittest.TestCase):
         }
         self.assertEqual(block4_comments.find_inline_reply_input(reply_snap, "Olga Gomez", [630, 1035, 656, 1048]), "@e131")
 
+        # Single-call dual draft parser
+        pub_p, c2_p = block4_comments.parse_dual_draft_output(
+            "PUBLIC: ¡Hola Ana! Te mandé el precio y detalles por Messenger.\n"
+            "C2DM: ¡Hola Ana! Son 2 gomitas sin azúcar en Amazon EE. UU. (~$32-$40): https://linktw.in/lpsneg"
+        )
+        self.assertIn("Messenger", pub_p)
+        self.assertNotIn("http", pub_p)
+        self.assertIn("https://linktw.in/lpsneg", c2_p)
+
         # SQLite C2DM (6/hr) & Public Comment (15/hr) rate caps
         db_p = Path(self.tmp.name) / "b4_rates.db"
         conn = block3_closer.init_db(db_p)
@@ -349,6 +358,36 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertEqual(rates["c2dm"]["hr_count"], 6)
         self.assertFalse(rates["c2dm"]["allowed"])
         self.assertTrue(rates["public_comment"]["allowed"])
+
+        # Anti-Ban Auto-Comments candidate filter & clamped config
+        cands = [
+            {"author": "Sofía Bienestar", "tier": "page", "score": 0, "needs_reply": False, "c2dm_eligible": False, "has_c2dm": False},
+            {"author": "Muted User", "tier": "hot", "score": 95, "needs_reply": True, "c2dm_eligible": True, "has_c2dm": True, "human_muted": True},
+            {"author": "Failed Recently", "tier": "hot", "score": 92, "needs_reply": True, "c2dm_eligible": True, "has_c2dm": True},
+            {"author": "Ana Maria", "tier": "hot", "score": 88, "needs_reply": True, "c2dm_eligible": True, "has_c2dm": True},
+            {"author": "Ana Maria", "tier": "hot", "score": 88, "needs_reply": True, "c2dm_eligible": True, "has_c2dm": True},
+            {"author": "Palmy Adams", "tier": "hot", "score": 88, "needs_reply": True, "c2dm_eligible": True, "has_c2dm": True},
+        ]
+        picked = block4_comments.select_auto_comment_candidates(
+            cands,
+            min_score=80,
+            max_per_sweep=2,
+            send_c2dm=True,
+            recent_fail_authors={"failed recently": now - 300.0},
+            now=now,
+        )
+        # Deduplicates Ana Maria and skips page/muted/recent-fail
+        self.assertEqual([c["author"] for c in picked], ["Ana Maria", "Palmy Adams"])
+
+        orig_b4_cfg = block4_comments.AUTO_CFG_FILE
+        try:
+            block4_comments.AUTO_CFG_FILE = Path(self.tmp.name) / "b4_auto.json"
+            saved = block4_comments.save_auto_config({"sweep_interval_sec": 30, "max_per_sweep": 10, "min_score": 20})
+            self.assertEqual(saved["sweep_interval_sec"], 360)  # anti-ban min 6 min
+            self.assertEqual(saved["max_per_sweep"], 2)         # anti-ban max 2
+            self.assertEqual(saved["min_score"], 70)            # hot min 70
+        finally:
+            block4_comments.AUTO_CFG_FILE = orig_b4_cfg
 
 
 if __name__ == "__main__":

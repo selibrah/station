@@ -39,7 +39,7 @@ import block3_closer
 import block4_comments
 import buyer_memory
 
-APP_VERSION = "1.5.0-block4-comments"
+APP_VERSION = "1.5.1-block4-auto"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1382,6 +1382,28 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             except block3_closer.CloserSafetyAbort as e:
                 self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block4": block4_comments.collect_block4_status()})
             return
+        if path == "/api/v1/block4/toggle-pause":
+            new_state = block4_comments.set_comments_paused(bool(body.get("paused", True)))
+            append_event("warn" if new_state else "ok", f"Block 4 24/7 Auto-Comments {'PAUSED (manual)' if new_state else 'STARTED (anti-ban 12m cadence)'}")
+            self._send_json(HTTPStatus.OK, {"paused": new_state, "block4": block4_comments.collect_block4_status()})
+            return
+        if path == "/api/v1/block4/auto-config":
+            saved = block4_comments.save_auto_config(body if isinstance(body, dict) else {})
+            append_event("ok", f"Updated Block 4 Auto-Comments config: every {saved['sweep_interval_sec']//60}m, max {saved['max_per_sweep']}/sweep, c2dm={saved['send_c2dm']}")
+            self._send_json(HTTPStatus.OK, {"config": saved, "block4": block4_comments.collect_block4_status()})
+            return
+        if path == "/api/v1/block4/auto-sweep-now":
+            t = threading.Thread(
+                target=block4_comments.run_auto_comments_sweep,
+                kwargs={"on_event": append_event, "force": True},
+                daemon=True,
+                name="manual-b4-auto-sweep",
+            )
+            t.start()
+            append_event("ok", "Triggered 1-shot safe Auto-Comments & C2DM sweep")
+            time.sleep(0.15)
+            self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True}, "block4": block4_comments.collect_block4_status()})
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
 
@@ -1474,6 +1496,13 @@ def main() -> None:
             name="block3-auto-closer",
         )
         t_auto.start()
+        t_b4 = threading.Thread(
+            target=block4_comments.auto_comments_daemon_loop,
+            kwargs={"on_event": append_event},
+            daemon=True,
+            name="block4-auto-comments",
+        )
+        t_b4.start()
 
     server = ThreadingHTTPServer((HOST, PORT), NodeControlHandler)
     print(f"[node-control] listening on http://{HOST}:{PORT} (node={NODE_NAME}, page={NODE_PAGE_NAME})", flush=True)

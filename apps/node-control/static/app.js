@@ -1755,6 +1755,40 @@
     document.getElementById('b4-peek-explain').textContent = h.explain;
     document.getElementById('b4-peek-footer').textContent = h.footer;
 
+    const b4Paused = Boolean(b4.paused);
+    const b4AutoBtn = document.getElementById('b4-peek-auto-btn');
+    if (b4AutoBtn) {
+      b4AutoBtn.textContent = b4Paused ? 'Start 24/7 Auto-Comments' : 'Pause 24/7 Auto-Comments (Safe)';
+      b4AutoBtn.className = b4Paused ? 'btn btn-primary btn-lg' : 'btn btn-danger btn-lg';
+    }
+    const b4FootBtn = document.getElementById('b4-peek-toggle-pause');
+    if (b4FootBtn) b4FootBtn.textContent = b4Paused ? 'Start 24/7 Auto' : 'Pause Auto (Safe)';
+    const b4CtrlToggle = document.getElementById('b4-ctrl-toggle-pause');
+    if (b4CtrlToggle) {
+      b4CtrlToggle.textContent = b4Paused ? 'Start 24/7 Auto' : 'Pause Auto';
+      b4CtrlToggle.className = b4Paused ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-danger';
+    }
+
+    const b4Auto = b4.auto_comments || {};
+    const b4StLine = document.getElementById('b4-auto-status-line');
+    if (b4StLine) {
+      b4StLine.textContent = b4Auto.running_sweep
+        ? `WORKING NOW: ${b4Auto.current_author || 'Scanning Reels'} (${b4Auto.state})...`
+        : b4Auto.paused
+        ? `PAUSED (Safe Manual Mode) · ${b4Auto.last_summary || 'Ready'}`
+        : `ACTIVE 24/7 · Next check in ${Math.ceil((b4Auto.next_sweep_in_sec || 0) / 60)}m · Auto pub:${b4Auto.auto_public_total || 0} c2dm:${b4Auto.auto_c2dm_total || 0} · ${b4Auto.last_summary || ''}`;
+    }
+    const b4SweepBtn = document.getElementById('b4-btn-auto-sweep');
+    if (b4SweepBtn) b4SweepBtn.disabled = Boolean(b4Auto.running_sweep);
+    if (b4Auto.config) {
+      const iSel = document.getElementById('b4-cfg-interval');
+      const mSel = document.getElementById('b4-cfg-max');
+      const modeSel = document.getElementById('b4-cfg-mode');
+      if (iSel && document.activeElement !== iSel) iSel.value = String(b4Auto.config.sweep_interval_sec);
+      if (mSel && document.activeElement !== mSel) mSel.value = String(b4Auto.config.max_per_sweep);
+      if (modeSel && document.activeElement !== modeSel) modeSel.value = b4Auto.config.send_c2dm ? 'both' : 'public_only';
+    }
+
     for (const k of ['comments', 'c2dm', 'public', 'sync']) {
       const c = h.cards[k];
       const chip = document.getElementById(`b4-pk-${k}-chip`);
@@ -2114,6 +2148,50 @@
       }
     );
   }
+
+  async function toggleBlock4Auto() {
+    const currentlyPaused = Boolean(latestBlock4?.paused);
+    try {
+      const res = await api('POST', 'api/v1/block4/toggle-pause', { paused: !currentlyPaused });
+      renderBlock4(res.block4);
+      notify(res.paused ? 'Auto-Comments PAUSED (safe manual mode)' : '24/7 Anti-Ban Auto-Comments STARTED');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Toggle failed: ${err.message}`);
+    }
+  }
+
+  async function saveBlock4AutoConfig() {
+    try {
+      const payload = {
+        sweep_interval_sec: Number(document.getElementById('b4-cfg-interval')?.value || 720),
+        max_per_sweep: Number(document.getElementById('b4-cfg-max')?.value || 1),
+        send_c2dm: (document.getElementById('b4-cfg-mode')?.value || 'both') === 'both',
+      };
+      const res = await api('POST', 'api/v1/block4/auto-config', payload);
+      renderBlock4(res.block4);
+      notify(`Saved Auto-Comments: every ${res.config.sweep_interval_sec / 60}m, max ${res.config.max_per_sweep}/sweep`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Config error: ${err.message}`);
+    }
+  }
+
+  document.getElementById('b4-peek-auto-btn')?.addEventListener('click', toggleBlock4Auto);
+  document.getElementById('b4-peek-toggle-pause')?.addEventListener('click', toggleBlock4Auto);
+  document.getElementById('b4-ctrl-toggle-pause')?.addEventListener('click', toggleBlock4Auto);
+  document.getElementById('b4-cfg-interval')?.addEventListener('change', saveBlock4AutoConfig);
+  document.getElementById('b4-cfg-max')?.addEventListener('change', saveBlock4AutoConfig);
+  document.getElementById('b4-cfg-mode')?.addEventListener('change', saveBlock4AutoConfig);
+  document.getElementById('b4-btn-auto-sweep')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block4/auto-sweep-now', {});
+      renderBlock4(res.block4);
+      notify('Running 1 safe anti-ban Auto-Comments sweep on S20 FE...');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Sweep failed: ${err.message}`);
+      e.currentTarget.disabled = false;
+    }
+  });
 
   document.getElementById('b4-peek-scan')?.addEventListener('click', (e) => runBlock4Scan('', e.currentTarget));
   document.getElementById('b4-ctrl-scan')?.addEventListener('click', (e) => runBlock4Scan('', e.currentTarget));
