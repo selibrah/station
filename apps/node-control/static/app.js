@@ -22,6 +22,8 @@
   let latestBlock3 = null;
   let latestBlock4 = null;
   let latestBlock5 = null;
+  let latestBlock6 = null;
+  let b6PreviewBeats = [];
   let b5FilterMode = 'sofia';
   let lastGeneratedDnaHook = null;
   let activeBlock = 1;
@@ -143,7 +145,7 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..5)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..6)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
@@ -154,6 +156,7 @@
     document.getElementById('block-3-view').hidden = activeBlock !== 3;
     document.getElementById('block-4-view').hidden = activeBlock !== 4;
     document.getElementById('block-5-view').hidden = activeBlock !== 5;
+    document.getElementById('block-6-view').hidden = activeBlock !== 6;
 
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
@@ -165,6 +168,8 @@
     document.getElementById('panel-b4-control').hidden = isPeek;
     document.getElementById('panel-b5-peek').hidden = !isPeek;
     document.getElementById('panel-b5-control').hidden = isPeek;
+    document.getElementById('panel-b6-peek').hidden = !isPeek;
+    document.getElementById('panel-b6-control').hidden = isPeek;
 
     document.querySelectorAll('[data-block]').forEach((el) => {
       el.classList.toggle('active', Number(el.dataset.block) === activeBlock);
@@ -178,7 +183,7 @@
   }
 
   function setBlock(num) {
-    activeBlock = [1, 2, 3, 4, 5].includes(num) ? num : 1;
+    activeBlock = [1, 2, 3, 4, 5, 6].includes(num) ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
@@ -186,6 +191,7 @@
     if (activeBlock === 3) refreshBlock3(true);
     if (activeBlock === 4) refreshBlock4(true);
     if (activeBlock === 5) refreshBlock5(true);
+    if (activeBlock === 6) refreshBlock6(true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
@@ -200,6 +206,8 @@
   document.getElementById('b4-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b5-peek-open-control')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b5-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b6-peek-open-control')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b6-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
 
   document.addEventListener('click', (e) => {
     const blkBtn = e.target.closest('[data-block]');
@@ -210,7 +218,7 @@
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
     const savedBlk = Number(localStorage.getItem('snc_block'));
-    if ([1, 2, 3, 4, 5].includes(savedBlk)) activeBlock = savedBlk;
+    if ([1, 2, 3, 4, 5, 6].includes(savedBlk)) activeBlock = savedBlk;
   } catch (_) {}
   syncVisibility();
 
@@ -2522,7 +2530,302 @@
     if (cBtn && cBtn.dataset.url) copyText(cBtn.dataset.url, 'shortlink');
   });
 
-  // Live polling (pauses when tab is hidden to save mobile battery; faster 4s when Flow job runs)
+  // ---- BLOCK 6: ON-PHONE 9:16 REELS VIDEO FACTORY & CAPTIONS ----
+  const reelDialog = document.getElementById('reel-player-dialog');
+  const reelVideo = document.getElementById('reel-player-video');
+  function openReelPlayer(filename) {
+    if (!reelDialog || !reelVideo || !filename) return;
+    document.getElementById('reel-player-title').textContent = filename;
+    reelVideo.src = `api/v1/block6/video?file=${encodeURIComponent(filename)}`;
+    reelDialog.showModal();
+  }
+  document.getElementById('reel-player-close')?.addEventListener('click', () => {
+    reelVideo?.pause();
+    if (reelVideo) reelVideo.removeAttribute('src');
+    reelDialog?.close();
+  });
+  reelDialog?.addEventListener('close', () => {
+    reelVideo?.pause();
+  });
+
+  function renderBlock6(b6) {
+    latestBlock6 = b6;
+    const h = b6.humanized;
+    const tc = b6.toolchain || {};
+    const src = b6.sources || { hooks: [], broll: [] };
+    const reels = b6.reels || [];
+    const job = b6.build_job || {};
+
+    // Easy Peek Hero
+    document.getElementById('b6-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b6-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b6-peek-led').className = `led ${h.level}`;
+    document.getElementById('b6-peek-badge-text').textContent = h.badge;
+    document.getElementById('b6-peek-verdict').textContent = h.verdict;
+    document.getElementById('b6-peek-explain').textContent = h.explain;
+    document.getElementById('b6-peek-footer').textContent = h.footer;
+
+    for (const k of ['toolchain', 'queue', 'sources', 'job']) {
+      const c = h.cards[k];
+      const chip = document.getElementById(`b6-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b6-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b6-pk-${k}-why`).textContent = c.detail;
+    }
+
+    // Build Job Banners (Easy Peek + Full Control)
+    const syncJobBox = (boxId, titleId, stageId) => {
+      const box = document.getElementById(boxId);
+      if (!box) return;
+      if (job.state && job.state !== 'idle') {
+        box.hidden = false;
+        box.className = `flow-job-banner ${job.state === 'done' ? 'ok' : job.state === 'error' ? 'fault' : ''}`.trim();
+        document.getElementById(titleId).textContent =
+          job.state === 'running' ? `Rendering ${job.output_name}...` :
+          job.state === 'done' ? `Built ${job.output_file}!` : 'Reel build failed';
+        document.getElementById(stageId).textContent = job.error || job.stage || '';
+      } else {
+        box.hidden = true;
+      }
+    };
+    syncJobBox('b6-peek-job-box', 'b6-peek-job-title', 'b6-peek-job-stage');
+    syncJobBox('b6-ctrl-job-box', 'b6-ctrl-job-title', 'b6-ctrl-job-stage');
+    const buildBtn = document.getElementById('b6-btn-build');
+    if (buildBtn) buildBtn.disabled = Boolean(job.running);
+
+    // Easy Peek Latest Reels Thumbnail Strip (top 4)
+    const rPanel = document.getElementById('b6-peek-reels-panel');
+    const rList = document.getElementById('b6-peek-reels-list');
+    if (reels.length) {
+      rPanel.hidden = false;
+      document.getElementById('b6-peek-reels-count').textContent = `${reels.length} ready`;
+      // Only rebuild thumb strip if list changed so thumbnails stay smooth
+      const sig = reels.slice(0, 6).map((r) => `${r.name}:${r.size_mb}`).join('|');
+      if (rList.dataset.sig !== sig) {
+        rList.dataset.sig = sig;
+        rList.innerHTML = '';
+        for (const r of reels.slice(0, 6)) {
+          const card = document.createElement('div');
+          card.className = 'reel-thumb-card';
+          const pass = Boolean(r.qa?.passed);
+          card.innerHTML = `
+            <img class="reel-thumb-img" loading="lazy" alt="Reel preview">
+            <div class="reel-thumb-meta">
+              <span class="reel-thumb-name"></span>
+              <span class="mono" style="font-size:11.5px;color:var(--ink-muted)"></span>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <span class="state-chip ${pass ? 'ok' : 'warn'}"></span>
+                <button type="button" class="btn btn-sm btn-primary" data-b6-watch="1">Watch</button>
+              </div>
+            </div>
+          `;
+          card.querySelector('img').src = `api/v1/block6/thumb?file=${encodeURIComponent(r.name)}`;
+          card.querySelector('.reel-thumb-name').textContent = r.name.replace(/\.mp4$/i, '');
+          card.querySelector('.mono').textContent = `${r.duration_sec}s · ${r.size_mb} MB`;
+          card.querySelector('.state-chip').textContent = pass ? 'PASS' : 'Check';
+          card.querySelector('button').dataset.file = r.name;
+          rList.appendChild(card);
+        }
+      }
+    } else {
+      rPanel.hidden = true;
+    }
+
+    // Full Control Vitals
+    const setV = (id, chipText, lvl, val, pct, sub) => {
+      const chip = document.getElementById(`${id}-chip`);
+      chip.textContent = chipText;
+      chip.className = `state-chip ${lvl}`;
+      document.getElementById(`${id}-val`).textContent = val;
+      const bar = document.getElementById(`${id}-bar`);
+      bar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+      bar.className = `meter-fill ${lvl === 'ok' ? '' : lvl}`.trim();
+      document.getElementById(`${id}-sub`).textContent = sub;
+    };
+
+    const passCnt = reels.filter((r) => r.qa?.passed).length;
+    setV('b6-v-queue', `${passCnt} PASS`, reels.length ? 'ok' : 'warn', `${reels.length} Reels`, Math.min(100, reels.length * 10), 'Stored in ~/rootation/ready_to_post/');
+    setV('b6-v-src', `${(src.broll || []).length} 4K Jar`, (src.hooks || []).length ? 'ok' : 'warn', `${(src.hooks || []).length} Hooks`, Math.min(100, ((src.hooks || []).length + (src.broll || []).length) * 12), 'Flow downloads + 4K iPhone jar B-roll');
+    setV('b6-v-tool', tc.ready ? 'Ready' : 'Missing', tc.ready ? 'ok' : 'fault', tc.ready ? 'FFmpeg 9.1' : 'Offline', tc.ready ? 100 : 10, `Pillow ${tc.pillow_version || '?'} · Cyan Captions y=700`);
+    setV('b6-v-job', job.running ? 'Rendering' : job.state === 'done' ? 'Done' : 'Idle', job.running ? 'warn' : job.state === 'error' ? 'fault' : 'ok', job.running ? 'Working' : job.output_file ? `${job.duration_sec}s` : 'Ready', job.running ? 60 : 100, job.stage || '$0 standalone on-phone encoder');
+
+    // Populate Hook & B-roll dropdowns (only when options change)
+    const hSel = document.getElementById('b6-hook-select');
+    const hSig = (src.hooks || []).map((x) => x.path).join('|');
+    if (hSel && hSel.dataset.sig !== hSig) {
+      const prev = hSel.value;
+      hSel.dataset.sig = hSig;
+      hSel.innerHTML = '';
+      for (const hk of src.hooks || []) {
+        const tag = hk.source === 'flow_download' ? '[Flow]' : '[Gen]';
+        hSel.add(new Option(`${tag} ${hk.name} (${hk.duration_sec}s · ${hk.width}×${hk.height})`, hk.path));
+      }
+      if (prev) hSel.value = prev;
+    }
+
+    const bSel = document.getElementById('b6-broll-select');
+    const bSig = (src.broll || []).map((x) => x.path).join('|');
+    if (bSel && bSel.dataset.sig !== bSig) {
+      const prev = bSel.value;
+      bSel.dataset.sig = bSig;
+      bSel.innerHTML = '';
+      bSel.add(new Option('None (Hook clip + captions only)', ''));
+      for (const br of src.broll || []) {
+        bSel.add(new Option(`[4K Jar] ${br.name} (${br.duration_sec}s · ${br.size_mb} MB)`, br.path));
+      }
+      if (prev) bSel.value = prev;
+    }
+
+    // Ready-to-Post Queue Table
+    document.getElementById('b6-queue-count').textContent = `${reels.length} reels`;
+    const qBody = document.getElementById('b6-queue-tbody');
+    qBody.innerHTML = '';
+    for (const r of reels) {
+      const tr = document.createElement('tr');
+      const pass = Boolean(r.qa?.passed);
+      tr.innerHTML = `
+        <th scope="row"><span class="svc-name mono"></span><span class="svc-role"></span></th>
+        <td class="mono" data-label="Format"></td>
+        <td class="mono" data-label="Size"></td>
+        <td data-label="Sentinel QA"><span class="state-chip ${pass ? 'ok' : 'warn'}"></span></td>
+        <td class="actions-cell">
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm btn-primary" data-b6-watch="1">Watch</button>
+            <button type="button" class="btn btn-sm" data-b6-inspect="1">Inspect LUFS</button>
+          </div>
+        </td>
+      `;
+      tr.querySelector('.svc-name').textContent = r.name;
+      tr.querySelector('.svc-role').textContent = r.mtime_human || '';
+      tr.children[1].textContent = `${r.width}×${r.height} · ${r.duration_sec}s`;
+      tr.children[2].textContent = `${r.size_mb} MB`;
+      tr.querySelector('.state-chip').textContent = r.qa?.label || 'Check';
+      tr.querySelector('[data-b6-watch]').dataset.file = r.name;
+      tr.querySelector('[data-b6-inspect]').dataset.file = r.name;
+      qBody.appendChild(tr);
+    }
+  }
+
+  async function refreshBlock6(silent = true) {
+    try {
+      const b6 = await api('GET', 'api/v1/block6/status');
+      renderBlock6(b6);
+      if (!silent) notify('Video Factory queue refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 6 error: ${err.message}`);
+    }
+  }
+
+  document.getElementById('b6-peek-refresh')?.addEventListener('click', () => refreshBlock6(false));
+
+  document.getElementById('b6-btn-chunk')?.addEventListener('click', async (e) => {
+    const script = (document.getElementById('b6-script-text')?.value || '').trim();
+    if (!script) { notify('Enter a Spanish script first'); return; }
+    const hPath = document.getElementById('b6-hook-select')?.value || '';
+    const hk = (latestBlock6?.sources?.hooks || []).find((x) => x.path === hPath);
+    const dur = hk?.duration_sec || 8.0;
+    e.currentTarget.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block6/chunk-captions', { script_text: script, duration_sec: dur });
+      b6PreviewBeats = res.beats || [];
+      const wrap = document.getElementById('b6-beats-preview');
+      wrap.hidden = false;
+      wrap.innerHTML = '';
+      for (const b of b6PreviewBeats) {
+        const div = document.createElement('div');
+        div.className = 'dna-obj-item';
+        div.innerHTML = `<div class="dna-obj-top"><strong style="font-size:13px"></strong><span class="mono" style="font-size:11.5px;color:var(--ink-muted)"></span></div>`;
+        div.querySelector('strong').textContent = b.highlight ? `${b.text}  [CYAN: ${b.highlight}]` : b.text;
+        div.querySelector('.mono').textContent = `${b.start}s – ${b.end}s`;
+        wrap.appendChild(div);
+      }
+      renderIssuesList(document.getElementById('b6-caption-issues'), [...(res.errors || []), ...(res.warnings || [])]);
+      notify(res.lint_ok ? `Chunked ${b6PreviewBeats.length} safe-zone caption beats (Sentinel PASS)` : `Blocked: ${(res.errors || [])[0]}`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Caption error: ${err.message}`);
+    } finally {
+      e.currentTarget.disabled = false;
+    }
+  });
+
+  document.getElementById('b6-btn-build')?.addEventListener('click', async (e) => {
+    const hook_path = document.getElementById('b6-hook-select')?.value || '';
+    if (!hook_path) { notify('Select a Hook clip first'); return; }
+    const payload = {
+      hook_path,
+      broll_path: document.getElementById('b6-broll-select')?.value || '',
+      broll_sec: Number(document.getElementById('b6-broll-sec')?.value || 3.5),
+      script_text: (document.getElementById('b6-script-text')?.value || '').trim(),
+      captions: b6PreviewBeats.length ? b6PreviewBeats : null,
+      output_name: (document.getElementById('b6-out-name')?.value || '').trim(),
+      normalize_audio: Boolean(document.getElementById('b6-norm-audio')?.checked),
+    };
+    e.currentTarget.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block6/build-reel', payload);
+      renderBlock6(res.block6);
+      if (res.result.started) {
+        notify(`Building ${res.result.output_name} on S20 FE ($0)...`);
+      } else {
+        notify(`Build blocked: ${res.result.error}`);
+        e.currentTarget.disabled = false;
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Build error: ${err.message}`);
+      e.currentTarget.disabled = false;
+    }
+  });
+
+  document.getElementById('block-6-view')?.addEventListener('click', async (e) => {
+    const wBtn = e.target.closest('[data-b6-watch]');
+    if (wBtn && wBtn.dataset.file) {
+      openReelPlayer(wBtn.dataset.file);
+      return;
+    }
+    const iBtn = e.target.closest('[data-b6-inspect]');
+    if (iBtn && iBtn.dataset.file) {
+      const fname = iBtn.dataset.file;
+      iBtn.disabled = true;
+      try {
+        notify(`Running FFmpeg EBU R128 loudness audit on ${fname}...`);
+        const res = await api('POST', 'api/v1/block6/inspect-reel', { file: fname });
+        const r = res.result;
+        if (r.ok) {
+          document.getElementById('b6-qa-empty').hidden = true;
+          document.getElementById('b6-qa-body').hidden = false;
+          const bdg = document.getElementById('b6-qa-badge');
+          bdg.hidden = false;
+          bdg.textContent = r.qa.label;
+          bdg.className = `state-chip ${r.qa.passed ? 'ok' : 'warn'}`;
+          document.getElementById('b6-qa-filename').textContent = r.file;
+          document.getElementById('b6-qa-watch').dataset.file = r.file;
+          const list = document.getElementById('b6-qa-checks');
+          list.innerHTML = '';
+          for (const ck of r.qa.checks || []) {
+            const div = document.createElement('div');
+            div.className = 'dna-obj-item';
+            div.innerHTML = `<div class="dna-obj-top"><strong style="font-size:13px"></strong><span class="state-chip ${ck.ok ? 'ok' : 'warn'}"></span></div>`;
+            div.querySelector('strong').textContent = ck.name;
+            div.querySelector('.state-chip').textContent = ck.detail;
+            list.appendChild(div);
+          }
+          notify(`${r.file}: ${r.qa.label} (${r.lufs != null ? `${r.lufs} LUFS` : 'no audio'})`);
+        } else {
+          notify(`Inspect failed: ${r.error}`);
+        }
+      } catch (err) {
+        if (err.message !== 'AUTH_REQUIRED') notify(`Inspect error: ${err.message}`);
+      } finally {
+        iBtn.disabled = false;
+      }
+    }
+  });
+  document.getElementById('b6-qa-watch')?.addEventListener('click', (e) => {
+    if (e.currentTarget.dataset.file) openReelPlayer(e.currentTarget.dataset.file);
+  });
+
+  // Live polling (pauses when tab is hidden to save mobile battery; faster polling during render jobs)
   function startPolling() {
     stopPolling();
     pollTimer = setInterval(() => {
@@ -2532,6 +2835,7 @@
         if (activeBlock === 3) refreshBlock3(true);
         if (activeBlock === 4) refreshBlock4(true);
         if (activeBlock === 5) refreshBlock5(true);
+        if (activeBlock === 6 || latestBlock6?.build_job?.running) refreshBlock6(true);
       }
     }, 6000);
   }
@@ -2545,6 +2849,7 @@
       if (activeBlock === 3) refreshBlock3(true);
       if (activeBlock === 4) refreshBlock4(true);
       if (activeBlock === 5) refreshBlock5(true);
+      if (activeBlock === 6) refreshBlock6(true);
       startPolling();
     } else {
       stopPolling();
@@ -2556,5 +2861,6 @@
   refreshBlock3(true);
   refreshBlock4(true);
   refreshBlock5(true);
+  refreshBlock6(true);
   startPolling();
 })();

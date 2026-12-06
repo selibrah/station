@@ -456,6 +456,48 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertEqual(h["cards"]["tier150"]["chip"], "150% Locked")
         self.assertEqual(h["cards"]["health"]["chip"], "2/2 OK")
 
+    def test_block6_caption_chunker_sentinel_linter_and_qa(self):
+        import block6_factory
+
+        beats = block6_factory.build_caption_beats_from_script(
+            "Me cansé de cápsulas gigantes. Ahora tomo dos gomitas sin azúcar de berberina. El enlace está en mi bio.",
+            total_duration=8.0,
+        )
+        self.assertGreaterEqual(len(beats), 3)
+        self.assertEqual(beats[0]["start"], 0.0)
+        self.assertAlmostEqual(beats[-1]["end"], 8.0, places=1)
+        self.assertTrue(any(b.get("highlight") for b in beats))
+
+        ok, errs, _ = block6_factory.lint_caption_beats(beats)
+        self.assertTrue(ok, f"Clean captions should pass: {errs}")
+
+        # Forbidden medical claim & 50%-cannibalization DM phrase must fail closed
+        bad_med = [{"start": 0.0, "end": 2.0, "text": "Estas gomitas curan la diabetes rápido"}]
+        ok_m, errs_m, _ = block6_factory.lint_caption_beats(bad_med)
+        self.assertFalse(ok_m)
+        self.assertTrue(any("medical" in e.lower() for e in errs_m))
+
+        bad_dm = [{"start": 0.0, "end": 2.0, "text": "Comenta PRECIO y te mando el enlace"}]
+        ok_d, errs_d, _ = block6_factory.lint_caption_beats(bad_dm)
+        self.assertFalse(ok_d)
+        self.assertTrue(any("50%" in e for e in errs_d))
+
+        # Sentinel QA evaluation
+        qa_pass = block6_factory.evaluate_reel_qa(
+            {"width": 1080, "height": 1920, "is_9_16": True, "duration_sec": 12.5, "has_audio": True},
+            lufs=-14.2,
+        )
+        self.assertTrue(qa_pass["passed"])
+
+        qa_fail = block6_factory.evaluate_reel_qa(
+            {"width": 1920, "height": 1080, "is_9_16": False, "duration_sec": 3.0, "has_audio": False},
+            lufs=-28.0,
+        )
+        self.assertFalse(qa_fail["passed"])
+
+        # Path traversal protection
+        self.assertIsNone(block6_factory.resolve_safe_media_path("../passphrase.txt", "ready"))
+
 
 if __name__ == "__main__":
     unittest.main()

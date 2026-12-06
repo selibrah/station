@@ -99,8 +99,8 @@
             <li><button type="button" class="block-btn" data-block="3"><span>3. Messenger DM Closer</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="4"><span>4. Comments &amp; C2DM</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="5"><span>5. Amazon Lens &amp; Links</span><span class="block-pill">Live</span></button></li>
-            <li class="block-item"><span>6. Reels Video Factory</span><span class="block-pill">Next</span></li>
-            <li class="block-item"><span>7. Reels Auto-Publisher</span><span class="block-pill">Soon</span></li>
+            <li><button type="button" class="block-btn" data-block="6"><span>6. Reels Video Factory</span><span class="block-pill">Live</span></button></li>
+            <li class="block-item"><span>7. Reels Auto-Publisher</span><span class="block-pill">Next</span></li>
             <li class="block-item"><span>8. Insights &amp; Telemetry</span><span class="block-pill">Soon</span></li>
             <li class="block-item"><span>9. Growth Strategist</span><span class="block-pill">Soon</span></li>
             <li class="block-item"><span>10. Safety &amp; Watchdog</span><span class="block-pill">Soon</span></li>
@@ -124,6 +124,7 @@
         <button type="button" class="block-strip-btn" data-block="3">3. DM Closer</button>
         <button type="button" class="block-strip-btn" data-block="4">4. Comments &amp; C2DM</button>
         <button type="button" class="block-strip-btn" data-block="5">5. Lens &amp; 150% Links</button>
+        <button type="button" class="block-strip-btn" data-block="6">6. Video Factory</button>
       </nav>
 
       <!-- Top Mode Switcher + Live Sync Indicator -->
@@ -1587,8 +1588,255 @@
           </section>
         </div>
       </div><!-- /block-5-view -->
+
+      <!-- BLOCK 6 CONTAINER: ON-PHONE 9:16 REELS VIDEO FACTORY & CAPTIONS -->
+      <div id="block-6-view" hidden>
+        <!-- BLOCK 6: EASY PEEK -->
+        <div id="panel-b6-peek" class="peek-wrap">
+          <section class="peek-hero" id="b6-peek-hero">
+            <div class="peek-hero-copy">
+              <span class="status-badge" id="b6-peek-badge">
+                <span class="led" id="b6-peek-led" style="margin-top:0" aria-hidden="true"></span>
+                <span id="b6-peek-badge-text">Checking Video Factory...</span>
+              </span>
+              <h1 class="peek-verdict" id="b6-peek-verdict">Checking on-phone FFmpeg &amp; ready Reels queue...</h1>
+              <p class="peek-explain" id="b6-peek-explain">Assembles 1080×1920 Reels with Cyan safe-zone captions and -14 LUFS audio straight on your S20 FE.</p>
+            </div>
+            <div class="peek-cta-stack">
+              <button type="button" class="btn btn-primary btn-lg" id="b6-peek-open-control">Open Video Factory</button>
+              <button type="button" class="btn" id="b6-peek-refresh">Refresh Reels Queue</button>
+            </div>
+          </section>
+
+          <div class="flow-job-banner" id="b6-peek-job-box" hidden aria-live="polite">
+            <strong id="b6-peek-job-title">Rendering 9:16 Reel...</strong>
+            <span id="b6-peek-job-stage"></span>
+          </div>
+
+          <!-- Easy Peek Ready-to-Post Reels Strip -->
+          <section class="panel" id="b6-peek-reels-panel" hidden>
+            <div class="panel-head">
+              <div>
+                <h2>Ready-to-Post Reels on Phone</h2>
+                <span class="panel-sub">Tap Watch to stream straight from your S20 FE before Block 7 publishes</span>
+              </div>
+              <span class="mono" id="b6-peek-reels-count">0 ready</span>
+            </div>
+            <div class="reel-card-strip" id="b6-peek-reels-list"></div>
+          </section>
+
+          <section class="peek-grid" aria-label="Humanized Video Factory status">
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">On-phone FFmpeg &amp; Captions</span>
+                <span class="state-chip" id="b6-pk-toolchain-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b6-pk-toolchain-human">Checking FFmpeg &amp; Pillow...</p>
+              <p class="peek-card-why" id="b6-pk-toolchain-why">100% standalone phone rendering at $0 cloud cost.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Ready-to-Post queue</span>
+                <span class="state-chip" id="b6-pk-queue-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b6-pk-queue-human">Scanning ready_to_post/...</p>
+              <p class="peek-card-why" id="b6-pk-queue-why">Verified 1080×1920 MP4s waiting for Block 7 Auto-Publisher.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Hooks &amp; 4K Jar B-roll</span>
+                <span class="state-chip" id="b6-pk-sources-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b6-pk-sources-human">Scanning Flow downloads &amp; 4K assets...</p>
+              <p class="peek-card-why" id="b6-pk-sources-why">Combines Flow 8s hooks with real 4K Rootation bottle footage.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Last render job</span>
+                <span class="state-chip" id="b6-pk-job-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b6-pk-job-human">Ready to build...</p>
+              <p class="peek-card-why" id="b6-pk-job-why">Applies Cyan safe-zone captions (y=700) + -14 LUFS loudness.</p>
+            </article>
+          </section>
+
+          <div class="peek-footer-bar">
+            <span id="b6-peek-footer">Syncing Block 6 telemetry...</span>
+            <div class="peek-footer-actions">
+              <button type="button" class="btn btn-sm" id="b6-peek-goto-ctrl-2">Assembler &amp; Sentinel QA</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 6: FULL CONTROL & QUICK FIX -->
+        <div id="panel-b6-control" class="control-wrap" hidden>
+          <!-- 4 Calibrated Vitals -->
+          <section class="vitals-grid" aria-label="Video Factory vitals">
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Ready-to-Post Queue</span>
+                <span class="state-chip" id="b6-v-queue-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b6-v-queue-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b6-v-queue-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b6-v-queue-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Hooks &amp; 4K B-roll</span>
+                <span class="state-chip" id="b6-v-src-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b6-v-src-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b6-v-src-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b6-v-src-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">On-Phone Toolchain</span>
+                <span class="state-chip" id="b6-v-tool-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b6-v-tool-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b6-v-tool-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b6-v-tool-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Factory Render Engine</span>
+                <span class="state-chip" id="b6-v-job-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b6-v-job-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b6-v-job-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b6-v-job-sub">—</div>
+            </article>
+          </section>
+
+          <!-- Split Workbench: 9:16 Reels Assembler + Sentinel QA Inspector -->
+          <div class="ops-grid">
+            <section class="panel" aria-labelledby="b6-asm-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b6-asm-heading">On-Phone 9:16 Reels Assembler ($0)</h2>
+                  <span class="panel-sub">Hook + optional 4K Physical Jar B-roll + Cyan Captions (y=700) + -14 LUFS</span>
+                </div>
+                <span class="state-chip ok">1080×1920</span>
+              </div>
+              <div class="tool-body">
+                <label class="field-label" for="b6-out-name">Output Reel filename</label>
+                <input id="b6-out-name" type="text" class="auth-input" style="font-family:var(--font-sans)" placeholder="e.g. SOFIA_Factory_CenaAzucar_Bio150">
+
+                <label class="field-label" for="b6-hook-select">1. Hook Clip (Flow Download or Generated)</label>
+                <select id="b6-hook-select" class="field-select" style="width:100%"></select>
+
+                <div class="field-row" style="flex-wrap:wrap">
+                  <div style="flex:1;min-width:190px">
+                    <label class="field-label" for="b6-broll-select">2. Optional 4K Jar B-roll Showcase</label>
+                    <select id="b6-broll-select" class="field-select" style="width:100%"></select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="b6-broll-sec">B-roll sec</label>
+                    <select id="b6-broll-sec" class="field-select">
+                      <option value="3.0">3.0s</option>
+                      <option value="3.5" selected>3.5s</option>
+                      <option value="4.5">4.5s</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label class="field-label" for="b6-script-text">3. Spoken Spanish Script (auto-timed Cyan safe-zone captions)</label>
+                <textarea id="b6-script-text" class="field-textarea" rows="3" placeholder="Yo ya me cansé de cápsulas gigantes con la cena. Ahora tomo dos gomitas sin azúcar de berberina con canela. El enlace está en mi bio."></textarea>
+
+                <div class="tool-actions">
+                  <button type="button" class="btn btn-sm" id="b6-btn-chunk">Preview Caption Beats (0 cr)</button>
+                  <label class="inline-switch">
+                    <input type="checkbox" switch id="b6-norm-audio" checked>
+                    <span>-14 LUFS Audio</span>
+                  </label>
+                </div>
+
+                <div id="b6-beats-preview" class="dna-obj-list" hidden></div>
+                <ul class="lint-issues" id="b6-caption-issues" hidden></ul>
+
+                <div class="tool-actions">
+                  <button type="button" class="btn btn-primary" id="b6-btn-build">Build 1080×1920 Reel on Phone ($0)</button>
+                </div>
+
+                <div class="flow-job-banner" id="b6-ctrl-job-box" hidden aria-live="polite">
+                  <strong id="b6-ctrl-job-title">Factory build</strong>
+                  <span id="b6-ctrl-job-stage"></span>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="b6-qa-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b6-qa-heading">Sentinel QA &amp; Loudness Inspector</h2>
+                  <span class="panel-sub" id="b6-qa-sub">Tap Inspect LUFS on any queued Reel to run deep audio &amp; 9:16 verification</span>
+                </div>
+                <span class="state-chip ok" id="b6-qa-badge" hidden>PASS</span>
+              </div>
+              <div class="tool-body" id="b6-qa-empty">
+                <p style="margin:0;font-size:13.5px;color:var(--ink-muted)">
+                  Checks exact <strong>1080×1920</strong> vertical dimensions, Reels duration, AAC stereo stream, and <strong>EBU R128 integrated loudness (-17.5 to -11.0 LUFS)</strong> right on the phone.
+                </p>
+              </div>
+              <div class="tool-body" id="b6-qa-body" hidden>
+                <div class="draft-profile-bar">
+                  <strong class="mono" id="b6-qa-filename" style="font-size:13.5px">—</strong>
+                  <button type="button" class="btn btn-sm btn-primary" id="b6-qa-watch">Watch Preview</button>
+                </div>
+                <div id="b6-qa-checks" class="dna-obj-list"></div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Ready-to-Post Reels Queue Table -->
+          <section class="panel" aria-labelledby="b6-queue-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b6-queue-heading">Ready-to-Post Reels Queue (~/rootation/ready_to_post/)</h2>
+                <span class="panel-sub">Verified 9:16 Reels stored locally on your S20 FE — ready for Block 7 Auto-Publisher</span>
+              </div>
+              <span class="mono" id="b6-queue-count">0 reels</span>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b6-queue-heading">
+              <table class="services-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Reel File</th>
+                    <th scope="col">Format &amp; Length</th>
+                    <th scope="col">Size</th>
+                    <th scope="col">Sentinel QA</th>
+                    <th scope="col" class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="b6-queue-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div><!-- /block-6-view -->
     </main>
   </div>
+
+  <!-- Inline 9:16 Reel Preview Player Modal (Streams MP4 directly from S20 FE) -->
+  <dialog id="reel-player-dialog" class="modal-dialog reel-player-modal" closedby="any" aria-labelledby="reel-player-title">
+    <div class="dialog-body" style="padding-bottom:12px">
+      <div class="hot-lead-top" style="margin-bottom:10px">
+        <h1 id="reel-player-title" style="margin:0;font-size:15px;word-break:break-all">Reel preview</h1>
+        <button type="button" class="btn btn-sm" id="reel-player-close">Close</button>
+      </div>
+      <div class="reel-video-stage">
+        <video id="reel-player-video" controls playsinline preload="metadata"></video>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Edit Buyer Memory Dossier Modal -->
   <dialog id="dossier-dialog" class="modal-dialog" closedby="any" aria-labelledby="dossier-title">

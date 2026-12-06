@@ -38,9 +38,10 @@ import block2_ai
 import block3_closer
 import block4_comments
 import block5_links
+import block6_factory
 import buyer_memory
 
-APP_VERSION = "1.6.0-block5-links"
+APP_VERSION = "1.7.0-block6-factory"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1119,7 +1120,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5]})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1158,6 +1159,69 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, block5_links.collect_block5_status())
+            return
+        if path == "/api/v1/block6/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block6_factory.collect_block6_status())
+            return
+        if path == "/api/v1/block6/thumb":
+            if not self._require_auth():
+                return
+            from urllib.parse import parse_qs as _parse_qs
+            fname = (_parse_qs(query).get("file") or [""])[0]
+            mp4 = block6_factory.resolve_safe_media_path(fname, "ready")
+            jpg = block6_factory.ensure_thumbnail(mp4) if mp4 else None
+            if not jpg or not jpg.exists():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            raw = jpg.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if path == "/api/v1/block6/video":
+            if not self._require_auth():
+                return
+            from urllib.parse import parse_qs as _parse_qs
+            fname = (_parse_qs(query).get("file") or [""])[0]
+            mp4 = block6_factory.resolve_safe_media_path(fname, "ready")
+            if not mp4 or not mp4.exists():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            size = mp4.stat().st_size
+            rng = self.headers.get("Range")
+            start, end = 0, size - 1
+            status = HTTPStatus.OK
+            if rng and rng.startswith("bytes="):
+                spec = rng.replace("bytes=", "").split(",")[0].strip()
+                p_start, _, p_end = spec.partition("-")
+                if p_start.isdigit():
+                    start = min(int(p_start), size - 1)
+                if p_end.isdigit():
+                    end = min(int(p_end), size - 1)
+                if start <= end:
+                    status = HTTPStatus.PARTIAL_CONTENT
+            length = (end - start) + 1
+            self.send_response(status)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            if status == HTTPStatus.PARTIAL_CONTENT:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            with mp4.open("rb") as f:
+                f.seek(start)
+                rem = length
+                while rem > 0:
+                    chunk = f.read(min(65536, rem))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    rem -= len(chunk)
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown path: {path}"})
@@ -1420,10 +1484,64 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 append_event("warn", f"Block 5 LinkTw.in sync failed: {res.get('error')}")
             self._send_json(HTTPStatus.OK, {"result": res, "block5": block5_links.collect_block5_status()})
             return
+        if path == "/api/v1/block6/chunk-captions":
+            beats = block6_factory.build_caption_beats_from_script(
+                str(body.get("script_text") or ""),
+                total_duration=float(body.get("duration_sec") or 8.0),
+            )
+            ok, errs, warns = block6_factory.lint_caption_beats(beats)
+            self._send_json(HTTPStatus.OK, {"ok": True, "beats": beats, "lint_ok": ok, "errors": errs, "warnings": warns})
+            return
+        if path == "/api/v1/block6/inspect-reel":
+            res = block6_factory.inspect_ready_reel(str(body.get("file") or ""))
+            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
+            return
+        if path == "/api/v1/block6/build-reel":
+            res = block6_factory.start_build_reel_job(
+                hook_path=str(body.get("hook_path") or ""),
+                broll_path=str(body.get("broll_path") or ""),
+                broll_sec=float(body.get("broll_sec") or 3.5),
+                captions=body.get("captions") if isinstance(body.get("captions"), list) else None,
+                script_text=str(body.get("script_text") or ""),
+                output_name=str(body.get("output_name") or ""),
+                normalize_audio=bool(body.get("normalize_audio", True)),
+                on_event=append_event,
+            )
+            if res.get("started"):
+                append_event("ok", f"Block 6 started 9:16 Reel build: {res['output_name']}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
+            return
         if path == "/api/v1/block5/verify-links":
             res = block5_links.verify_sofia_active_links()
             append_event("ok" if res.get("healthy") == res.get("total") else "fault", f"Block 5 verified {res.get('healthy')}/{res.get('total')} active Amazon deep-links")
             self._send_json(HTTPStatus.OK, {"result": res, "block5": block5_links.collect_block5_status()})
+            return
+        if path == "/api/v1/block6/chunk-captions":
+            beats = block6_factory.build_caption_beats_from_script(
+                str(body.get("script_text") or ""),
+                total_duration=float(body.get("duration_sec") or 8.0),
+            )
+            ok, errs, warns = block6_factory.lint_caption_beats(beats)
+            self._send_json(HTTPStatus.OK, {"ok": True, "beats": beats, "lint_ok": ok, "errors": errs, "warnings": warns})
+            return
+        if path == "/api/v1/block6/inspect-reel":
+            res = block6_factory.inspect_ready_reel(str(body.get("file") or ""))
+            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
+            return
+        if path == "/api/v1/block6/build-reel":
+            res = block6_factory.start_build_reel_job(
+                hook_path=str(body.get("hook_path") or ""),
+                broll_path=str(body.get("broll_path") or ""),
+                broll_sec=float(body.get("broll_sec") or 3.5),
+                captions=body.get("captions") if isinstance(body.get("captions"), list) else None,
+                script_text=str(body.get("script_text") or ""),
+                output_name=str(body.get("output_name") or ""),
+                normalize_audio=bool(body.get("normalize_audio", True)),
+                on_event=append_event,
+            )
+            if res.get("started"):
+                append_event("ok", f"Block 6 started 9:16 Reel build: {res['output_name']}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
             return
         if path == "/api/v1/block5/mint-subslug":
             res = block5_links.mint_bio150_subslug(
@@ -1436,6 +1554,33 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             else:
                 append_event("warn", f"Block 5 mint failed: {res.get('error')}")
             self._send_json(HTTPStatus.OK, {"result": res, "block5": block5_links.collect_block5_status()})
+            return
+        if path == "/api/v1/block6/chunk-captions":
+            beats = block6_factory.build_caption_beats_from_script(
+                str(body.get("script_text") or ""),
+                total_duration=float(body.get("duration_sec") or 8.0),
+            )
+            ok, errs, warns = block6_factory.lint_caption_beats(beats)
+            self._send_json(HTTPStatus.OK, {"ok": True, "beats": beats, "lint_ok": ok, "errors": errs, "warnings": warns})
+            return
+        if path == "/api/v1/block6/inspect-reel":
+            res = block6_factory.inspect_ready_reel(str(body.get("file") or ""))
+            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
+            return
+        if path == "/api/v1/block6/build-reel":
+            res = block6_factory.start_build_reel_job(
+                hook_path=str(body.get("hook_path") or ""),
+                broll_path=str(body.get("broll_path") or ""),
+                broll_sec=float(body.get("broll_sec") or 3.5),
+                captions=body.get("captions") if isinstance(body.get("captions"), list) else None,
+                script_text=str(body.get("script_text") or ""),
+                output_name=str(body.get("output_name") or ""),
+                normalize_audio=bool(body.get("normalize_audio", True)),
+                on_event=append_event,
+            )
+            if res.get("started"):
+                append_event("ok", f"Block 6 started 9:16 Reel build: {res['output_name']}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
