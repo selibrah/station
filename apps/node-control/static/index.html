@@ -100,8 +100,8 @@
             <li><button type="button" class="block-btn" data-block="4"><span>4. Comments &amp; C2DM</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="5"><span>5. Amazon Lens &amp; Links</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="6"><span>6. Reels Video Factory</span><span class="block-pill">Live</span></button></li>
-            <li class="block-item"><span>7. Reels Auto-Publisher</span><span class="block-pill">Next</span></li>
-            <li class="block-item"><span>8. Insights &amp; Telemetry</span><span class="block-pill">Soon</span></li>
+            <li><button type="button" class="block-btn" data-block="7"><span>7. Reels Auto-Publisher</span><span class="block-pill">Live</span></button></li>
+            <li class="block-item"><span>8. Insights &amp; Telemetry</span><span class="block-pill">Next</span></li>
             <li class="block-item"><span>9. Growth Strategist</span><span class="block-pill">Soon</span></li>
             <li class="block-item"><span>10. Safety &amp; Watchdog</span><span class="block-pill">Soon</span></li>
             <li class="block-item"><span>11. Multi-Phone Fleet</span><span class="block-pill">Soon</span></li>
@@ -125,6 +125,7 @@
         <button type="button" class="block-strip-btn" data-block="4">4. Comments &amp; C2DM</button>
         <button type="button" class="block-strip-btn" data-block="5">5. Lens &amp; 150% Links</button>
         <button type="button" class="block-strip-btn" data-block="6">6. Video Factory</button>
+        <button type="button" class="block-strip-btn" data-block="7">7. Auto-Publisher</button>
       </nav>
 
       <!-- Top Mode Switcher + Live Sync Indicator -->
@@ -1822,6 +1823,205 @@
           </section>
         </div>
       </div><!-- /block-6-view -->
+
+      <!-- BLOCK 7 CONTAINER: REELS AUTO-PUBLISHER (BRAVE REELS COMPOSER + US PRIME-TIME SCHEDULER) -->
+      <div id="block-7-view" hidden>
+        <!-- BLOCK 7: EASY PEEK -->
+        <div id="panel-b7-peek" class="peek-wrap">
+          <section class="peek-hero" id="b7-peek-hero">
+            <div class="peek-hero-copy">
+              <span class="status-badge" id="b7-peek-badge">
+                <span class="led" id="b7-peek-led" style="margin-top:0" aria-hidden="true"></span>
+                <span id="b7-peek-badge-text">Checking Auto-Publisher...</span>
+              </span>
+              <h1 class="peek-verdict" id="b7-peek-verdict">Reels Auto-Publisher is ready on your Galaxy S20 FE.</h1>
+              <p class="peek-explain" id="b7-peek-explain">Publishes or schedules Sentinel-verified Reels in Brave with Page-Lock, #ad disclosure, and 0-link captions.</p>
+            </div>
+            <div class="peek-cta-stack">
+              <button type="button" class="btn btn-primary btn-lg" id="b7-peek-open-control">Open Publisher Studio</button>
+              <button type="button" class="btn" id="b7-peek-toggle-sched">Pause Scheduler</button>
+            </div>
+          </section>
+
+          <div class="flow-job-banner" id="b7-peek-job-box" hidden aria-live="polite">
+            <strong id="b7-peek-job-title">Publishing Reel...</strong>
+            <span id="b7-peek-job-stage"></span>
+          </div>
+
+          <section class="peek-grid" aria-label="Humanized Reels Publisher status">
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">US Prime-Time queue</span>
+                <span class="state-chip" id="b7-pk-queue-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b7-pk-queue-human">Checking scheduled Reels...</p>
+              <p class="peek-card-why" id="b7-pk-queue-why">Targets 12:00 PM EST &amp; 7:30 PM EST US Hispanic peak hours.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Daily anti-spam cap</span>
+                <span class="state-chip" id="b7-pk-cap-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b7-pk-cap-human">Checking daily publish count...</p>
+              <p class="peek-card-why" id="b7-pk-cap-why">Max 3 Reels/day per page keeps organic distribution strong.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Page-Lock &amp; #ad guard</span>
+                <span class="state-chip" id="b7-pk-guard-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b7-pk-guard-human">Verifying compliance locks...</p>
+              <p class="peek-card-why" id="b7-pk-guard-why">Confirms Sofía Bienestar + #ad + 0 caption URLs before upload.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Auto-Scheduler status</span>
+                <span class="state-chip" id="b7-pk-scheduler-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b7-pk-scheduler-human">Checking scheduler loop...</p>
+              <p class="peek-card-why" id="b7-pk-scheduler-why">Coordinates cleanly with Blocks 3 &amp; 4 via shared Brave lock.</p>
+            </article>
+          </section>
+
+          <div class="peek-footer-bar">
+            <span id="b7-peek-footer">Syncing Block 7 telemetry...</span>
+            <div class="peek-footer-actions">
+              <button type="button" class="btn btn-sm" id="b7-peek-refresh">Refresh</button>
+              <button type="button" class="btn btn-sm" id="b7-peek-goto-ctrl-2">Composer &amp; Schedule</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 7: FULL CONTROL & QUICK FIX -->
+        <div id="panel-b7-control" class="control-wrap" hidden>
+          <!-- 4 Calibrated Vitals -->
+          <section class="vitals-grid" aria-label="Reels Publisher vitals">
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Ready Reels</span>
+                <span class="state-chip ok" id="b7-v-ready-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b7-v-ready-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b7-v-ready-bar" style="width: 100%"></div></div>
+              <div class="vital-sub" id="b7-v-ready-sub">From Block 6 ready_to_post/</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Published Today</span>
+                <span class="state-chip" id="b7-v-cap-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b7-v-cap-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b7-v-cap-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b7-v-cap-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Scheduled Queue</span>
+                <span class="state-chip" id="b7-v-sched-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b7-v-sched-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b7-v-sched-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b7-v-sched-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Page-Lock &amp; Compliance</span>
+                <span class="state-chip ok">Locked</span>
+              </div>
+              <div class="vital-reading" style="font-size:18px" id="b7-v-page-val">Sofía Bienestar</div>
+              <div class="meter-track"><div class="meter-fill" style="width: 100%"></div></div>
+              <div class="vital-sub">#ad + 0-Link caption + AI Label ON</div>
+            </article>
+          </section>
+
+          <!-- Split Workbench: Reels Composer Studio + US Prime-Time Schedule Queue -->
+          <div class="ops-grid">
+            <section class="panel" aria-labelledby="b7-comp-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b7-comp-heading">Brave Reels Composer Studio</h2>
+                  <span class="panel-sub">Select a Block 6 Reel, draft a $0 #ad caption, stage safely, or schedule</span>
+                </div>
+                <span class="state-chip ok" id="b7-preflight-badge" hidden>PASS</span>
+              </div>
+              <div class="tool-body">
+                <label class="field-label" for="b7-reel-select">1. Finished 9:16 Reel (from Block 6 ready_to_post/)</label>
+                <select id="b7-reel-select" class="field-select" style="width:100%"></select>
+
+                <div class="field-row" style="flex-wrap:wrap;gap:8px">
+                  <label class="field-label" for="b7-caption-text" style="margin:0">2. Facebook Reel Caption (must include #ad · 0 URLs)</label>
+                  <button type="button" class="btn btn-sm" id="b7-btn-draft-cap">Draft $0 #ad Caption</button>
+                </div>
+                <textarea id="b7-caption-text" class="field-textarea" rows="4" placeholder="2 gomitas sin azúcar con mi cena y adiós antojos nocturnos 🍓🇺🇸 Te dejé el enlace en mi bio (o comenta PRECIO para info) #ad #bienestar #berberina"></textarea>
+
+                <ul class="lint-issues" id="b7-preflight-issues" hidden></ul>
+
+                <div class="tool-actions">
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button type="button" class="btn btn-sm" id="b7-btn-preflight">Pre-Flight Check</button>
+                    <button type="button" class="btn btn-sm" id="b7-btn-stage">Stage Draft in Brave</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="b7-btn-publish-now">Publish Now (Brave)</button>
+                  </div>
+                </div>
+
+                <div style="border-top:1px solid var(--border-hairline);padding-top:12px;margin-top:4px;display:flex;flex-direction:column;gap:8px">
+                  <label class="field-label" for="b7-slot-select" style="margin:0">3. Or Schedule for US Prime Time (Auto-Publishes Hands-Free)</label>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <select id="b7-slot-select" class="field-select" style="flex:1;min-width:200px"></select>
+                    <button type="button" class="btn btn-primary btn-sm" id="b7-btn-schedule">Schedule Reel</button>
+                  </div>
+                </div>
+
+                <div class="flow-job-banner" id="b7-ctrl-job-box" hidden aria-live="polite">
+                  <strong id="b7-ctrl-job-title">Publisher job</strong>
+                  <span id="b7-ctrl-job-stage"></span>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="b7-sched-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b7-sched-heading">US Prime-Time Schedule Queue</h2>
+                  <span class="panel-sub" id="b7-sched-sub">Auto-publishes due Reels idempotently on your S20 FE</span>
+                </div>
+                <button type="button" class="btn btn-sm" id="b7-btn-toggle-sched">Pause Scheduler</button>
+              </div>
+              <div class="tool-body" id="b7-sched-list"></div>
+            </section>
+          </div>
+
+          <!-- Published Reels History Table -->
+          <section class="panel" aria-labelledby="b7-hist-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b7-hist-heading">Published Reels Log (SQLite)</h2>
+                <span class="panel-sub">Verified Reels published directly via Android Brave Reels Composer</span>
+              </div>
+              <span class="mono" id="b7-hist-count">0 published</span>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b7-hist-heading">
+              <table class="services-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Reel File</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">AI Label</th>
+                    <th scope="col">Caption</th>
+                  </tr>
+                </thead>
+                <tbody id="b7-hist-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div><!-- /block-7-view -->
     </main>
   </div>
 

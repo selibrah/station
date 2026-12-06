@@ -498,6 +498,44 @@ class TestNodeControlBlock1(unittest.TestCase):
         # Path traversal protection
         self.assertIsNone(block6_factory.resolve_safe_media_path("../passphrase.txt", "ready"))
 
+    def test_block7_caption_linter_prime_slots_and_scheduler(self):
+        import time
+        import block7_publisher
+
+        ok, errs, _ = block7_publisher.lint_reel_caption(
+            "2 gomitas sin azúcar con mi cena y adiós antojos nocturnos. Te dejé el enlace en mi bio #ad #bienestar"
+        )
+        self.assertTrue(ok, f"Clean #ad 0-link caption should pass: {errs}")
+
+        # Must block missing #ad, URLs, and medical claims
+        for bad in [
+            "2 gomitas sin azúcar con mi cena y enlace en mi bio",
+            "Cómpralas aquí https://linktw.in/lpsneg #ad",
+            "Estas gomitas curan la diabetes rápido #ad",
+        ]:
+            ok_b, _, _ = block7_publisher.lint_reel_caption(bad)
+            self.assertFalse(ok_b, f"Should block invalid caption: {bad}")
+
+        # US Prime-Time slots
+        slots = block7_publisher.next_us_prime_slots(now_ts=1796560000.0)
+        self.assertEqual(len(slots), 4)
+        self.assertTrue(all(s["ts"] > 1796560000.0 for s in slots))
+
+        # Daily publish cap in SQLite
+        db_p = Path(self.tmp.name) / "b7_pub.db"
+        conn = block7_publisher.init_publish_db(db_p)
+        now = time.time()
+        for idx in range(3):
+            conn.execute(
+                "INSERT INTO published_reels(ts, asset_id, page_name, filename, caption, mode, ai_label_set, verified) VALUES(?,?,?,?,?,?,1,1)",
+                (now - idx * 600, "1538603465993151", "Sofía Bienestar", f"reel_{idx}.mp4", "Hola #ad", "publish_now"),
+            )
+        conn.commit()
+        conn.close()
+        rates = block7_publisher.get_publish_rates(db_p)
+        self.assertEqual(rates["day_count"], 3)
+        self.assertFalse(rates["allowed"])
+
 
 if __name__ == "__main__":
     unittest.main()

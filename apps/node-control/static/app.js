@@ -23,6 +23,7 @@
   let latestBlock4 = null;
   let latestBlock5 = null;
   let latestBlock6 = null;
+  let latestBlock7 = null;
   let b6PreviewBeats = [];
   let b5FilterMode = 'sofia';
   let lastGeneratedDnaHook = null;
@@ -145,7 +146,7 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..6)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..7)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
@@ -157,6 +158,7 @@
     document.getElementById('block-4-view').hidden = activeBlock !== 4;
     document.getElementById('block-5-view').hidden = activeBlock !== 5;
     document.getElementById('block-6-view').hidden = activeBlock !== 6;
+    document.getElementById('block-7-view').hidden = activeBlock !== 7;
 
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
@@ -170,6 +172,8 @@
     document.getElementById('panel-b5-control').hidden = isPeek;
     document.getElementById('panel-b6-peek').hidden = !isPeek;
     document.getElementById('panel-b6-control').hidden = isPeek;
+    document.getElementById('panel-b7-peek').hidden = !isPeek;
+    document.getElementById('panel-b7-control').hidden = isPeek;
 
     document.querySelectorAll('[data-block]').forEach((el) => {
       el.classList.toggle('active', Number(el.dataset.block) === activeBlock);
@@ -183,7 +187,7 @@
   }
 
   function setBlock(num) {
-    activeBlock = [1, 2, 3, 4, 5, 6].includes(num) ? num : 1;
+    activeBlock = [1, 2, 3, 4, 5, 6, 7].includes(num) ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
@@ -192,6 +196,7 @@
     if (activeBlock === 4) refreshBlock4(true);
     if (activeBlock === 5) refreshBlock5(true);
     if (activeBlock === 6) refreshBlock6(true);
+    if (activeBlock === 7) refreshBlock7(true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
@@ -208,6 +213,8 @@
   document.getElementById('b5-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b6-peek-open-control')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b6-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b7-peek-open-control')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b7-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
 
   document.addEventListener('click', (e) => {
     const blkBtn = e.target.closest('[data-block]');
@@ -218,7 +225,7 @@
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
     const savedBlk = Number(localStorage.getItem('snc_block'));
-    if ([1, 2, 3, 4, 5, 6].includes(savedBlk)) activeBlock = savedBlk;
+    if ([1, 2, 3, 4, 5, 6, 7].includes(savedBlk)) activeBlock = savedBlk;
   } catch (_) {}
   syncVisibility();
 
@@ -2825,6 +2832,286 @@
     if (e.currentTarget.dataset.file) openReelPlayer(e.currentTarget.dataset.file);
   });
 
+  // ---- BLOCK 7: REELS AUTO-PUBLISHER & US PRIME-TIME SCHEDULER ----
+  function renderBlock7(b7) {
+    latestBlock7 = b7;
+    const h = b7.humanized;
+    const r = b7.rates || { day_count: 0, max_day: 3, total_published: 0, allowed: true, recent_publishes: [] };
+    const cfg = b7.config || { scheduler_paused: false };
+    const sched = b7.schedule || [];
+    const reels = b7.ready_reels || [];
+    const job = b7.publish_job || {};
+
+    // Easy Peek Hero
+    document.getElementById('b7-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b7-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b7-peek-led').className = `led ${h.level}`;
+    document.getElementById('b7-peek-badge-text').textContent = h.badge;
+    document.getElementById('b7-peek-verdict').textContent = h.verdict;
+    document.getElementById('b7-peek-explain').textContent = h.explain;
+    document.getElementById('b7-peek-footer').textContent = h.footer;
+
+    const pBtn = document.getElementById('b7-peek-toggle-sched');
+    const cBtn = document.getElementById('b7-btn-toggle-sched');
+    if (pBtn) pBtn.textContent = cfg.scheduler_paused ? 'Resume US Scheduler' : 'Pause Scheduler';
+    if (cBtn) cBtn.textContent = cfg.scheduler_paused ? 'Resume Scheduler' : 'Pause Scheduler';
+
+    for (const k of ['queue', 'cap', 'guard', 'scheduler']) {
+      const c = h.cards[k];
+      const chip = document.getElementById(`b7-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b7-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b7-pk-${k}-why`).textContent = c.detail;
+    }
+
+    // Publish Job Banners
+    const syncJob = (boxId, titleId, stageId) => {
+      const box = document.getElementById(boxId);
+      if (!box) return;
+      if (job.state && job.state !== 'idle') {
+        box.hidden = false;
+        box.className = `flow-job-banner ${job.state === 'done' ? 'ok' : job.state === 'error' ? 'fault' : ''}`.trim();
+        document.getElementById(titleId).textContent =
+          job.state === 'running' ? `Running ${job.mode} (${job.file})...` :
+          job.state === 'done' ? `Completed ${job.mode}` : 'Publisher stopped';
+        document.getElementById(stageId).textContent = job.error || job.stage || '';
+      } else {
+        box.hidden = true;
+      }
+    };
+    syncJob('b7-peek-job-box', 'b7-peek-job-title', 'b7-peek-job-stage');
+    syncJob('b7-ctrl-job-box', 'b7-ctrl-job-title', 'b7-ctrl-job-stage');
+    document.getElementById('b7-btn-stage').disabled = Boolean(job.running);
+    document.getElementById('b7-btn-publish-now').disabled = Boolean(job.running);
+
+    // Full Control Vitals
+    const setV = (id, chipText, lvl, val, pct, sub) => {
+      const chip = document.getElementById(`${id}-chip`);
+      chip.textContent = chipText;
+      chip.className = `state-chip ${lvl}`;
+      document.getElementById(`${id}-val`).textContent = val;
+      const bar = document.getElementById(`${id}-bar`);
+      bar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+      bar.className = `meter-fill ${lvl === 'ok' ? '' : lvl}`.trim();
+      document.getElementById(`${id}-sub`).textContent = sub;
+    };
+
+    const queued = sched.filter((x) => x.status === 'scheduled');
+    setV('b7-v-ready', `${reels.filter((x) => x.passed).length} PASS`, reels.length ? 'ok' : 'warn', `${reels.length} MP4s`, Math.min(100, reels.length * 10), 'From Block 6 ready_to_post/');
+    setV('b7-v-cap', r.allowed ? 'Safe' : 'Cap hit', r.allowed ? 'ok' : 'warn', `${r.day_count} / ${r.max_day}`, Math.round((r.day_count / Math.max(1, r.max_day)) * 100), `${r.total_published} total published via phone`);
+    setV('b7-v-sched', cfg.scheduler_paused ? 'Paused' : 'Active', cfg.scheduler_paused ? 'warn' : 'ok', `${queued.length} queued`, Math.min(100, queued.length * 25), queued[0] ? `Next: ${queued[0].scheduled_human}` : '12:00 PM & 7:30 PM EST slots');
+
+    // Ready Reels Dropdown
+    const rSel = document.getElementById('b7-reel-select');
+    const rSig = reels.map((x) => x.name).join('|');
+    if (rSel && rSel.dataset.sig !== rSig) {
+      const prev = rSel.value;
+      rSel.dataset.sig = rSig;
+      rSel.innerHTML = '';
+      for (const rl of reels) {
+        rSel.add(new Option(`${rl.passed ? '✓ ' : ''}${rl.name} (${rl.duration_sec}s · ${rl.size_mb} MB)`, rl.name));
+      }
+      if (prev) rSel.value = prev;
+    }
+
+    // US Prime-Time Slots Dropdown
+    const sSel = document.getElementById('b7-slot-select');
+    const slots = b7.prime_slots || [];
+    const sSig = slots.map((x) => x.iso).join('|');
+    if (sSel && sSel.dataset.sig !== sSig) {
+      sSel.dataset.sig = sSig;
+      sSel.innerHTML = '';
+      for (const sl of slots) {
+        sSel.add(new Option(sl.label, String(sl.ts)));
+      }
+    }
+
+    // Scheduled Queue List
+    const sList = document.getElementById('b7-sched-list');
+    sList.innerHTML = '';
+    if (!sched.length) {
+      const p = document.createElement('p');
+      p.style.margin = '0';
+      p.style.fontSize = '13.5px';
+      p.style.color = 'var(--ink-muted)';
+      p.textContent = 'No Reels scheduled yet. Pick a Reel on the left, draft a #ad caption, and schedule it for US Prime Time.';
+      sList.appendChild(p);
+    } else {
+      for (const it of sched) {
+        const div = document.createElement('div');
+        div.className = 'dna-obj-item';
+        const stCls = it.status === 'published' ? 'ok' : it.status === 'failed' ? 'fault' : 'warn';
+        div.innerHTML = `
+          <div class="dna-obj-top">
+            <strong class="mono" style="font-size:12.5px"></strong>
+            <div style="display:flex;gap:6px;align-items:center">
+              <span class="state-chip ${stCls}"></span>
+              <button type="button" class="btn btn-sm" data-b7-unsched="1">Remove</button>
+            </div>
+          </div>
+          <span style="font-size:12.5px;color:var(--ink-secondary)"></span>
+        `;
+        div.querySelector('strong').textContent = it.filename;
+        div.querySelector('.state-chip').textContent = `${it.status.toUpperCase()} · ${it.scheduled_human}`;
+        div.children[1].textContent = it.error ? `Error: ${it.error}` : it.caption.slice(0, 120);
+        div.querySelector('button').dataset.id = it.id;
+        sList.appendChild(div);
+      }
+    }
+
+    // Published History Table
+    const hist = r.recent_publishes || [];
+    document.getElementById('b7-hist-count').textContent = `${hist.length} recent`;
+    const hBody = document.getElementById('b7-hist-tbody');
+    hBody.innerHTML = '';
+    if (!hist.length) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td colspan="4" style="color:var(--ink-muted)">No Reels published via Block 7 yet — 0 unsolicited publishes.</td>';
+      hBody.appendChild(tr);
+    } else {
+      for (const row of hist) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <th scope="row"><span class="svc-name mono"></span></th>
+          <td class="mono" data-label="Time"></td>
+          <td data-label="AI Label"><span class="state-chip ok"></span></td>
+          <td data-label="Caption"></td>
+        `;
+        tr.querySelector('.svc-name').textContent = row.filename;
+        tr.children[1].textContent = row.time;
+        tr.querySelector('.state-chip').textContent = row.ai_label_set ? 'AI ON' : 'Standard';
+        tr.children[3].textContent = row.caption;
+        hBody.appendChild(tr);
+      }
+    }
+  }
+
+  async function refreshBlock7(silent = true) {
+    try {
+      const b7 = await api('GET', 'api/v1/block7/status');
+      renderBlock7(b7);
+      if (!silent) notify('Reels Auto-Publisher refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 7 error: ${err.message}`);
+    }
+  }
+
+  async function toggleBlock7Scheduler() {
+    const paused = Boolean(latestBlock7?.config?.scheduler_paused);
+    try {
+      const res = await api('POST', 'api/v1/block7/toggle-scheduler', { paused: !paused });
+      renderBlock7(res.block7);
+      notify(res.config.scheduler_paused ? 'US Prime-Time Scheduler PAUSED' : 'US Prime-Time Scheduler ACTIVE');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Toggle failed: ${err.message}`);
+    }
+  }
+
+  document.getElementById('b7-peek-toggle-sched')?.addEventListener('click', toggleBlock7Scheduler);
+  document.getElementById('b7-btn-toggle-sched')?.addEventListener('click', toggleBlock7Scheduler);
+  document.getElementById('b7-peek-refresh')?.addEventListener('click', () => refreshBlock7(false));
+
+  document.getElementById('b7-btn-draft-cap')?.addEventListener('click', async (e) => {
+    const filename = document.getElementById('b7-reel-select')?.value || '';
+    e.currentTarget.disabled = true;
+    try {
+      notify('Drafting compliant #ad Spanish caption ($0)...');
+      const res = await api('POST', 'api/v1/block7/draft-caption', { filename });
+      renderBlock7(res.block7);
+      if (res.result.ok) {
+        document.getElementById('b7-caption-text').value = res.result.caption;
+        renderIssuesList(document.getElementById('b7-preflight-issues'), [...(res.result.errors || []), ...(res.result.warnings || [])]);
+        notify(res.result.lint_ok ? 'Compliant #ad caption ready (0 links)' : 'Caption drafted — check warnings');
+      } else {
+        notify(`Draft failed: ${res.result.error}`);
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Draft error: ${err.message}`);
+    } finally {
+      e.currentTarget.disabled = false;
+    }
+  });
+
+  document.getElementById('b7-btn-preflight')?.addEventListener('click', async (e) => {
+    const filename = document.getElementById('b7-reel-select')?.value || '';
+    const caption = (document.getElementById('b7-caption-text')?.value || '').trim();
+    e.currentTarget.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block7/preflight', { filename, caption });
+      const r = res.result;
+      const bdg = document.getElementById('b7-preflight-badge');
+      bdg.hidden = false;
+      bdg.textContent = r.ok ? 'Pre-Flight PASS' : 'Blocked';
+      bdg.className = `state-chip ${r.ok ? 'ok' : 'fault'}`;
+      renderIssuesList(document.getElementById('b7-preflight-issues'), [...(r.errors || []), ...(r.warnings || [])]);
+      notify(r.ok ? 'Pre-Flight PASS — safe to stage, schedule, or publish!' : `Blocked: ${(r.errors || [])[0]}`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Pre-Flight error: ${err.message}`);
+    } finally {
+      e.currentTarget.disabled = false;
+    }
+  });
+
+  document.getElementById('b7-btn-stage')?.addEventListener('click', async () => {
+    const filename = document.getElementById('b7-reel-select')?.value || '';
+    const caption = (document.getElementById('b7-caption-text')?.value || '').trim();
+    if (!filename || !caption) { notify('Pick a Reel and caption first'); return; }
+    try {
+      const res = await api('POST', 'api/v1/block7/publish', { filename, caption, mode: 'draft_only' });
+      renderBlock7(res.block7);
+      notify(res.result.started ? `Staging ${filename} in Brave Reels Composer (will NOT publish)` : `Blocked: ${res.result.error}`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Stage error: ${err.message}`);
+    }
+  });
+
+  document.getElementById('b7-btn-publish-now')?.addEventListener('click', () => {
+    const filename = document.getElementById('b7-reel-select')?.value || '';
+    const caption = (document.getElementById('b7-caption-text')?.value || '').trim();
+    if (!filename || !caption) { notify('Pick a Reel and caption first'); return; }
+    openConfirm(
+      `Publish "${filename}" LIVE to Sofía Bienestar?`,
+      `Will verify Page-Lock (Sofía Bienestar), upload MP4 via Brave Reels Composer, paste your #ad caption, toggle AI label, and tap Share.`,
+      'Publish Reel Live',
+      async () => {
+        try {
+          const res = await api('POST', 'api/v1/block7/publish', { filename, caption, mode: 'publish_now' });
+          renderBlock7(res.block7);
+          notify(res.result.started ? `Publishing ${filename} in Brave...` : `Blocked: ${res.result.error}`);
+        } catch (err) {
+          if (err.message !== 'AUTH_REQUIRED') notify(`Publish error: ${err.message}`);
+        }
+      }
+    );
+  });
+
+  document.getElementById('b7-btn-schedule')?.addEventListener('click', async () => {
+    const filename = document.getElementById('b7-reel-select')?.value || '';
+    const caption = (document.getElementById('b7-caption-text')?.value || '').trim();
+    const scheduled_ts = Number(document.getElementById('b7-slot-select')?.value || 0);
+    if (!filename || !caption || !scheduled_ts) { notify('Pick a Reel, caption, and US Prime-Time slot'); return; }
+    try {
+      const res = await api('POST', 'api/v1/block7/schedule', { filename, caption, scheduled_ts });
+      renderBlock7(res.block7);
+      notify(res.result.ok ? `Scheduled ${filename} for ${res.result.item.scheduled_human}` : `Blocked: ${res.result.error}`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Schedule error: ${err.message}`);
+    }
+  });
+
+  document.getElementById('b7-sched-list')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-b7-unsched]');
+    if (!btn) return;
+    try {
+      const res = await api('POST', 'api/v1/block7/unschedule', { id: btn.dataset.id });
+      renderBlock7(res.block7);
+      notify('Removed scheduled Reel');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Remove error: ${err.message}`);
+    }
+  });
+
   // Live polling (pauses when tab is hidden to save mobile battery; faster polling during render jobs)
   function startPolling() {
     stopPolling();
@@ -2836,6 +3123,7 @@
         if (activeBlock === 4) refreshBlock4(true);
         if (activeBlock === 5) refreshBlock5(true);
         if (activeBlock === 6 || latestBlock6?.build_job?.running) refreshBlock6(true);
+        if (activeBlock === 7 || latestBlock7?.publish_job?.running) refreshBlock7(true);
       }
     }, 6000);
   }
@@ -2850,6 +3138,7 @@
       if (activeBlock === 4) refreshBlock4(true);
       if (activeBlock === 5) refreshBlock5(true);
       if (activeBlock === 6) refreshBlock6(true);
+      if (activeBlock === 7) refreshBlock7(true);
       startPolling();
     } else {
       stopPolling();
@@ -2862,5 +3151,6 @@
   refreshBlock4(true);
   refreshBlock5(true);
   refreshBlock6(true);
+  refreshBlock7(true);
   startPolling();
 })();

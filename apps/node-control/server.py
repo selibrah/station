@@ -39,9 +39,10 @@ import block3_closer
 import block4_comments
 import block5_links
 import block6_factory
+import block7_publisher
 import buyer_memory
 
-APP_VERSION = "1.7.0-block6-factory"
+APP_VERSION = "1.8.0-block7-publisher"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1120,7 +1121,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6]})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1164,6 +1165,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, block6_factory.collect_block6_status())
+            return
+        if path == "/api/v1/block7/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block7_publisher.collect_block7_status())
             return
         if path == "/api/v1/block6/thumb":
             if not self._require_auth():
@@ -1484,64 +1490,10 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 append_event("warn", f"Block 5 LinkTw.in sync failed: {res.get('error')}")
             self._send_json(HTTPStatus.OK, {"result": res, "block5": block5_links.collect_block5_status()})
             return
-        if path == "/api/v1/block6/chunk-captions":
-            beats = block6_factory.build_caption_beats_from_script(
-                str(body.get("script_text") or ""),
-                total_duration=float(body.get("duration_sec") or 8.0),
-            )
-            ok, errs, warns = block6_factory.lint_caption_beats(beats)
-            self._send_json(HTTPStatus.OK, {"ok": True, "beats": beats, "lint_ok": ok, "errors": errs, "warnings": warns})
-            return
-        if path == "/api/v1/block6/inspect-reel":
-            res = block6_factory.inspect_ready_reel(str(body.get("file") or ""))
-            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
-            return
-        if path == "/api/v1/block6/build-reel":
-            res = block6_factory.start_build_reel_job(
-                hook_path=str(body.get("hook_path") or ""),
-                broll_path=str(body.get("broll_path") or ""),
-                broll_sec=float(body.get("broll_sec") or 3.5),
-                captions=body.get("captions") if isinstance(body.get("captions"), list) else None,
-                script_text=str(body.get("script_text") or ""),
-                output_name=str(body.get("output_name") or ""),
-                normalize_audio=bool(body.get("normalize_audio", True)),
-                on_event=append_event,
-            )
-            if res.get("started"):
-                append_event("ok", f"Block 6 started 9:16 Reel build: {res['output_name']}")
-            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
-            return
         if path == "/api/v1/block5/verify-links":
             res = block5_links.verify_sofia_active_links()
             append_event("ok" if res.get("healthy") == res.get("total") else "fault", f"Block 5 verified {res.get('healthy')}/{res.get('total')} active Amazon deep-links")
             self._send_json(HTTPStatus.OK, {"result": res, "block5": block5_links.collect_block5_status()})
-            return
-        if path == "/api/v1/block6/chunk-captions":
-            beats = block6_factory.build_caption_beats_from_script(
-                str(body.get("script_text") or ""),
-                total_duration=float(body.get("duration_sec") or 8.0),
-            )
-            ok, errs, warns = block6_factory.lint_caption_beats(beats)
-            self._send_json(HTTPStatus.OK, {"ok": True, "beats": beats, "lint_ok": ok, "errors": errs, "warnings": warns})
-            return
-        if path == "/api/v1/block6/inspect-reel":
-            res = block6_factory.inspect_ready_reel(str(body.get("file") or ""))
-            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
-            return
-        if path == "/api/v1/block6/build-reel":
-            res = block6_factory.start_build_reel_job(
-                hook_path=str(body.get("hook_path") or ""),
-                broll_path=str(body.get("broll_path") or ""),
-                broll_sec=float(body.get("broll_sec") or 3.5),
-                captions=body.get("captions") if isinstance(body.get("captions"), list) else None,
-                script_text=str(body.get("script_text") or ""),
-                output_name=str(body.get("output_name") or ""),
-                normalize_audio=bool(body.get("normalize_audio", True)),
-                on_event=append_event,
-            )
-            if res.get("started"):
-                append_event("ok", f"Block 6 started 9:16 Reel build: {res['output_name']}")
-            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
             return
         if path == "/api/v1/block5/mint-subslug":
             res = block5_links.mint_bio150_subslug(
@@ -1581,6 +1533,48 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if res.get("started"):
                 append_event("ok", f"Block 6 started 9:16 Reel build: {res['output_name']}")
             self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
+            return
+        if path == "/api/v1/block7/draft-caption":
+            res = block7_publisher.draft_reel_caption_ai(
+                filename=str(body.get("filename") or ""),
+                angle=str(body.get("angle") or ""),
+            )
+            self._send_json(HTTPStatus.OK, {"result": res, "block7": block7_publisher.collect_block7_status()})
+            return
+        if path == "/api/v1/block7/preflight":
+            res = block7_publisher.preflight_reel_for_publish(
+                filename=str(body.get("filename") or ""),
+                caption=str(body.get("caption") or ""),
+            )
+            self._send_json(HTTPStatus.OK, {"result": res, "block7": block7_publisher.collect_block7_status()})
+            return
+        if path == "/api/v1/block7/publish":
+            res = block7_publisher.start_publish_job(
+                filename=str(body.get("filename") or ""),
+                caption=str(body.get("caption") or ""),
+                mode=str(body.get("mode") or "draft_only"),
+                on_event=append_event,
+            )
+            self._send_json(HTTPStatus.OK, {"result": res, "block7": block7_publisher.collect_block7_status()})
+            return
+        if path == "/api/v1/block7/schedule":
+            res = block7_publisher.enqueue_scheduled_reel(
+                filename=str(body.get("filename") or ""),
+                caption=str(body.get("caption") or ""),
+                scheduled_ts=float(body.get("scheduled_ts") or (time.time() + 3600)),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Block 7 scheduled '{res['item']['filename']}' for {res['item']['scheduled_human']}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block7": block7_publisher.collect_block7_status()})
+            return
+        if path == "/api/v1/block7/unschedule":
+            res = block7_publisher.remove_scheduled_reel(str(body.get("id") or ""))
+            self._send_json(HTTPStatus.OK, {"result": res, "block7": block7_publisher.collect_block7_status()})
+            return
+        if path == "/api/v1/block7/toggle-scheduler":
+            saved = block7_publisher.save_config({"scheduler_paused": bool(body.get("paused", True))})
+            append_event("warn" if saved["scheduler_paused"] else "ok", f"Block 7 US Prime-Time Scheduler {'PAUSED' if saved['scheduler_paused'] else 'ACTIVE'}")
+            self._send_json(HTTPStatus.OK, {"config": saved, "block7": block7_publisher.collect_block7_status()})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
@@ -1681,6 +1675,13 @@ def main() -> None:
             name="block4-auto-comments",
         )
         t_b4.start()
+        t_b7 = threading.Thread(
+            target=block7_publisher.auto_publisher_daemon_loop,
+            kwargs={"on_event": append_event},
+            daemon=True,
+            name="block7-auto-publisher",
+        )
+        t_b7.start()
 
     server = ThreadingHTTPServer((HOST, PORT), NodeControlHandler)
     print(f"[node-control] listening on http://{HOST}:{PORT} (node={NODE_NAME}, page={NODE_PAGE_NAME})", flush=True)
