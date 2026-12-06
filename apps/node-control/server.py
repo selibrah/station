@@ -52,7 +52,7 @@ import node_platform
 import pages_registry
 import pc_tunnel_setup
 
-APP_VERSION = "2.7.0-account-attribution"
+APP_VERSION = "2.7.1-quick-wins"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -112,6 +112,33 @@ _WATCHDOG_STATE: dict[str, Any] = {
 
 def ensure_data_dir() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def is_allowed_post_origin(origin: str | None, host_header: str | None = None) -> bool:
+    """Reject cross-origin browser POSTs while allowing absent Origin and same-host/localhost/Tailscale origins."""
+    raw_origin = (origin or "").strip()
+    if not raw_origin:
+        return True
+    if raw_origin.lower() == "null":
+        return False
+    try:
+        parsed = urlparse(raw_origin)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    orig_host = parsed.hostname.lower()
+    if orig_host in ("localhost", "127.0.0.1", "::1") or orig_host.endswith(".ts.net"):
+        return True
+    req_host = (host_header or "").strip().lower()
+    if req_host:
+        if req_host.startswith("["):
+            req_hostname = req_host.split("]", 1)[0].lstrip("[")
+        else:
+            req_hostname = req_host.split(":", 1)[0]
+        if orig_host == req_hostname or parsed.netloc.lower() == req_host:
+            return True
+    return False
 
 
 def _hash_passphrase(passphrase: str, salt_hex: str) -> str:
@@ -1436,6 +1463,9 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown path: {path}"})
 
     def do_POST(self) -> None:
+        if not is_allowed_post_origin(self.headers.get("Origin"), self.headers.get("Host")):
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Cross-origin POST rejected"})
+            return
         path, _ = self._norm_path()
         body = self._read_json_body()
 

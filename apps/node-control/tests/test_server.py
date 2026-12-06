@@ -1322,6 +1322,101 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertEqual(shares["totals"]["views"], 620800)
         self.assertEqual(len(shares["views"]), 3)
 
+    def test_quick_wins_bundle(self):
+        import time
+        from datetime import datetime, timedelta, timezone
+        from unittest import mock
+        import block3_closer
+        import block4_comments
+        import block6_factory
+        import block7_publisher
+        import block11_fleet
+
+        # 1. Circadian Sleep Window (01:00-07:00 America/New_York)
+        est_tz = timezone(timedelta(hours=-5))
+        ts_0330_est = datetime(2026, 1, 15, 3, 30, tzinfo=est_tz).timestamp()
+        ts_1400_est = datetime(2026, 1, 15, 14, 0, tzinfo=est_tz).timestamp()
+        self.assertTrue(block3_closer.is_us_sleep_window(ts_0330_est))
+        self.assertFalse(block3_closer.is_us_sleep_window(ts_1400_est))
+        self.assertTrue(block3_closer.DEFAULT_AUTO_CONFIG["circadian_sleep_enabled"])
+        self.assertTrue(block4_comments.DEFAULT_AUTO_CONFIG["circadian_sleep_enabled"])
+
+        # 2. Messenger right-aligned outbound bubble detection
+        thread_snap = {
+            "elements": [
+                {"role": "text", "label": "Hola, precio?", "bounds": [190, 420, 480, 470]},
+                {"role": "text", "label": "Claro, con gusto te ayudo!", "bounds": [560, 500, 960, 550]},
+                {"role": "text", "label": "Como lo tomo?", "bounds": [200, 580, 520, 620]},
+            ]
+        }
+        parsed = block3_closer.parse_active_thread(thread_snap, "Sofía Bienestar")
+        self.assertEqual(parsed["page_messages"], ["Claro, con gusto te ayudo!"])
+        self.assertEqual(parsed["buyer_messages"], ["Hola, precio?", "Como lo tomo?"])
+
+        # 3. Parallel fleet probing preserves original node order
+        fleet_file = Path(self.tmp.name) / "fleet_parallel.json"
+        nodes_in = [
+            {"id": f"node-{i}", "name": f"Node {i}", "url": f"http://100.64.0.{i}:19840", "status": "offline"}
+            for i in range(1, 11)
+        ]
+        block11_fleet.save_fleet(nodes_in, fleet_file)
+
+        def _fake_probe(node):
+            if node["id"] in ("node-2", "node-7"):
+                time.sleep(0.03)
+            return {**node, "status": "online", "latency_ms": 5.0, "last_checked": time.time()}
+
+        with mock.patch.object(block11_fleet, "probe_node_health", side_effect=_fake_probe):
+            res_fleet = block11_fleet.probe_all_fleet_nodes(fleet_file=fleet_file)
+        self.assertTrue(res_fleet["ok"])
+        self.assertEqual(res_fleet["online"], 10)
+        self.assertEqual([n["id"] for n in res_fleet["nodes"]], [f"node-{i}" for i in range(1, 11)])
+
+        # 4. server.py cross-origin Origin rejection helper
+        self.assertTrue(server.is_allowed_post_origin(None, "100.64.0.1:19840"))
+        self.assertTrue(server.is_allowed_post_origin("", "100.64.0.1:19840"))
+        self.assertTrue(server.is_allowed_post_origin("http://localhost:19840", "100.64.0.1:19840"))
+        self.assertTrue(server.is_allowed_post_origin("http://127.0.0.1:19840", "100.64.0.1:19840"))
+        self.assertTrue(server.is_allowed_post_origin("https://s20fe.tail1234.ts.net", "s20fe.tail1234.ts.net"))
+        self.assertTrue(server.is_allowed_post_origin("http://100.64.0.1:19840", "100.64.0.1:19840"))
+        self.assertFalse(server.is_allowed_post_origin("https://evil.example.com", "100.64.0.1:19840"))
+        self.assertFalse(server.is_allowed_post_origin("null", "100.64.0.1:19840"))
+
+        # 5. Block 4 C2DM modal scoping rejects author name outside modal bounds
+        fake_els = [
+            {"ref": "1", "role": "button", "label": "Send message", "bounds": [600, 180, 750, 210]},
+            {"ref": "2", "role": "text", "label": "Maria Lopez", "bounds": [500, 120, 650, 150]},
+            {"ref": "3", "role": "text", "label": "Reply in Messenger", "bounds": [300, 400, 560, 440]},
+            {"ref": "4", "role": "text", "label": "Another Person", "bounds": [300, 460, 560, 495]},
+            {"ref": "5", "role": "input", "label": "Write a message", "bounds": [300, 520, 760, 620]},
+            {"ref": "6", "role": "button", "label": "Send Message", "bounds": [620, 660, 760, 700]},
+        ]
+        with mock.patch.object(block4_comments, "_ensure_commenter_visible", return_value=({"ok": True}, "1538603465993151", {"c2dm_ref": "@1"})), \
+             mock.patch.object(block4_comments, "_http_json", return_value=(True, 200, 5.0, {"ok": True})), \
+             mock.patch.object(block4_comments, "_snap_comments_page", return_value={"ok": True, "package": block4_comments.BRAVE_PKG, "elements": fake_els}), \
+             mock.patch.object(block4_comments, "get_comment_rates", return_value={"c2dm": {"allowed": True, "hr_count": 0, "day_count": 0}}):
+            c2_res = block4_comments.send_c2dm_private_reply(
+                "Maria Lopez",
+                "Hola Maria, en Amazon EE. UU. tienes el frasco aqui: https://linktw.in/lpsneg",
+            )
+        self.assertFalse(c2_res["sent"])
+        self.assertIn("HEADER-LOCK ABORT", c2_res["error"])
+
+        # 6. Block 6 ambient source & Block 7 staged cleanup safety
+        self.assertIn("anoisesrc", block6_factory.broll_ambient_audio_source())
+        dl_dir = Path(self.tmp.name) / "dl"
+        ready_dir = Path(self.tmp.name) / "ready_to_post"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+        ready_dir.mkdir(parents=True, exist_ok=True)
+        (dl_dir / "CARLOS_Reel_01.mp4").write_bytes(b"staged")
+        (ready_dir / "CARLOS_Reel_01.mp4").write_bytes(b"master")
+        with mock.patch.object(block7_publisher, "DOWNLOADS_DIR", dl_dir), \
+             mock.patch.object(block6_factory, "READY_DIR", ready_dir):
+            self.assertTrue(block7_publisher._cleanup_staged_download("CARLOS_Reel_01.mp4"))
+            self.assertFalse(block7_publisher._cleanup_staged_download("../ready_to_post/CARLOS_Reel_01.mp4"))
+        self.assertFalse((dl_dir / "CARLOS_Reel_01.mp4").exists())
+        self.assertTrue((ready_dir / "CARLOS_Reel_01.mp4").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

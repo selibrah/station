@@ -409,6 +409,27 @@ def recover_stale_publishing(max_age_sec: float = 600.0, *, sched_file: Path | N
     return recovered
 
 
+def _cleanup_staged_download(filename: str) -> bool:
+    """Remove only the exact staged MP4 basename inside DOWNLOADS_DIR (/sdcard/Download/); never touches ready_to_post/."""
+    clean = Path(filename or "").name
+    if not clean or clean != filename or clean.startswith("."):
+        return False
+    try:
+        dl_root = DOWNLOADS_DIR.resolve()
+        ready_root = block6_factory.READY_DIR.resolve()
+        if dl_root == ready_root or ready_root in dl_root.parents:
+            return False
+        target = (dl_root / clean).resolve()
+        if target.parent != dl_root:
+            return False
+        if target.is_file():
+            target.unlink(missing_ok=True)
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def stage_reel_for_brave(filename: str) -> Path:
     """Copy verified MP4 from ready_to_post/ into /sdcard/Download/ with fresh timestamp so Android Picker puts it #1."""
     src = block6_factory.resolve_safe_media_path(filename, "ready")
@@ -734,10 +755,7 @@ def start_publish_job(
                     finally:
                         conn.close()
 
-                    try:
-                        staged.unlink(missing_ok=True)
-                    except Exception:
-                        pass
+                    _cleanup_staged_download(filename)
 
                     _PUB_JOB.update({
                         "running": False,
@@ -878,6 +896,8 @@ def start_publish_job(
                     conn.commit()
                 finally:
                     conn.close()
+
+                _cleanup_staged_download(filename)
 
                 _PUB_JOB.update({
                     "running": False,

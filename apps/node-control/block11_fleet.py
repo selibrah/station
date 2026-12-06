@@ -12,6 +12,7 @@ Carlos, Maya, Mateo, or any additional Android device over Tailscale):
 """
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
@@ -113,7 +114,7 @@ def _default_nodes() -> list[dict[str, Any]]:
             "ssh_host": "jazolino-s20fe" if node_platform.IS_ANDROID else "",
             "is_local": True,
             "status": "online",
-            "version": "2.7.0-account-attribution",
+            "version": "2.7.1-quick-wins",
             "blocks_count": 13,
             "latency_ms": 0.0,
             "last_checked": 0.0,
@@ -278,7 +279,11 @@ def probe_node_health(node: dict[str, Any], timeout: float = 3.5) -> dict[str, A
 
 def probe_all_fleet_nodes(*, fleet_file: Path | None = None) -> dict[str, Any]:
     nodes = load_fleet(fleet_file)
-    updated = [probe_node_health(n) for n in nodes]
+    if nodes:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(nodes)))) as ex:
+            updated = list(ex.map(probe_node_health, nodes))
+    else:
+        updated = []
     save_fleet(updated, fleet_file)
     online = sum(1 for n in updated if n.get("status") == "online")
     slots = sum(1 for n in updated if n.get("status") == "slot_ready")
@@ -423,7 +428,7 @@ def build_block11_humanized(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         "verdict": verdict,
         "explain": explain,
         "cards": {"fleet": c_fleet, "isolation": c_iso, "provisioner": c_prov, "scale": c_scale},
-        "footer": f"Online {len(online)} (Phones:{ph_cnt} · PCs:{pc_cnt}) · Offline {len(offline)} · Slots {len(slots)} · OS v2.7.0",
+        "footer": f"Online {len(online)} (Phones:{ph_cnt} · PCs:{pc_cnt}) · Offline {len(offline)} · Slots {len(slots)} · OS v2.7.1",
     }
 
 
@@ -447,7 +452,7 @@ def collect_block11_status(*, fleet_file: Path | None = None) -> dict[str, Any]:
         if n.get("is_local"):
             n["status"] = "online"
             n["device_type"] = LOCAL_DEVICE_TYPE
-            n["version"] = "2.7.0-account-attribution"
+            n["version"] = "2.7.1-quick-wins"
             n["blocks_count"] = 13
             if hosted_summary:
                 n["hosted_pages"] = hosted_summary

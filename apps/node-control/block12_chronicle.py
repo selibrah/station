@@ -110,47 +110,51 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
     p = db_path or CHRONICLE_DB
     p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(p), timeout=30.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=10000")
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS chronicle_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts REAL NOT NULL,
-            last_seen_ts REAL NOT NULL,
-            day_utc TEXT NOT NULL,
-            block INTEGER NOT NULL DEFAULT 0,
-            category TEXT NOT NULL,
-            severity TEXT NOT NULL,
-            event_code TEXT NOT NULL,
-            actor TEXT NOT NULL DEFAULT 'system',
-            title TEXT NOT NULL,
-            summary TEXT NOT NULL DEFAULT '',
-            dedup_key TEXT NOT NULL DEFAULT '',
-            occurrences INTEGER NOT NULL DEFAULT 1,
-            resolved INTEGER NOT NULL DEFAULT 0,
-            resolution_note TEXT NOT NULL DEFAULT '',
-            context_json TEXT NOT NULL DEFAULT '{}'
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chronicle_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL NOT NULL,
+                last_seen_ts REAL NOT NULL,
+                day_utc TEXT NOT NULL,
+                block INTEGER NOT NULL DEFAULT 0,
+                category TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                event_code TEXT NOT NULL,
+                actor TEXT NOT NULL DEFAULT 'system',
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                dedup_key TEXT NOT NULL DEFAULT '',
+                occurrences INTEGER NOT NULL DEFAULT 1,
+                resolved INTEGER NOT NULL DEFAULT 0,
+                resolution_note TEXT NOT NULL DEFAULT '',
+                context_json TEXT NOT NULL DEFAULT '{}'
+            )
+            """
         )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_chron_ts ON chronicle_events(last_seen_ts DESC)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_chron_day ON chronicle_events(day_utc, category)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_chron_dedup ON chronicle_events(dedup_key, last_seen_ts DESC)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_chron_open ON chronicle_events(resolved, severity)")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS state_baseline (
-            key TEXT PRIMARY KEY,
-            value_json TEXT NOT NULL,
-            updated_at REAL NOT NULL
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_chron_ts ON chronicle_events(last_seen_ts DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_chron_day ON chronicle_events(day_utc, category)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_chron_dedup ON chronicle_events(dedup_key, last_seen_ts DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_chron_open ON chronicle_events(resolved, severity)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS state_baseline (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """
         )
-        """
-    )
-    conn.commit()
-    return conn
+        conn.commit()
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
 
 def _prune_old(conn: sqlite3.Connection, now: float) -> None:

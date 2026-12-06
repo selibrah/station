@@ -91,6 +91,7 @@ DEFAULT_AUTO_CONFIG: dict[str, Any] = {
     "min_score": 65,             # Hot + high-intent Spanish questions (aligned with Sprint A C2DM floor)
     "send_c2dm": True,           # Dual: 0-link public reply + Header-Locked C2DM
     "max_posts_check": 4,        # Inspect up to top 4 Reels per page
+    "circadian_sleep_enabled": True,
 }
 
 _AUTO_SWEEP_LOCK = threading.Lock()
@@ -124,6 +125,7 @@ def load_auto_config() -> dict[str, Any]:
     cfg["min_score"] = max(60, min(95, int(cfg.get("min_score", 65))))
     cfg["send_c2dm"] = bool(cfg.get("send_c2dm", True))
     cfg["max_posts_check"] = max(1, min(5, int(cfg.get("max_posts_check", 4))))
+    cfg["circadian_sleep_enabled"] = bool(cfg.get("circadian_sleep_enabled", True))
     return cfg
 
 
@@ -141,6 +143,8 @@ def save_auto_config(updates: dict[str, Any]) -> dict[str, Any]:
         cfg["send_c2dm"] = bool(updates["send_c2dm"])
     if "max_posts_check" in updates:
         cfg["max_posts_check"] = max(1, min(3, int(updates["max_posts_check"])))
+    if "circadian_sleep_enabled" in updates:
+        cfg["circadian_sleep_enabled"] = bool(updates["circadian_sleep_enabled"])
     AUTO_CFG_FILE.parent.mkdir(parents=True, exist_ok=True)
     AUTO_CFG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     return cfg
@@ -224,6 +228,10 @@ def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False, page: 
     if cfg["paused"] and not force:
         _AUTO_STATE["state"] = "paused"
         return {"ok": True, "skipped": True, "reason": "Auto-Comments paused"}
+    if not force and cfg.get("circadian_sleep_enabled", True) and block3_closer.is_us_sleep_window():
+        _AUTO_STATE["state"] = "sleeping_circadian"
+        _AUTO_STATE["last_summary"] = "Sleeping (01:00–07:00 EST anti-ban window)"
+        return {"ok": True, "skipped": True, "reason": "Sleeping (01:00–07:00 EST anti-ban window)"}
 
     busy, busy_reason = block3_closer._is_phone_busy_with_chrome_or_locked()
     if busy:
@@ -397,6 +405,12 @@ def auto_comments_daemon_loop(on_event: Any = None) -> None:
             cfg = load_auto_config()
             interval = cfg["sweep_interval_sec"] + random.randint(0, 45)
             if not cfg["paused"]:
+                if cfg.get("circadian_sleep_enabled", True) and block3_closer.is_us_sleep_window():
+                    _AUTO_STATE["state"] = "sleeping_circadian"
+                    _AUTO_STATE["last_summary"] = "Sleeping (01:00–07:00 EST anti-ban window)"
+                    _AUTO_STATE["next_sweep_ts"] = 0.0
+                    time.sleep(30.0)
+                    continue
                 active_pages = pages_registry.get_active_pages()
                 if active_pages:
                     pg = active_pages[_PAGE_ROTATE_IDX % len(active_pages)]
@@ -1025,14 +1039,50 @@ def send_c2dm_private_reply(author: str, dm_text: str) -> dict[str, Any]:
         block3_closer.assert_brave_valid(modal_snap)
         m_els = modal_snap.get("elements") or []
 
-        # C2DM HEADER-LOCK: Verify modal explicitly says "Reply in Messenger" AND displays target author's exact name!
-        has_modal = any("Reply in Messenger" in (e.get("label") or "") for e in m_els)
-        name_match = any(author.strip().lower() in (e.get("label") or "").lower() for e in m_els if e.get("role") == "text")
+        # C2DM HEADER-LOCK: Verify modal explicitly says "Reply in Messenger" AND displays target author's name
+        # scoped inside the modal header/top-half bounds rather than matching anywhere on the background page.
+        modal_hdr = next((e for e in m_els if "Reply in Messenger" in (e.get("label") or "")), None)
+        has_modal = modal_hdr is not None
+        input_el = next((e for e in m_els if e.get("role") == "input" and e.get("resource_id") != "url_bar"), None)
+        send_el = next(
+            (e for e in m_els if e.get("role") == "button" and (e.get("label") or "").strip() == "Send Message"),
+            None,
+        ) or next(
+            (e for e in m_els if e.get("role") == "button" and (e.get("label") or "").strip().lower() == "send message"),
+            None,
+        )
+        input_ref = f"@{input_el['ref']}" if input_el else None
+        send_ref = f"@{send_el['ref']}" if send_el else None
+
+        author_low = author.strip().lower()
+        hdr_b = (modal_hdr or {}).get("bounds") or []
+        bot_b = ((send_el or input_el) or {}).get("bounds") or []
+
+        def _in_modal_header(el: dict[str, Any]) -> bool:
+            if el.get("role") != "text":
+                return False
+            if author_low not in (el.get("label") or "").lower():
+                return False
+            eb = el.get("bounds") or []
+            if len(hdr_b) >= 4 and len(eb) >= 4:
+                y_top = max(0, hdr_b[1] - 40)
+                if len(bot_b) >= 4 and bot_b[3] > hdr_b[1]:
+                    y_mid = y_top + (bot_b[3] + 40 - y_top) * 0.6
+                    y_max = max(y_mid, (input_el or send_el or {}).get("bounds", [0, y_mid])[1])
+                else:
+                    y_max = hdr_b[3] + 320
+                if not (y_top <= eb[1] <= y_max):
+                    return False
+                x_left = min(hdr_b[0], bot_b[0] if len(bot_b) >= 4 else hdr_b[0]) - 80
+                x_right = max(hdr_b[2], bot_b[2] if len(bot_b) >= 4 else hdr_b[2]) + 160
+                if eb[2] < x_left or eb[0] > x_right:
+                    return False
+            return True
+
+        name_match = any(_in_modal_header(e) for e in m_els)
         if not has_modal or not name_match:
             return {"ok": False, "sent": False, "error": f"C2DM HEADER-LOCK ABORT: Modal did not confirm recipient '{author}'"}
 
-        input_ref = next((f"@{e['ref']}" for e in m_els if e.get("role") == "input" and e.get("resource_id") != "url_bar"), None)
-        send_ref = next((f"@{e['ref']}" for e in m_els if e.get("role") == "button" and (e.get("label") or "").strip().lower() == "send message"), None)
         if not input_ref or not send_ref:
             return {"ok": False, "sent": False, "error": "C2DM modal input or 'Send Message' button not found"}
 
@@ -1057,8 +1107,17 @@ def send_c2dm_private_reply(author: str, dm_text: str) -> dict[str, Any]:
         for _ in range(5):
             time.sleep(1.5)
             after_snap = _snap_comments_page(navigate=False)
+            if not after_snap.get("ok"):
+                continue
+            block3_closer.assert_brave_valid(after_snap)
             els_after = after_snap.get("elements") or []
-            has_modal_after = any("Reply in Messenger" in (e.get("label") or "") for e in els_after)
+            if not els_after:
+                continue
+            has_modal_after = any(
+                "Reply in Messenger" in (e.get("label") or "")
+                or (e.get("role") == "button" and (e.get("label") or "").strip() == "Send Message")
+                for e in els_after
+            )
             if not has_modal_after:
                 modal_closed = True
                 break

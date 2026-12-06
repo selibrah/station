@@ -23,8 +23,14 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:
+    ZoneInfo = None  # type: ignore[assignment]
 
 import block2_ai
 import buyer_memory
@@ -73,7 +79,19 @@ DEFAULT_AUTO_CONFIG: dict[str, Any] = {
     "max_per_sweep": 3,         # Max 3 buyers per sweep
     "delay_min_sec": 16,        # Human jitter between sends
     "delay_max_sec": 26,
+    "circadian_sleep_enabled": True,
 }
+
+
+def is_us_sleep_window(now_ts: float | None = None) -> bool:
+    """Return True during the 01:00–07:00 America/New_York anti-ban sleep window (UTC-5 fallback)."""
+    ts = time.time() if now_ts is None else float(now_ts)
+    try:
+        tz = ZoneInfo("America/New_York") if ZoneInfo is not None else timezone(timedelta(hours=-5))
+    except Exception:
+        tz = timezone(timedelta(hours=-5))
+    dt = datetime.fromtimestamp(ts, tz=tz)
+    return 1 <= dt.hour < 7
 
 _BRAVE_LOCK = threading.RLock()
 
@@ -274,6 +292,7 @@ def load_auto_config() -> dict[str, Any]:
                 cfg["sweep_interval_sec"] = max(120, min(1800, int(raw.get("sweep_interval_sec", cfg["sweep_interval_sec"]))))
                 cfg["min_score"] = max(60, min(95, int(raw.get("min_score", cfg["min_score"]))))
                 cfg["max_per_sweep"] = max(1, min(3, int(raw.get("max_per_sweep", cfg["max_per_sweep"]))))
+                cfg["circadian_sleep_enabled"] = bool(raw.get("circadian_sleep_enabled", cfg["circadian_sleep_enabled"]))
         except Exception:
             pass
     return cfg
@@ -287,6 +306,8 @@ def save_auto_config(updates: dict[str, Any]) -> dict[str, Any]:
         cfg["min_score"] = max(60, min(95, int(updates["min_score"])))
     if "max_per_sweep" in updates:
         cfg["max_per_sweep"] = max(1, min(3, int(updates["max_per_sweep"])))
+    if "circadian_sleep_enabled" in updates:
+        cfg["circadian_sleep_enabled"] = bool(updates["circadian_sleep_enabled"])
     AUTO_CFG_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = AUTO_CFG_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
@@ -357,6 +378,10 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
     if is_closer_paused() and not force:
         _AUTO_STATE["state"] = "paused"
         return {"ok": True, "skipped": True, "reason": "Closer paused"}
+    if not force and cfg.get("circadian_sleep_enabled", True) and is_us_sleep_window():
+        _AUTO_STATE["state"] = "sleeping_circadian"
+        _AUTO_STATE["last_summary"] = "Sleeping (01:00–07:00 EST anti-ban window)"
+        return {"ok": True, "skipped": True, "reason": "Sleeping (01:00–07:00 EST anti-ban window)"}
 
     busy, busy_reason = _is_phone_busy_with_chrome_or_locked()
     if busy:
@@ -517,6 +542,12 @@ def auto_closer_daemon_loop(on_event: Any = None) -> None:
             if is_closer_paused():
                 _AUTO_STATE["state"] = "paused"
                 time.sleep(5.0)
+                continue
+            if cfg.get("circadian_sleep_enabled", True) and is_us_sleep_window():
+                _AUTO_STATE["state"] = "sleeping_circadian"
+                _AUTO_STATE["last_summary"] = "Sleeping (01:00–07:00 EST anti-ban window)"
+                _AUTO_STATE["next_sweep_ts"] = 0.0
+                time.sleep(30.0)
                 continue
             now = time.time()
             if _AUTO_STATE["next_sweep_ts"] == 0.0:
@@ -749,7 +780,8 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             ):
                 continue
             low = clean_lbl.lower()
-            is_outgoing = any(
+            is_right_aligned = len(bounds) >= 4 and bounds[0] >= 540 and bounds[2] >= 900
+            is_outgoing = is_right_aligned or any(
                 sig in low
                 for sig in ("linktw.in/", "linktwin.co/", "amazon us", "amazon ee. uu.", "rootation berberine", "la página sale en inglés")
             )

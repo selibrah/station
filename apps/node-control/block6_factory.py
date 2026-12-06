@@ -318,12 +318,14 @@ def list_source_clips() -> dict[str, list[dict[str, Any]]]:
     if DOWNLOADS_DIR.exists():
         # Include recent Google Flow & wellness MP4s downloaded on Android Chrome
         cands = sorted(DOWNLOADS_DIR.glob("*.mp4"), key=lambda x: x.stat().st_mtime, reverse=True)
-        for p in cands[:12]:
-            # Prioritize Flow/rootation/sofia/reel clips first
-            if any(k in p.name.lower() for k in ("woman", "woman_holding", "man_holding", "gummy", "berberin", "sofia", "carlos", "lupita", "abuela", "flow", "rootation", "reel", "exp")):
-                info = probe_media(p)
-                info["source"] = "flow_download"
-                hooks.append(info)
+        matched = [
+            p for p in cands
+            if any(k in p.name.lower() for k in ("woman", "woman_holding", "man_holding", "gummy", "berberin", "sofia", "carlos", "lupita", "abuela", "flow", "rootation", "reel", "exp"))
+        ]
+        for p in matched[:12]:
+            info = probe_media(p)
+            info["source"] = "flow_download"
+            hooks.append(info)
 
     if ASSETS_DIR.exists():
         for p in sorted(list(ASSETS_DIR.glob("*.MOV")) + list(ASSETS_DIR.glob("*.mov")) + list(ASSETS_DIR.glob("*.mp4"))):
@@ -423,6 +425,11 @@ def _resolve_source_path(raw_path: str) -> Path | None:
     return None
 
 
+def broll_ambient_audio_source() -> str:
+    """Return subtle -38 dB pink-noise room-tone lavfi source for silent B-roll segments."""
+    return "anoisesrc=color=pink:amplitude=0.012:sample_rate=48000,aformat=channel_layouts=stereo"
+
+
 def start_build_reel_job(
     *,
     hook_path: str,
@@ -518,14 +525,21 @@ def start_build_reel_job(
                         raise RuntimeError(f"Hook encode failed: {p1.stderr[-300:]}")
 
                     _BUILD_JOB["stage"] = f"Splicing {b_sec:.1f}s 4K physical jar B-roll ({broll_p.name})..."
-                    b_cmd = [
-                        FFMPEG, "-y", "-t", f"{b_sec:.2f}", "-i", str(broll_p),
-                        "-f", "lavfi", "-t", f"{b_sec:.2f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                        "-map", "0:v:0", "-map", "1:a:0",
-                        "-vf", vf_scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", "-shortest", str(b_norm),
-                    ]
-                    p2 = subprocess.run(b_cmd, capture_output=True, text=True, timeout=180)
+                    def _broll_cmd(lavfi_src: str) -> list[str]:
+                        return [
+                            FFMPEG, "-y", "-t", f"{b_sec:.2f}", "-i", str(broll_p),
+                            "-f", "lavfi", "-t", f"{b_sec:.2f}", "-i", lavfi_src,
+                            "-map", "0:v:0", "-map", "1:a:0",
+                            "-vf", vf_scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", "-shortest", str(b_norm),
+                        ]
+
+                    p2 = subprocess.run(_broll_cmd(broll_ambient_audio_source()), capture_output=True, text=True, timeout=180)
+                    if p2.returncode != 0:
+                        p2 = subprocess.run(
+                            _broll_cmd("anullsrc=channel_layout=stereo:sample_rate=48000"),
+                            capture_output=True, text=True, timeout=180,
+                        )
                     if p2.returncode != 0:
                         raise RuntimeError(f"B-roll encode failed: {p2.stderr[-300:]}")
 
