@@ -18,6 +18,9 @@
   }
 
   let latestRuntime = null;
+  let latestBlock2 = null;
+  let activeBlock = 1;
+  let currentMode = 'peek';
   let pendingConfirmAction = null;
   let pollTimer = null;
   let inFlight = false;
@@ -135,25 +138,62 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) persisted in localStorage
-  function setMode(mode) {
-    const isPeek = mode === 'peek';
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1 or 2)
+  function syncVisibility() {
+    const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
     document.getElementById('tab-control').setAttribute('aria-selected', String(!isPeek));
+
+    document.getElementById('block-1-view').hidden = activeBlock !== 1;
+    document.getElementById('block-2-view').hidden = activeBlock !== 2;
+
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
+    document.getElementById('panel-b2-peek').hidden = !isPeek;
+    document.getElementById('panel-b2-control').hidden = isPeek;
+
+    document.querySelectorAll('[data-block]').forEach((el) => {
+      el.classList.toggle('active', Number(el.dataset.block) === activeBlock);
+    });
+  }
+
+  function setMode(mode) {
+    currentMode = mode;
+    syncVisibility();
     try { localStorage.setItem('snc_mode', mode); } catch (_) {}
+  }
+
+  function setBlock(num) {
+    activeBlock = num === 2 ? 2 : 1;
+    syncVisibility();
+    try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
+    if (drawer?.open) closeDrawer();
+    if (activeBlock === 2 && !latestBlock2) {
+      refreshBlock2(true);
+    } else if (activeBlock === 2) {
+      refreshBlock2(true);
+    }
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
   document.getElementById('tab-control').addEventListener('click', () => setMode('control'));
   document.getElementById('peek-open-control').addEventListener('click', () => setMode('control'));
   document.getElementById('peek-goto-control-2').addEventListener('click', () => setMode('control'));
+  document.getElementById('b2-peek-open-control')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b2-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
+
+  document.addEventListener('click', (e) => {
+    const blkBtn = e.target.closest('[data-block]');
+    if (blkBtn) setBlock(Number(blkBtn.dataset.block));
+  });
 
   try {
-    const saved = localStorage.getItem('snc_mode');
-    if (saved === 'control' || saved === 'peek') setMode(saved);
+    const savedMode = localStorage.getItem('snc_mode');
+    if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
+    const savedBlk = Number(localStorage.getItem('snc_block'));
+    if (savedBlk === 2) activeBlock = 2;
   } catch (_) {}
+  syncVisibility();
 
   // Confirmation Dialog
   const confirmDialog = document.getElementById('confirm-dialog');
@@ -451,6 +491,173 @@
     }
   }
 
+  function renderBlock2(b2) {
+    latestBlock2 = b2;
+    const h = b2.humanized;
+    const ai = b2.pocket_ai;
+    const fl = b2.flow;
+
+    // Easy Peek
+    document.getElementById('b2-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b2-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b2-peek-led').className = `led ${h.level}`;
+    document.getElementById('b2-peek-badge-text').textContent = h.badge;
+    document.getElementById('b2-peek-verdict').textContent = h.verdict;
+    document.getElementById('b2-peek-explain').textContent = h.explain;
+    const cta = document.getElementById('b2-peek-cta');
+    cta.textContent = h.cta || 'Test AI reply ($0)';
+    cta.dataset.action = h.cta_action || 'test_ai_preset';
+
+    for (const k of ['ai', 'lint', 'flow', 'guard']) {
+      const c = h.cards[k];
+      const chip = document.getElementById(`b2-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b2-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b2-pk-${k}-why`).textContent = c.detail;
+    }
+    document.getElementById('b2-peek-footer').textContent = h.footer;
+
+    // Full Control Vitals
+    const setV = (id, chipText, lvl, val, pct, sub) => {
+      const chip = document.getElementById(`${id}-chip`);
+      chip.textContent = chipText;
+      chip.className = `state-chip ${lvl}`;
+      document.getElementById(`${id}-val`).textContent = val;
+      const bar = document.getElementById(`${id}-bar`);
+      bar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+      bar.className = `meter-fill ${lvl === 'ok' ? '' : lvl}`.trim();
+      document.getElementById(`${id}-sub`).textContent = sub;
+    };
+
+    const lastMs = ai.stats?.last_latency_ms;
+    setV(
+      'b2-v-ai',
+      ai.label,
+      ai.state,
+      ai.reachable ? (lastMs ? `${(lastMs / 1000).toFixed(1)} s` : `${ai.latency_ms} ms`) : 'Offline',
+      ai.reachable ? 94 : 8,
+      `${ai.model} · ${ai.cost_mode} · Tests: ${ai.stats?.tests_passed || 0}/${ai.stats?.tests_run || 0}`
+    );
+
+    setV(
+      'b2-v-ck',
+      ai.cookies_ready ? 'Fresh' : 'Missing',
+      ai.cookies_ready ? ai.state : 'fault',
+      ai.cookie_age_human,
+      ai.cookies_ready ? 92 : 10,
+      `${ai.cookie_size_bytes || 0} B · auto-synced by jazolino-pocket`
+    );
+
+    const floorPct = fl.starting_balance ? Math.round((fl.live_balance / fl.starting_balance) * 100) : 0;
+    setV(
+      'b2-v-fl',
+      fl.label || 'Unknown',
+      fl.state || 'warn',
+      `${(fl.live_balance || 0).toLocaleString()} cr`,
+      floorPct,
+      `Hard floor ${(fl.hard_floor_balance || 0).toLocaleString()} cr · ${fl.total_clips || 0} clips made`
+    );
+
+    const remPct = fl.authorized_budget ? Math.round((fl.budget_remaining / fl.authorized_budget) * 100) : 0;
+    setV(
+      'b2-v-bg',
+      `~${fl.clips_remaining_est || 0} clips`,
+      fl.state || 'ok',
+      `${(fl.budget_remaining || 0).toLocaleString()} cr`,
+      remPct,
+      `Spent ${(fl.spent_total || 0).toLocaleString()} / ${(fl.authorized_budget || 0).toLocaleString()} cr (24 cr/clip)`
+    );
+
+    document.getElementById('b2-flow-account').textContent = `${fl.account || 'Flow'} · ${(fl.project_url || '').replace('https://', '')}`;
+    document.getElementById('b2-clips-count').textContent = `${fl.total_clips || 0} total clips`;
+
+    // Recent Clips Table
+    const tbody = document.getElementById('b2-clips-tbody');
+    tbody.innerHTML = '';
+    for (const c of fl.recent_clips || []) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <th scope="row"><span class="svc-name mono"></span></th>
+        <td data-label="Model"></td>
+        <td class="mono" data-label="Credits"></td>
+        <td class="mono" data-label="Balance after"></td>
+        <td class="mono" data-label="Size &amp; date"></td>
+      `;
+      tr.querySelector('.svc-name').textContent = c.clip_id;
+      tr.children[1].textContent = c.model;
+      tr.children[2].textContent = `-${c.credits} cr`;
+      tr.children[3].textContent = `${c.balance_after.toLocaleString()} cr`;
+      tr.children[4].textContent = `${c.size_mb} MB · ${c.ts}`;
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function refreshBlock2(silent = true) {
+    try {
+      const b2 = await api('GET', 'api/v1/block2/status');
+      renderBlock2(b2);
+      if (!silent) notify('AI & Flow status refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 2 refresh failed: ${err.message}`);
+    }
+  }
+
+  async function runBlock2AiTest({ preset = '', prompt = '', target = 'control', btnEl = null }) {
+    if (btnEl) btnEl.disabled = true;
+    const metaEl = document.getElementById('b2-ai-meta');
+    if (metaEl) metaEl.textContent = 'Generating on S20 FE ($0)...';
+    try {
+      const res = await api('POST', 'api/v1/block2/test-prompt', { preset, prompt });
+      renderBlock2(res.block2);
+      const r = res.result;
+      if (!r.ok) {
+        notify(`AI test failed: ${r.error}`);
+        if (metaEl) metaEl.textContent = 'Error';
+        return;
+      }
+      const sec = (r.latency_ms / 1000).toFixed(1);
+      if (metaEl) metaEl.textContent = `Done in ${sec}s (${r.provider})`;
+
+      // Update Easy Peek test box
+      const peekBox = document.getElementById('b2-peek-test-result');
+      peekBox.hidden = false;
+      document.getElementById('b2-peek-test-meta').textContent = `${r.preset_label} · ${sec}s · $0 (${r.provider})`;
+      const pLint = document.getElementById('b2-peek-test-lint');
+      pLint.textContent = r.lint_ok ? 'Compliance PASS' : `${r.lint_issues.length} issue(s)`;
+      pLint.className = `state-chip ${r.lint_ok ? 'ok' : 'warn'}`;
+      document.getElementById('b2-peek-test-text').textContent = r.text;
+
+      // Update Full Control result box
+      const ctrlBox = document.getElementById('b2-ctrl-result');
+      ctrlBox.hidden = false;
+      document.getElementById('b2-ctrl-provider').textContent = `${r.preset_label} · ${r.latency_ms} ms · ${r.provider}`;
+      const cLint = document.getElementById('b2-ctrl-lint');
+      cLint.textContent = r.lint_ok ? 'Compliance PASS' : 'Needs review';
+      cLint.className = `state-chip ${r.lint_ok ? 'ok' : 'warn'}`;
+      document.getElementById('b2-ctrl-output').textContent = r.text;
+      const issUl = document.getElementById('b2-ctrl-issues');
+      if (r.lint_issues && r.lint_issues.length) {
+        issUl.hidden = false;
+        issUl.className = 'lint-issues';
+        issUl.innerHTML = '';
+        for (const msg of r.lint_issues) {
+          const li = document.createElement('li');
+          li.textContent = msg;
+          issUl.appendChild(li);
+        }
+      } else {
+        issUl.hidden = true;
+      }
+      notify(`Local $0 AI replied in ${sec}s (${r.lint_ok ? 'PASS' : 'Check lint'})`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`AI request error: ${err.message}`);
+      if (metaEl) metaEl.textContent = 'Error';
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
   async function refreshRuntime(force = false, silent = true) {
     if (inFlight) return;
     inFlight = true;
@@ -525,10 +732,134 @@
   }
 
   // Wire buttons
-  document.getElementById('btn-top-refresh').addEventListener('click', () => refreshRuntime(true, false));
-  document.getElementById('mobile-refresh').addEventListener('click', () => refreshRuntime(true, false));
+  document.getElementById('btn-top-refresh').addEventListener('click', () => {
+    refreshRuntime(true, false);
+    if (activeBlock === 2) refreshBlock2(true);
+  });
+  document.getElementById('mobile-refresh').addEventListener('click', () => {
+    refreshRuntime(true, false);
+    if (activeBlock === 2) refreshBlock2(true);
+  });
   document.getElementById('btn-retry-conn').addEventListener('click', () => refreshRuntime(true, false));
   document.getElementById('peek-recheck').addEventListener('click', () => refreshRuntime(true, false));
+
+  // Block 2 actions
+  document.getElementById('b2-peek-refresh')?.addEventListener('click', () => refreshBlock2(false));
+  document.getElementById('b2-peek-cta')?.addEventListener('click', (e) => {
+    const act = e.currentTarget.dataset.action;
+    if (act === 'restart_pocket_ai') {
+      openConfirm('Restart Pocket AI Bridge?', 'Recycles local :19830 Gemini cookies engine.', 'Restart AI', async () => {
+        await api('POST', 'api/v1/actions/restart-service', { service_id: 'pocket_ai' });
+        await refreshBlock2(true);
+        notify('Pocket AI Bridge restarted');
+      });
+    } else {
+      runBlock2AiTest({ preset: 'sofia_dm', target: 'peek', btnEl: e.currentTarget });
+    }
+  });
+
+  document.querySelectorAll('[data-ai-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      runBlock2AiTest({ preset: btn.dataset.aiPreset, target: 'control', btnEl: btn });
+    });
+  });
+
+  document.getElementById('b2-btn-run-prompt')?.addEventListener('click', (e) => {
+    const val = document.getElementById('b2-custom-prompt').value.trim();
+    if (!val) {
+      notify('Type a prompt or tap one of the 3 quick presets');
+      return;
+    }
+    runBlock2AiTest({ prompt: val, target: 'control', btnEl: e.currentTarget });
+  });
+
+  document.getElementById('b2-btn-restart-ai')?.addEventListener('click', () => {
+    openConfirm(
+      'Restart Pocket Station AI Bridge?',
+      'Safely restarts :19830 on the S20 FE without deleting your Google cookies.',
+      'Restart AI Bridge',
+      async () => {
+        try {
+          await api('POST', 'api/v1/actions/restart-service', { service_id: 'pocket_ai' });
+          await refreshBlock2(true);
+          notify('Pocket AI Bridge restarted');
+        } catch (err) {
+          notify(`Restart failed: ${err.message}`);
+        }
+      }
+    );
+  });
+
+  document.getElementById('b2-btn-open-flow-chrome')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block2/open-flow', { browser: 'chrome' });
+      renderBlock2(res.block2);
+      notify('Opened Google Flow project in Android Chrome');
+    } catch (err) {
+      notify(`Could not open Flow: ${err.message}`);
+    } finally {
+      e.currentTarget.disabled = false;
+    }
+  });
+
+  document.getElementById('b2-btn-open-flow-brave')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block2/open-flow', { browser: 'brave' });
+      renderBlock2(res.block2);
+      notify('Opened Google Flow project in Brave');
+    } catch (err) {
+      notify(`Could not open Flow: ${err.message}`);
+    } finally {
+      e.currentTarget.disabled = false;
+    }
+  });
+
+  document.getElementById('b2-btn-return-brave')?.addEventListener('click', (e) => runAction('open_inbox', e.currentTarget));
+
+  document.getElementById('b2-flow-spoken')?.addEventListener('input', (e) => {
+    const words = (e.target.value.trim().match(/[A-Za-zÁÉÍÓÚÑáéíóúñ0-9'-]+/g) || []).length;
+    document.getElementById('b2-word-counter').textContent = String(words);
+  });
+
+  document.getElementById('b2-btn-lint-flow')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const payload = {
+        role: document.getElementById('b2-flow-role').value,
+        spoken_line: document.getElementById('b2-flow-spoken').value,
+        visual_prompt: document.getElementById('b2-flow-visual').value,
+      };
+      const res = await api('POST', 'api/v1/block2/lint-flow', payload);
+      const r = res.result;
+      const badge = document.getElementById('b2-flow-lint-badge');
+      badge.hidden = false;
+      badge.textContent = r.ok ? `PASS (${r.word_count}w · ~${r.est_spoken_sec}s)` : `${r.errors.length} issue(s)`;
+      badge.className = `state-chip ${r.ok ? 'ok' : 'fault'}`;
+
+      const list = document.getElementById('b2-flow-lint-list');
+      list.hidden = false;
+      list.innerHTML = '';
+      if (r.ok && (!r.warnings || !r.warnings.length)) {
+        list.className = 'lint-issues ok';
+        const li = document.createElement('li');
+        li.textContent = `Safe to generate (24 cr): ${r.word_count}/${r.max_words} words (~${r.est_spoken_sec}s), zero AI sheen, safe-zone framing confirmed.`;
+        list.appendChild(li);
+      } else {
+        list.className = 'lint-issues';
+        for (const msg of [...(r.errors || []), ...(r.warnings || [])]) {
+          const li = document.createElement('li');
+          li.textContent = msg;
+          list.appendChild(li);
+        }
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Lint error: ${err.message}`);
+    } finally {
+      e.currentTarget.disabled = false;
+    }
+  });
 
   document.getElementById('peek-quick-fix').addEventListener('click', (e) => {
     runAction(e.currentTarget.dataset.action || 'auto_heal', e.currentTarget);
@@ -638,7 +969,10 @@
   function startPolling() {
     stopPolling();
     pollTimer = setInterval(() => {
-      if (document.visibilityState === 'visible') refreshRuntime(false, true);
+      if (document.visibilityState === 'visible') {
+        refreshRuntime(false, true);
+        if (activeBlock === 2) refreshBlock2(true);
+      }
     }, 8000);
   }
   function stopPolling() {
@@ -647,6 +981,7 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       refreshRuntime(false, true);
+      if (activeBlock === 2) refreshBlock2(true);
       startPolling();
     } else {
       stopPolling();
@@ -654,5 +989,6 @@
   });
 
   refreshRuntime(true, true);
+  refreshBlock2(true);
   startPolling();
 })();

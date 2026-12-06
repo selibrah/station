@@ -94,9 +94,9 @@
         <div class="rail-group">
           <h2 class="rail-section-title">System roadmap (11 blocks)</h2>
           <ul class="block-list">
-            <li class="block-item active"><span>1. Phone Runtime 24/7</span><span class="block-pill">Live</span></li>
-            <li class="block-item"><span>2. Pocket AI &amp; Flow</span><span class="block-pill">Next</span></li>
-            <li class="block-item"><span>3. Messenger DM Closer</span><span class="block-pill">Soon</span></li>
+            <li><button type="button" class="block-btn active" data-block="1"><span>1. Phone Runtime 24/7</span><span class="block-pill">Live</span></button></li>
+            <li><button type="button" class="block-btn" data-block="2"><span>2. Pocket AI &amp; Flow</span><span class="block-pill">Live</span></button></li>
+            <li class="block-item"><span>3. Messenger DM Closer</span><span class="block-pill">Next</span></li>
             <li class="block-item"><span>4. Comments &amp; C2DM</span><span class="block-pill">Soon</span></li>
             <li class="block-item"><span>5. Amazon Lens &amp; Links</span><span class="block-pill">Soon</span></li>
             <li class="block-item"><span>6. Reels Video Factory</span><span class="block-pill">Soon</span></li>
@@ -117,6 +117,12 @@
 
     <!-- Main Live Workspace -->
     <main class="main" id="main-content">
+      <!-- Quick Block Switcher Bar (1-thumb switching on mobile & desktop) -->
+      <nav class="block-strip" aria-label="Active system block">
+        <button type="button" class="block-strip-btn active" data-block="1">1. Runtime 24/7</button>
+        <button type="button" class="block-strip-btn" data-block="2">2. Pocket AI &amp; Flow</button>
+      </nav>
+
       <!-- Top Mode Switcher + Live Sync Indicator -->
       <section class="mode-header" aria-label="Workspace view mode">
         <div class="mode-tabs" role="tablist" aria-label="Choose Easy Peek or Full Control">
@@ -142,6 +148,8 @@
         <button type="button" class="btn btn-sm" id="btn-retry-conn">Retry now</button>
       </section>
 
+      <!-- BLOCK 1 CONTAINER -->
+      <div id="block-1-view">
       <!-- VIEW 1: EASY PEEK (Calm, Humanized, 3-Second Glance, Mobile-First) -->
       <div id="panel-peek" class="peek-wrap" role="tabpanel" aria-labelledby="tab-peek">
         <section class="peek-hero" id="peek-hero">
@@ -440,6 +448,244 @@
           <ul class="log-list" id="log-list" aria-live="polite"></ul>
         </section>
       </div>
+      </div><!-- /block-1-view -->
+
+      <!-- BLOCK 2 CONTAINER: POCKET STATION AI ($0) & GOOGLE FLOW STUDIO -->
+      <div id="block-2-view" hidden>
+        <!-- BLOCK 2: EASY PEEK -->
+        <div id="panel-b2-peek" class="peek-wrap">
+          <section class="peek-hero" id="b2-peek-hero">
+            <div class="peek-hero-copy">
+              <span class="status-badge" id="b2-peek-badge">
+                <span class="led" id="b2-peek-led" style="margin-top:0" aria-hidden="true"></span>
+                <span id="b2-peek-badge-text">Checking phone AI...</span>
+              </span>
+              <h1 class="peek-verdict" id="b2-peek-verdict">Checking Pocket Station AI and Google Flow...</h1>
+              <p class="peek-explain" id="b2-peek-explain">Verifying free local Gemini cookies and video credit balance directly on the S20 FE.</p>
+            </div>
+            <div class="peek-cta-stack">
+              <button type="button" class="btn btn-primary btn-lg" id="b2-peek-cta">Test AI reply ($0)</button>
+              <button type="button" class="btn" id="b2-peek-open-control">Open AI &amp; Flow Control</button>
+            </div>
+          </section>
+
+          <!-- Live Easy Peek AI Test Result Card (appears when user taps Test AI reply) -->
+          <section class="panel" id="b2-peek-test-result" hidden aria-live="polite">
+            <div class="panel-head">
+              <div>
+                <h2>Live $0 AI reply test</h2>
+                <span class="panel-sub" id="b2-peek-test-meta">—</span>
+              </div>
+              <span class="state-chip" id="b2-peek-test-lint">—</span>
+            </div>
+            <div class="ai-output-box" id="b2-peek-test-text"></div>
+          </section>
+
+          <section class="peek-grid" aria-label="Humanized AI engines status">
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Free local AI writer</span>
+                <span class="state-chip" id="b2-pk-ai-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b2-pk-ai-human">Checking Pocket Station AI...</p>
+              <p class="peek-card-why" id="b2-pk-ai-why">Uses your phone's refreshed Google cookies at $0 API cost.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Reply safety filter</span>
+                <span class="state-chip" id="b2-pk-lint-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b2-pk-lint-human">Checking compliance guard...</p>
+              <p class="peek-card-why" id="b2-pk-lint-why">Blocks forbidden medical words and cleans Markdown before sending.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Google Flow video studio</span>
+                <span class="state-chip" id="b2-pk-flow-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b2-pk-flow-human">Reading credit ledger...</p>
+              <p class="peek-card-why" id="b2-pk-flow-why">Tracks credits against your authorized budget and hard safety floor.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Video prompt guard</span>
+                <span class="state-chip" id="b2-pk-guard-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b2-pk-guard-human">Checking Flow pre-flight rules...</p>
+              <p class="peek-card-why" id="b2-pk-guard-why">Catches bad pacing or glossy AI buzzwords before spending 24 credits.</p>
+            </article>
+          </section>
+
+          <div class="peek-footer-bar">
+            <span id="b2-peek-footer">Syncing Block 2 telemetry...</span>
+            <div class="peek-footer-actions">
+              <button type="button" class="btn btn-sm" id="b2-peek-refresh">Recheck AI</button>
+              <button type="button" class="btn btn-sm" id="b2-peek-goto-ctrl-2">Playground &amp; Flow tools</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 2: FULL CONTROL & QUICK FIX -->
+        <div id="panel-b2-control" class="control-wrap" hidden>
+          <!-- 4 Calibrated Block 2 Vitals -->
+          <section class="vitals-grid" aria-label="AI and Flow metrics">
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Pocket AI Bridge</span>
+                <span class="state-chip" id="b2-v-ai-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b2-v-ai-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b2-v-ai-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b2-v-ai-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Google Cookie Freshness</span>
+                <span class="state-chip" id="b2-v-ck-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b2-v-ck-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b2-v-ck-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b2-v-ck-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Flow Live Balance</span>
+                <span class="state-chip" id="b2-v-fl-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b2-v-fl-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b2-v-fl-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b2-v-fl-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Authorized Budget Left</span>
+                <span class="state-chip" id="b2-v-bg-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b2-v-bg-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b2-v-bg-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b2-v-bg-sub">—</div>
+            </article>
+          </section>
+
+          <!-- Split Workbench: Pocket AI Sandbox + Google Flow Pre-Flight & Control -->
+          <div class="ops-grid">
+            <!-- Left: Pocket Station AI Sandbox -->
+            <section class="panel" aria-labelledby="b2-ai-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b2-ai-heading">Pocket Station AI Sandbox (:19830 · $0)</h2>
+                  <span class="panel-sub">Test the phone's local Gemini writer &amp; compliance filter live</span>
+                </div>
+                <button type="button" class="btn btn-sm btn-danger" id="b2-btn-restart-ai">Restart AI Bridge</button>
+              </div>
+              <div class="tool-body">
+                <div class="preset-row" role="group" aria-label="One-tap AI test presets">
+                  <button type="button" class="btn btn-sm" data-ai-preset="sofia_dm">Test Sofía Buyer DM</button>
+                  <button type="button" class="btn btn-sm" data-ai-preset="comment_reply">Test Public Comment</button>
+                  <button type="button" class="btn btn-sm" data-ai-preset="hook_idea">Generate 8s Hook</button>
+                </div>
+
+                <label class="field-label" for="b2-custom-prompt">Or run any custom prompt on the phone</label>
+                <textarea id="b2-custom-prompt" class="field-textarea" rows="3" placeholder="Example: Write a warm 2-sentence Spanish reply for a buyer in Houston asking about shipping time..."></textarea>
+
+                <div class="tool-actions">
+                  <button type="button" class="btn btn-primary" id="b2-btn-run-prompt">Generate on phone ($0)</button>
+                  <span class="mono" id="b2-ai-meta">Ready</span>
+                </div>
+
+                <div class="ai-result-panel" id="b2-ctrl-result" hidden>
+                  <div class="ai-result-top">
+                    <span class="mono" id="b2-ctrl-provider">—</span>
+                    <span class="state-chip" id="b2-ctrl-lint">—</span>
+                  </div>
+                  <div class="ai-output-box" id="b2-ctrl-output"></div>
+                  <ul class="lint-issues" id="b2-ctrl-issues" hidden></ul>
+                </div>
+              </div>
+            </section>
+
+            <!-- Right: Google Flow Launcher & Pre-Flight Prompt Linter -->
+            <div class="side-stack">
+              <section class="panel" aria-labelledby="b2-flow-ctl-heading">
+                <div class="panel-head">
+                  <div>
+                    <h2 id="b2-flow-ctl-heading">Google Flow on Phone</h2>
+                    <span class="panel-sub" id="b2-flow-account">selibrah13@gmail.com</span>
+                  </div>
+                </div>
+                <div class="tool-body">
+                  <div class="hero-actions" style="margin-top:0">
+                    <button type="button" class="btn btn-primary" id="b2-btn-open-flow-chrome">Open Flow in Chrome</button>
+                    <button type="button" class="btn" id="b2-btn-open-flow-brave">Open Flow in Brave</button>
+                    <button type="button" class="btn" id="b2-btn-return-brave">Back to Brave Inbox</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="panel" aria-labelledby="b2-linter-heading">
+                <div class="panel-head">
+                  <div>
+                    <h2 id="b2-linter-heading">Flow Pre-Flight Prompt Linter (0 credits)</h2>
+                    <span class="panel-sub">Checks 19-word pacing, anti-AI-sheen &amp; safe zone before spending 24 cr</span>
+                  </div>
+                </div>
+                <div class="tool-body">
+                  <div class="field-row">
+                    <label class="field-label" for="b2-flow-role" style="margin:0">Clip role</label>
+                    <select id="b2-flow-role" class="field-select">
+                      <option value="hook">Hook (0–8s)</option>
+                      <option value="body">Body (8–14s)</option>
+                      <option value="cta">CTA (closing)</option>
+                    </select>
+                  </div>
+                  <label class="field-label" for="b2-flow-spoken">Spoken Spanish line (<span id="b2-word-counter">0</span> / 19 words max)</label>
+                  <textarea id="b2-flow-spoken" class="field-textarea" rows="2" placeholder="Yo ya me cansé de tragar cápsulas gigantes después de cenar, ahora tomo dos gomitas sin azúcar."></textarea>
+
+                  <label class="field-label" for="b2-flow-visual">Visual prompt (handheld + safe framing)</label>
+                  <textarea id="b2-flow-visual" class="field-textarea" rows="2" placeholder="Handheld smartphone video in warm home kitchen, woman 48 holding bottle chest-high at eye-level, natural window light."></textarea>
+
+                  <div class="tool-actions">
+                    <button type="button" class="btn btn-primary" id="b2-btn-lint-flow">Check prompt (0 cr)</button>
+                    <span class="state-chip" id="b2-flow-lint-badge" hidden>—</span>
+                  </div>
+                  <ul class="lint-issues" id="b2-flow-lint-list" hidden></ul>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <!-- Recent Google Flow Clips Table (Responsive Stacked Cards on Mobile) -->
+          <section class="panel" aria-labelledby="b2-clips-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b2-clips-heading">Recent Google Flow clips</h2>
+                <span class="panel-sub">Latest video generations from ~/rootation/credit_ledger.json</span>
+              </div>
+              <span class="mono" id="b2-clips-count">—</span>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b2-clips-heading">
+              <table class="services-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Clip ID</th>
+                    <th scope="col">Model</th>
+                    <th scope="col">Credits</th>
+                    <th scope="col">Balance after</th>
+                    <th scope="col">Size &amp; date</th>
+                  </tr>
+                </thead>
+                <tbody id="b2-clips-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div><!-- /block-2-view -->
     </main>
   </div>
 

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import block2_ai  # noqa: E402
 import server  # noqa: E402
 
 
@@ -69,6 +70,62 @@ class TestNodeControlBlock1(unittest.TestCase):
         evs2 = server.read_events(10)
         self.assertEqual(len(evs2), 1)
         self.assertIn("cleared", evs2[0]["message"])
+
+    def test_block2_compliance_and_flow_linters(self):
+        # Sofia compliance pass
+        ok, issues = block2_ai.lint_sofia_text(
+            "Hola Maria! Son gomitas sin azúcar de berberina. Solo en Amazon EE. UU.: https://linktw.in/lpsneg",
+            require_amazon=True,
+        )
+        self.assertTrue(ok, issues)
+
+        # Sofia compliance blocks medical claim & markdown
+        ok2, issues2 = block2_ai.lint_sofia_text("Estas gomitas curan la diabetes [link](https://x.co)", require_amazon=True)
+        self.assertFalse(ok2)
+        self.assertGreaterEqual(len(issues2), 2)
+
+        # Public comment blocks links
+        ok3, _ = block2_ai.lint_sofia_text("Miralas aqui https://linktw.in/lpsneg", require_amazon=False, forbid_urls=True)
+        self.assertFalse(ok3)
+
+        # Flow prompt linter pass
+        fl_ok = block2_ai.lint_flow_prompt(
+            spoken_line="Yo ya me cansé de tragar cápsulas grandes después de cenar, ahora tomo dos gomitas.",
+            visual_prompt="Handheld smartphone video in home kitchen, bottle held chest-high at eye-level.",
+            role="hook",
+        )
+        self.assertTrue(fl_ok["ok"], fl_ok["errors"])
+        self.assertLessEqual(fl_ok["word_count"], 19)
+
+        # Flow prompt linter catches AI sheen + brand in hook + word overflow
+        fl_bad = block2_ai.lint_flow_prompt(
+            spoken_line="Rootation Berberine Gummies " + " ".join(["palabra"] * 20),
+            visual_prompt="Cinematic 8K studio ring light glossy commercial shot",
+            role="hook",
+        )
+        self.assertFalse(fl_bad["ok"])
+        self.assertGreaterEqual(len(fl_bad["errors"]), 4)
+
+    def test_block2_flow_ledger_and_humanizer(self):
+        ledger = Path(self.tmp.name) / "credit_ledger.json"
+        ledger.write_text(
+            '{"account":"selibrah13@gmail.com","flow_project_url":"https://flow.google.com/p/1","starting_balance":25050,"authorized_budget":5000,"hard_floor_balance":20050,"spent_total":1144,"entries":[{"ts":"2026-12-02T23:37:00Z","clip_id":"clip1","model":"Omni 1.2 Flash","credits":24,"live_balance_after":23906,"bytes":4800000,"status":"ok"}]}',
+            encoding="utf-8",
+        )
+        orig = block2_ai.LEDGER_PATH
+        try:
+            block2_ai.LEDGER_PATH = ledger
+            fl = block2_ai.inspect_flow_ledger()
+            self.assertTrue(fl["available"])
+            self.assertEqual(fl["live_balance"], 23906)
+            self.assertEqual(fl["clips_remaining_est"], 160)
+            h = block2_ai.build_block2_humanized(
+                {"reachable": True, "state": "ok", "label": "Ready ($0)", "model": "gemini-2.5-flash", "cookies_ready": True, "api_key_ready": False, "cookie_age_human": "2m ago", "stats": {}},
+                fl,
+            )
+            self.assertEqual(h["level"], "ok")
+        finally:
+            block2_ai.LEDGER_PATH = orig
 
 
 if __name__ == "__main__":

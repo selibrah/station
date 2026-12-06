@@ -34,7 +34,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-APP_VERSION = "1.0.1-block1"
+import block2_ai
+
+APP_VERSION = "1.1.0-block2"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1117,7 +1119,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "block": 1})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1127,6 +1129,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             force = "force=1" in query
             self._send_json(HTTPStatus.OK, collect_runtime_snapshot(force_sensors=force))
+            return
+        if path == "/api/v1/block2/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block2_ai.collect_block2_status())
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown path: {path}"})
@@ -1201,6 +1208,33 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/actions/restart-stack":
             res = action_restart_stack()
             self._send_json(HTTPStatus.OK, {"result": res, "runtime": collect_runtime_snapshot(force_sensors=True)})
+            return
+        if path == "/api/v1/block2/test-prompt":
+            res = block2_ai.run_live_ai_prompt(
+                prompt=str(body.get("prompt") or ""),
+                preset=str(body.get("preset") or ""),
+            )
+            if res.get("ok"):
+                lvl = "ok" if res.get("lint_ok") else "warn"
+                append_event(lvl, f"Block 2 AI test ({res.get('preset_label')}): {res.get('latency_ms')} ms, lint={'PASS' if res.get('lint_ok') else 'WARN'}")
+            else:
+                append_event("fault", f"Block 2 AI test failed: {str(res.get('error'))[:120]}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block2": block2_ai.collect_block2_status()})
+            return
+        if path == "/api/v1/block2/lint-flow":
+            res = block2_ai.lint_flow_prompt(
+                spoken_line=str(body.get("spoken_line") or ""),
+                visual_prompt=str(body.get("visual_prompt") or ""),
+                role=str(body.get("role") or "hook"),
+            )
+            append_event("ok" if res["ok"] else "warn", f"Block 2 Flow pre-flight lint: {'PASS' if res['ok'] else str(len(res['errors'])) + ' issues'} ({res['word_count']} words)")
+            self._send_json(HTTPStatus.OK, {"result": res})
+            return
+        if path == "/api/v1/block2/open-flow":
+            browser = str(body.get("browser") or "chrome")
+            res = block2_ai.open_flow_on_phone(browser=browser)
+            append_event("ok" if res.get("ok") else "warn", f"Block 2 opened Google Flow in {res.get('browser')} ({res.get('latency_ms')} ms)")
+            self._send_json(HTTPStatus.OK, {"result": res, "block2": block2_ai.collect_block2_status()})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
