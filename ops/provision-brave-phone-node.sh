@@ -57,14 +57,32 @@ adb -s "$SERIAL" shell "
 adb -s "$SERIAL" tcpip 5555 >/dev/null 2>&1 || true
 
 if [ -n "$SSH_HOST" ]; then
-  echo "[3/4] Deploying 11-Block Station Node Control v2.0 + standalone MCP gateway to $SSH_HOST..."
-  ssh -o ConnectTimeout=8 "$SSH_HOST" "mkdir -p ~/station-node-control/static ~/station-node-control/data ~/phone-station ~/.termux/boot"
+  echo "[3/4] Deploying 12-Block Station Node Control v2.1 + Locked Rootation Brand Assets to $SSH_HOST..."
+  ssh -o ConnectTimeout=8 "$SSH_HOST" "mkdir -p ~/station-node-control/static ~/station-node-control/data ~/phone-station ~/.termux/boot ~/rootation/assets/masters ~/rootation/ready_to_post /sdcard/Pictures/RootationRef"
   scp -q -o ConnectTimeout=8 "$STATION_REPO/apps/node-control/"*.py "$STATION_REPO/apps/node-control/start.sh" "$SSH_HOST:~/station-node-control/"
   scp -q -o ConnectTimeout=8 "$STATION_REPO/apps/node-control/static/"* "$SSH_HOST:~/station-node-control/static/"
   scp -q -o ConnectTimeout=8 "$STATION_REPO/mobile/mcp-gateway/server.mjs" "$SSH_HOST:~/phone-station/server.mjs"
+
+  # Auto-provision official matte-burgundy Rootation jar, Persona sheets & 4K real jar B-roll onto EVERY phone!
+  ROOT_ASSETS="${ROOTATION_ASSETS_DIR:-$HOME/Projects/Rootation/assets}"
+  if [ -d "$ROOT_ASSETS" ]; then
+    echo "  -> Syncing locked Rootation Jar + Persona sheets + 4K real jar B-roll..."
+    [ -f "$ROOT_ASSETS/AMZ_MAIN_upload.jpg" ] && scp -q "$ROOT_ASSETS/AMZ_MAIN_upload.jpg" "$SSH_HOST:/sdcard/Pictures/RootationRef/01_Rootation_Jar_Official.jpg"
+    [ -f "$ROOT_ASSETS/AMZ_MAIN_upload.jpg" ] && scp -q "$ROOT_ASSETS/AMZ_MAIN_upload.jpg" "$SSH_HOST:~/rootation/assets/Rootation_Jar_Official.jpg"
+    [ -f "$ROOT_ASSETS/Persona_Sofia_ES.jpg" ] && scp -q "$ROOT_ASSETS/Persona_Sofia_ES.jpg" "$SSH_HOST:/sdcard/Pictures/RootationRef/02_Persona_Sofia_ES.jpg"
+    [ -f "$ROOT_ASSETS/Persona_Carlos_ES.jpg" ] && scp -q "$ROOT_ASSETS/Persona_Carlos_ES.jpg" "$SSH_HOST:/sdcard/Pictures/RootationRef/03_Persona_Carlos_ES.jpg"
+    [ -f "$ROOT_ASSETS/persona_maya_en.jpg" ] && scp -q "$ROOT_ASSETS/persona_maya_en.jpg" "$SSH_HOST:/sdcard/Pictures/RootationRef/04_Persona_Maya_EN.jpg"
+    for mv in "$ROOT_ASSETS"/IMG_*.MOV; do
+      [ -f "$mv" ] && scp -q "$mv" "$SSH_HOST:~/rootation/assets/"
+    done
+    [ -d "$ROOT_ASSETS/masters" ] && scp -q "$ROOT_ASSETS/masters/"*.mp4 "$SSH_HOST:~/rootation/assets/masters/" 2>/dev/null || true
+  fi
+
   ssh -o ConnectTimeout=8 "$SSH_HOST" "
     chmod +x ~/station-node-control/start.sh
+    command -v termux-media-scan >/dev/null 2>&1 && termux-media-scan -r /sdcard/Pictures/RootationRef >/dev/null 2>&1 || true
     cat > ~/station-node-control/data/node.env <<EOF
+export ROOTATION_PAGE_KEY=\"$PAGE_KEY\"
 export ROOTATION_PAGE_NAME=\"$PAGE_NAME\"
 export ROOTATION_ASSET_ID=\"$ASSET_ID\"
 export ROOTATION_BIO_LINK=\"$BIO_LINK\"

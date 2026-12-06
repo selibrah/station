@@ -339,7 +339,7 @@ def generate_ai_growth_brief(*, brief_file: Path | None = None) -> dict[str, Any
         "VARIABLE: <exact single isolated variable tested>\n"
         "ARM_A: <ONE punchy spoken US Spanish 8s hook, STRICTLY 12-16 words MAX (NEVER over 17 words!), anchors Costco/Walmart/Amazon EE. UU., ZERO medical words>\n"
         "ARM_B: <ONE contrasting spoken US Spanish 8s hook, STRICTLY 12-16 words MAX (NEVER over 17 words!), testing the alternate angle, ZERO medical words>\n"
-        "VISUAL: <1-sentence handheld smartphone English Flow visual prompt: woman 48 holding bottle chest-high at eye-level, natural window light, NO glossy/cinematic words>\n"
+        "VISUAL: <1-sentence handheld smartphone English Flow visual prompt referencing the exact woman from the attached persona ingredient holding the exact matte burgundy Rootation Berberine Gummies jar from the attached jar ingredient upright at chest-high eye-level, natural window light, NO glossy/cinematic words>\n"
         "Output ONLY those 6 tagged lines."
     )
     t0 = time.monotonic()

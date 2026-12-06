@@ -983,9 +983,13 @@ def watchdog_loop() -> None:
             except Exception:
                 pass
 
-            # 1. Auto-refocus Brave ONLY when phone drifted to idle/launcher/systemui (never hijack active Chrome/Flow!)
+            # 1. Auto-refocus Brave ONLY when phone drifted to idle/launcher/systemui (never hijack active Chrome/Flow or media picker!)
             fg_pkg = meta["fg_pkg"] or ""
-            in_flow_grace = (time.time() < _WATCHDOG_STATE.get("flow_grace_until", 0.0)) or (fg_pkg == "com.android.chrome")
+            in_flow_grace = (
+                (time.time() < _WATCHDOG_STATE.get("flow_grace_until", 0.0))
+                or block2_ai.get_flow_job().get("running")
+                or (fg_pkg in ("com.android.chrome", "com.google.android.photopicker", "com.google.android.documentsui"))
+            )
             if guards.get("auto_refocus_brave") and not in_flow_grace and meta["ps_ok"] and meta["a11y_ok"] and not meta["dev_locked"] and meta["screen_on"]:
                 if not meta["brave_focused"]:
                     if _WATCHDOG_STATE["brave_bg_since"] == 0.0:

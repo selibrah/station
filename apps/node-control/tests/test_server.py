@@ -824,6 +824,23 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertEqual(st["block"], 12)
         self.assertEqual(st["humanized"]["cards"]["issues"]["chip"], "1 open")
 
+    def test_block2_product_lock_and_grounded_prompt(self):
+        import block2_ai
+
+        p = block2_ai.build_product_locked_prompt(
+            "Handheld smartphone eye-level in bright US kitchen",
+            "En Costco pagas el doble por cuatro botes.",
+        )
+        self.assertIn("attached persona ingredient", p)
+        self.assertIn("matte burgundy Rootation Berberine Gummies jar", p)
+        self.assertIn("attached jar ingredient", p)
+        self.assertIn("En Costco pagas el doble por cuatro botes.", p)
+
+        lock_info = block2_ai.inspect_product_lock()
+        self.assertTrue(lock_info["enforced"])
+        self.assertEqual(lock_info["mode"], "FAIL_CLOSED_INGREDIENTS_ONLY")
+        self.assertEqual(lock_info["jar_asset"], "01_Rootation_Jar_Official.jpg")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,18 @@ LEDGER_PATH = Path(os.environ.get("FLOW_CREDIT_LEDGER_PATH", str(Path.home() / "
 CHROME_PKG = os.environ.get("FLOW_ANDROID_BROWSER", "com.android.chrome")
 BRAVE_PKG = os.environ.get("ROOTATION_ANDROID_BROWSER", "com.brave.browser")
 BIO_LINK = os.environ.get("ROOTATION_BIO_LINK", "https://linktw.in/lpsneg")
+PAGE_KEY = os.environ.get("ROOTATION_PAGE_KEY", "sofia").strip().lower() or "sofia"
+FLOW_REF_DIR = Path(os.environ.get("ROOTATION_FLOW_REF_DIR", "/sdcard/Pictures/RootationRef"))
+FLOW_JAR_ASSET = os.environ.get("ROOTATION_FLOW_JAR_ASSET", "01_Rootation_Jar_Official.jpg")
+PERSONA_FLOW_ASSETS = {
+    "sofia": "02_Persona_Sofia_ES.jpg",
+    "carlos": "03_Persona_Carlos_ES.jpg",
+    "maya": "04_Persona_Maya_EN.jpg",
+}
+FLOW_PERSONA_ASSET = os.environ.get(
+    "ROOTATION_FLOW_PERSONA_ASSET",
+    PERSONA_FLOW_ASSETS.get(PAGE_KEY, "02_Persona_Sofia_ES.jpg"),
+)
 
 FORBIDDEN_MEDICAL_RE = re.compile(
     r"\b(cura(r|s|n)?|sana(r|s|n)?|medicamento|medicina|tratamiento\s+m[eé]dico|diagn[oó]stico|diabetes|insulina|cure|cures|treat\s+diabetes|replaces\s+medicine)\b",
@@ -436,9 +448,29 @@ def build_block2_humanized(pocket: dict[str, Any], flow: dict[str, Any]) -> dict
     }
 
 
+def inspect_product_lock() -> dict[str, Any]:
+    """Verify real Rootation jar & persona reference images are staged on-phone for Ingredients-to-Video."""
+    jar_p = FLOW_REF_DIR / FLOW_JAR_ASSET
+    per_p = FLOW_REF_DIR / FLOW_PERSONA_ASSET
+    jar_ok = jar_p.is_file() and jar_p.stat().st_size > 10_000
+    per_ok = per_p.is_file() and per_p.stat().st_size > 10_000
+    return {
+        "enforced": True,
+        "mode": "FAIL_CLOSED_INGREDIENTS_ONLY",
+        "page_key": PAGE_KEY,
+        "ref_dir": str(FLOW_REF_DIR),
+        "jar_asset": FLOW_JAR_ASSET,
+        "jar_staged": jar_ok,
+        "persona_asset": FLOW_PERSONA_ASSET,
+        "persona_staged": per_ok,
+        "ready": jar_ok and per_ok,
+    }
+
+
 def collect_block2_status() -> dict[str, Any]:
     pocket = inspect_pocket_ai()
     flow = inspect_flow_ledger()
+    product_lock = inspect_product_lock()
     humanized = build_block2_humanized(pocket, flow)
     return {
         "ok": True,
@@ -446,6 +478,7 @@ def collect_block2_status() -> dict[str, Any]:
         "timestamp": time.time(),
         "pocket_ai": pocket,
         "flow": flow,
+        "product_lock": product_lock,
         "flow_job": get_flow_job(),
         "presets": {k: {"label": v["label"]} for k, v in PRESET_PROMPTS.items()},
         "humanized": humanized,
@@ -568,7 +601,136 @@ def _list_download_mp4s() -> dict[str, float]:
     return out
 
 
-def _flow_generate_worker(full_prompt: str, on_event: Any = None) -> None:
+def _upload_ingredient_from_phone(filename: str) -> bool:
+    """Auto-upload a required Rootation reference image from /sdcard/Pictures/RootationRef into Google Flow."""
+    s = _phone_snap()
+    els = s.get("elements") or []
+    up_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Upload media"), None)
+    if not up_ref:
+        return False
+    _phone_act({"action": "tap", "target": up_ref})
+    time.sleep(2.0)
+
+    sp = _phone_snap()
+    more_ref = next(("@" + str(e["ref"]) for e in (sp.get("elements") or []) if e.get("label") == "More"), None)
+    if more_ref:
+        _phone_act({"action": "tap", "target": more_ref})
+        time.sleep(1.0)
+        sm = _phone_snap()
+        br = next(("@" + str(e["ref"]) for e in (sm.get("elements") or []) if "Browse" in (e.get("label") or "")), None)
+        if br:
+            _phone_act({"action": "tap", "target": br})
+            time.sleep(1.8)
+
+    sb = _phone_snap()
+    tile = next(
+        (
+            e for e in (sb.get("elements") or [])
+            if filename in (e.get("label") or "") and e.get("resource_id") == "item_root"
+        ),
+        None,
+    )
+    if not tile:
+        return False
+    _phone_act({"action": "tap", "target": "@" + str(tile["ref"])})
+    # Wait up to 24s for Google Flow to finish uploading & indexing the image
+    deadline = time.time() + 24.0
+    while time.time() < deadline:
+        time.sleep(2.5)
+        su = _phone_snap()
+        u_els = su.get("elements") or []
+        ready = any(
+            filename in (e.get("label") or "") and "Image" in (e.get("label") or "") and "Uploading" not in (e.get("label") or "")
+            for e in u_els
+        )
+        if ready:
+            return True
+    return False
+
+
+def _ensure_flow_ingredients_attached(required_assets: list[str]) -> int:
+    """
+    Attach mandatory Rootation product jar + persona sheet as Google Flow Ingredients.
+    FAIL-CLOSED: returns exact count of active 'Ingredient' chips in prompt bar so
+    Text-to-Video can NEVER hallucinate a fake supplement bottle.
+    """
+    s = _phone_snap()
+    els = s.get("elements") or []
+    # Clear any stale prompt / stale ingredients first so every clip starts clean
+    clr = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Clear prompt"), None)
+    if clr:
+        _phone_act({"action": "tap", "target": clr})
+        time.sleep(0.8)
+        s = _phone_snap()
+        els = s.get("elements") or []
+
+    for fname in required_assets:
+        # Open Ingredients drawer if not already open
+        has_drawer = any(e.get("label") == "Upload media" for e in els)
+        if not has_drawer:
+            ing_btn = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Add ingredients"), None)
+            if not ing_btn:
+                raise RuntimeError("PRODUCT LOCK: 'Add ingredients' button not found in Flow — 0 credits spent")
+            _phone_act({"action": "tap", "target": ing_btn})
+            time.sleep(1.5)
+            s = _phone_snap()
+            els = s.get("elements") or []
+
+        def _find_asset(cur_els: list[dict[str, Any]]) -> str | None:
+            return next(
+                (
+                    "@" + str(e["ref"])
+                    for e in cur_els
+                    if fname in (e.get("label") or "")
+                    and "Image" in (e.get("label") or "")
+                    and "Uploading" not in (e.get("label") or "")
+                ),
+                None,
+            )
+
+        asset_ref = _find_asset(els)
+        if not asset_ref:
+            _set_flow_job(stage=f"Uploading locked Rootation reference '{fname}' to Flow...")
+            if not _upload_ingredient_from_phone(fname):
+                raise RuntimeError(f"PRODUCT LOCK: Required asset '{fname}' missing in Flow and auto-upload failed — 0 credits spent")
+            s = _phone_snap()
+            els = s.get("elements") or []
+            asset_ref = _find_asset(els)
+            if not asset_ref:
+                raise RuntimeError(f"PRODUCT LOCK: Asset '{fname}' did not appear after upload — 0 credits spent")
+
+        _phone_act({"action": "tap", "target": asset_ref})
+        time.sleep(1.5)
+        s = _phone_snap()
+        els = s.get("elements") or []
+
+    # Close drawer if still open
+    cls = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Close"), None)
+    if cls:
+        _phone_act({"action": "tap", "target": cls})
+        time.sleep(0.9)
+        s = _phone_snap()
+        els = s.get("elements") or []
+
+    # Verify active 'Ingredient' chips inside prompt bar
+    return sum(1 for e in els if e.get("label") == "Ingredient")
+
+
+def build_product_locked_prompt(visual_prompt: str, spoken_line: str) -> str:
+    """Ensure every Flow prompt explicitly grounds the attached matte-burgundy Rootation jar & persona."""
+    vis = visual_prompt.strip()
+    low = vis.lower()
+    if "attached" not in low or "rootation" not in low:
+        vis = (
+            "Using the exact woman from the attached persona ingredient holding the exact matte burgundy "
+            "Rootation Berberine Gummies jar from the attached jar ingredient upright at chest-high upper-frame "
+            "level so the white 'rootation' and 'berberine gummies' label stays sharp and readable: "
+            + vis
+        )
+    return f'{vis} Immediate warm natural US Spanish voice right on frame one, zero pause: "{spoken_line.strip()}"'
+
+
+def _flow_generate_worker(full_prompt: str, on_event: Any = None, required_assets: list[str] | None = None) -> None:
     def log(lvl: str, msg: str) -> None:
         if callable(on_event):
             try:
@@ -576,72 +738,105 @@ def _flow_generate_worker(full_prompt: str, on_event: Any = None) -> None:
             except Exception:
                 pass
 
+    # Acquire shared single-screen mutex so Brave loops (Blocks 3, 4, 7, 8) never fight Chrome mid-Flow!
+    screen_lock = None
+    try:
+        import block3_closer as _b3
+        screen_lock = _b3._BRAVE_LOCK
+    except Exception:
+        screen_lock = None
+
+    acquired = False
+    if screen_lock is not None:
+        _set_flow_job(stage="Waiting for active Brave DM/Comment sweep to finish cleanly...")
+        acquired = screen_lock.acquire(timeout=90.0)
+        if not acquired:
+            _set_flow_job(running=False, state="error", stage="Deferred", finished_at=time.time(), error="Screen busy with Brave sweep (90s timeout) — 0 credits spent")
+            log("warn", "Flow deferred cleanly: Brave sweep held screen lock >90s (0 credits spent)")
+            return
+
+    req_assets = required_assets if required_assets is not None else [FLOW_JAR_ASSET, FLOW_PERSONA_ASSET]
     try:
         before_files = _list_download_mp4s()
-        _set_flow_job(stage="Opening Google Flow project in Chrome...")
+        _set_flow_job(stage="Opening Google Flow project in Chrome (screen locked)...")
         res = open_flow_on_phone(browser="chrome")
         if not res.get("ok"):
             raise RuntimeError(f"Could not open Flow in Chrome: {res.get('error')}")
-        time.sleep(3.5)
+        time.sleep(4.0)
 
         s = _phone_snap()
         els = s.get("elements") or []
-        st_ref = next(("@" + e["ref"] for e in els if e.get("label") == "Settings trigger"), None)
+        st_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Settings trigger"), None)
         if not st_ref:
             raise RuntimeError("Flow editor not ready (Settings trigger not found — check Chrome login)")
 
-        _set_flow_job(stage="Setting Video · 9:16 Portrait · x1 (24 credits)...")
+        # MANDATORY FAIL-CLOSED PRODUCT LOCK: attach real burgundy Rootation jar + locked Persona
+        _set_flow_job(stage=f"Locking Ingredients: {', '.join(req_assets)}...")
+        attached_cnt = _ensure_flow_ingredients_attached(req_assets)
+        if attached_cnt < len(req_assets):
+            raise RuntimeError(
+                f"PRODUCT LOCK BLOCKED: Only {attached_cnt}/{len(req_assets)} required Ingredients attached — refusing Text-to-Video (0 credits spent)"
+            )
+
+        _set_flow_job(stage="Setting Video · Ingredients · 9:16 · 720p · x1 (24 credits)...")
+        s_pre = _phone_snap()
+        st_ref = next(("@" + str(e["ref"]) for e in (s_pre.get("elements") or []) if e.get("label") == "Settings trigger"), st_ref)
         _phone_act({"action": "tap", "target": st_ref})
         time.sleep(0.9)
         s_set = _phone_snap()
         set_els = s_set.get("elements") or []
-        for lbl in ("Video", "9:16", "x1"):
-            ref = next(("@" + e["ref"] for e in set_els if e.get("label") == lbl), None)
+        for lbl in ("Video", "Ingredients", "9:16", "720p", "x1"):
+            ref = next(("@" + str(e["ref"]) for e in set_els if e.get("label") == lbl), None)
             if ref:
                 _phone_act({"action": "tap", "target": ref})
                 time.sleep(0.35)
-        st_close = next(("@" + e["ref"] for e in set_els if e.get("label") == "Settings trigger"), st_ref)
+        st_close = next(("@" + str(e["ref"]) for e in set_els if e.get("label") == "Settings trigger"), st_ref)
         _phone_act({"action": "tap", "target": st_close})
-        time.sleep(0.7)
+        time.sleep(0.8)
 
         s2 = _phone_snap()
         els2 = s2.get("elements") or []
+        # Re-verify Ingredients still attached right before typing prompt!
+        if sum(1 for e in els2 if e.get("label") == "Ingredient") < len(req_assets):
+            raise RuntimeError("PRODUCT LOCK BLOCKED: Ingredients cleared after Settings toggle — 0 credits spent")
+
         before_thumbs = {e.get("label") for e in els2 if (e.get("label") or "").startswith("Generated video thumbnail")}
         prompt_ref = None
         gen_ref = None
         for e in els2:
             if e.get("label") == "Start generation":
-                gen_ref = "@" + e["ref"]
-            if e.get("role") == "input" and e.get("resource_id") != "url_bar" and (e.get("label") or "") == "":
-                prompt_ref = "@" + e["ref"]
+                gen_ref = "@" + str(e["ref"])
+            b = e.get("bounds") or [0, 0, 0, 0]
+            if e.get("role") == "input" and e.get("resource_id") != "url_bar" and b[1] >= 1000:
+                prompt_ref = "@" + str(e["ref"])
         if not prompt_ref or not gen_ref:
             raise RuntimeError("Could not locate Flow prompt input or Start generation button")
 
-        _set_flow_job(stage="Typing prompt & starting generation (24 cr)...")
+        _set_flow_job(stage="Typing Ingredients-locked prompt & starting generation (24 cr)...")
         t_res = _phone_act({"action": "type", "target": prompt_ref, "value": full_prompt, "submit": False})
         if not t_res.get("ok"):
             raise RuntimeError(f"Failed typing prompt: {t_res.get('error')}")
         time.sleep(0.8)
         s3 = _phone_snap()
-        gen_ref2 = next(("@" + e["ref"] for e in (s3.get("elements") or []) if e.get("label") == "Start generation"), gen_ref)
+        gen_ref2 = next(("@" + str(e["ref"]) for e in (s3.get("elements") or []) if e.get("label") == "Start generation"), gen_ref)
         g_res = _phone_act({"action": "tap", "target": gen_ref2})
         if not g_res.get("ok"):
             raise RuntimeError(f"Failed tapping Start generation: {g_res.get('error')}")
-        log("ok", "Flow job started in Chrome (9:16 x1 · 24 credits)")
+        log("ok", f"Flow Ingredients-locked job started in Chrome ({attached_cnt} refs: {', '.join(req_assets)} · 9:16 x1 · 24 cr)")
 
         # Poll up to 150s for rendered thumbnail
         thumb_ref = None
         deadline = time.time() + 150.0
         while time.time() < deadline:
             elapsed = int(time.time() - _FLOW_JOB["started_at"])
-            _set_flow_job(stage=f"Rendering 9:16 8s video in Google Flow ({elapsed}s)...")
+            _set_flow_job(stage=f"Rendering Ingredients-locked 9:16 8s video in Google Flow ({elapsed}s)...")
             time.sleep(6.0)
             sc = _phone_snap()
             c_els = sc.get("elements") or []
             for e in c_els:
                 lbl = e.get("label") or ""
                 if lbl.startswith("Generated video thumbnail") and lbl not in before_thumbs:
-                    thumb_ref = "@" + e["ref"]
+                    thumb_ref = "@" + str(e["ref"])
                     break
             if thumb_ref:
                 break
@@ -655,7 +850,7 @@ def _flow_generate_worker(full_prompt: str, on_event: Any = None) -> None:
         sd = _phone_snap()
         d_els = sd.get("elements") or []
         more_ref = next(
-            ("@" + e["ref"] for e in d_els if e.get("role") == "button" and not (e.get("label") or "") and e.get("bounds") and 640 <= e["bounds"][0] <= 840 and e["bounds"][1] < 460),
+            ("@" + str(e["ref"]) for e in d_els if e.get("role") == "button" and not (e.get("label") or "") and e.get("bounds") and 640 <= e["bounds"][0] <= 840 and e["bounds"][1] < 460),
             None,
         )
         if more_ref:
@@ -663,12 +858,12 @@ def _flow_generate_worker(full_prompt: str, on_event: Any = None) -> None:
             time.sleep(1.2)
             sd = _phone_snap()
             d_els = sd.get("elements") or []
-        dl_ref = next(("@" + e["ref"] for e in d_els if e.get("label") == "Download media"), None)
+        dl_ref = next(("@" + str(e["ref"]) for e in d_els if e.get("label") == "Download media"), None)
         if dl_ref:
             _phone_act({"action": "tap", "target": dl_ref})
             time.sleep(1.2)
             sd2 = _phone_snap()
-            orig_ref = next(("@" + e["ref"] for e in (sd2.get("elements") or []) if e.get("label") == "720p Original size"), None)
+            orig_ref = next(("@" + str(e["ref"]) for e in (sd2.get("elements") or []) if e.get("label") == "720p Original size"), None)
             if orig_ref:
                 _phone_act({"action": "tap", "target": orig_ref})
 
@@ -691,16 +886,24 @@ def _flow_generate_worker(full_prompt: str, on_event: Any = None) -> None:
         _set_flow_job(
             running=False,
             state="done",
-            stage=f"Downloaded {Path(new_file).name} ({new_size_mb} MB)" if new_file else "Generated in Flow (check /sdcard/Download)",
+            stage=f"Downloaded {Path(new_file).name} ({new_size_mb} MB · Ingredients locked)" if new_file else "Generated in Flow (check /sdcard/Download)",
             finished_at=time.time(),
             file_path=new_file,
             file_size_mb=new_size_mb,
             error="",
         )
-        log("ok", f"Flow video ready: {Path(new_file).name if new_file else 'rendered'} ({new_size_mb} MB)")
+        log("ok", f"Flow Ingredients-locked video ready: {Path(new_file).name if new_file else 'rendered'} ({new_size_mb} MB)")
     except Exception as e:
         _set_flow_job(running=False, state="error", stage="Failed", finished_at=time.time(), error=str(e)[:220])
         log("fault", f"Flow generation failed: {str(e)[:160]}")
+    finally:
+        # Clean handoff back to Brave so Blocks 3 & 4 (DMs & Comments) resume immediately!
+        try:
+            _phone_act({"action": "open_app", "package": BRAVE_PKG}, timeout=8.0)
+        except Exception:
+            pass
+        if acquired and screen_lock is not None:
+            screen_lock.release()
 
 
 def start_flow_generate_job(
@@ -716,11 +919,11 @@ def start_flow_generate_job(
     with _FLOW_JOB_LOCK:
         if _FLOW_JOB["running"]:
             return {"ok": False, "error": "A Flow generation job is already running", "job": dict(_FLOW_JOB)}
-        full_prompt = f"{visual_prompt.strip()} She says clearly in warm US Spanish: \"{spoken_line.strip()}\""
+        full_prompt = build_product_locked_prompt(visual_prompt, spoken_line)
         _FLOW_JOB.update({
             "running": True,
             "state": "running",
-            "stage": "Starting Google Flow job...",
+            "stage": "Starting Ingredients-locked Google Flow job...",
             "started_at": time.time(),
             "finished_at": 0.0,
             "prompt": full_prompt,
