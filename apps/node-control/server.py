@@ -52,7 +52,7 @@ import node_platform
 import pages_registry
 import pc_tunnel_setup
 
-APP_VERSION = "2.7.1-quick-wins"
+APP_VERSION = "2.7.2-zero-click-lens-views"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1833,6 +1833,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             res = block8_insights.push_lens_earnings_update(
                 lens_window=str(body.get("lens_window") or "Last 30 days"),
                 lens_earnings=body.get("lens_earnings") if isinstance(body.get("lens_earnings"), dict) else {},
+                lens_accounts=body.get("lens_accounts") if isinstance(body.get("lens_accounts"), dict) else None,
             )
             self._send_json(HTTPStatus.OK, {"result": res, "block8": block8_insights.collect_block8_status()})
             return

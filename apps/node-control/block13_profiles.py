@@ -325,6 +325,7 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
     meta_by_page = meta_cache.get("by_page") if isinstance(meta_cache.get("by_page"), dict) else {}
     last_sync = block5_links._read_json(block5_links.LAST_SYNC_FILE, {})
     lens_earnings = last_sync.get("lens_earnings") if isinstance(last_sync.get("lens_earnings"), dict) else {}
+    lens_accounts = last_sync.get("lens_accounts") if isinstance(last_sync.get("lens_accounts"), dict) else {}
 
     dm_cache: dict[str, dict[str, Any]] = {}
     c2dm_cache: dict[str, dict[str, Any]] = {}
@@ -365,8 +366,19 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
             c2_stats = {"hr_count": 0, "max_hr": 6, "day_count": 0, "max_day": 60}
             pub_cm_stats = {"hr_count": 0, "max_hr": 15, "day_count": 0, "max_day": 120}
 
-        # Per-page Meta 28d Insights + Amazon Lens attribution
+        # Per-page Meta 28d Insights (with Day-1 real-time Amazon Lens fallback) + Lens attribution
         pm = meta_by_page.get(pk) or ({} if meta_by_page else (meta_cache if pk == "sofia" else {}))
+        la = lens_accounts.get(pk) if isinstance(lens_accounts.get(pk), dict) else {}
+        p_meta_views = int(pm.get("views") or 0)
+        p_lens_views = int(la.get("views_30d") or 0)
+        if p_meta_views == 0 and p_lens_views > 0:
+            p_views = p_lens_views
+            p_views_raw = f"{p_views / 1000:.1f}K" if p_views >= 1000 else str(p_views)
+            p_views_source = "lens_realtime"
+        else:
+            p_views = p_meta_views
+            p_views_raw = str(pm.get("views_raw") or "0")
+            p_views_source = "meta_28d"
         lens_sales = 0.0
         lens_orders = 0
         lens_atc = 0
@@ -475,8 +487,10 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
                 "pub_day": pub_day,
                 "pub_max_day": daily_reel_cap,
                 "bio_clicks": bio_clicks,
-                "meta_views": int(pm.get("views") or 0),
-                "meta_views_raw": str(pm.get("views_raw") or "0"),
+                "meta_views": p_views,
+                "meta_views_raw": p_views_raw,
+                "views_source": p_views_source,
+                "lens_connected": bool(la.get("connected", False)),
                 "meta_hold_3s_pct": pm.get("hold_3s_pct"),
                 "meta_net_follows": int(pm.get("net_follows") or 0),
                 "meta_conversations": int(pm.get("conversations") or 0),

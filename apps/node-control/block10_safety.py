@@ -218,13 +218,14 @@ def run_full_safety_audit(*, state_file: Path | None = None, db_path: Path | Non
         disk_ok, disk_detail = True, "n/a"
     checks.append({"id": "storage", "name": "On-Phone Storage Headroom", "ok": disk_ok, "detail": disk_detail})
 
-    # 5. Primary 150% Bio Link Live Check
-    lnk = block5_links.verify_shortlink_health(block5_links.PRIMARY_BIO_URL, timeout=8.0)
+    # 5. Primary 150% Bio Link Live Check (zero-click via LinkTw.in API when provisioned)
+    lnk = block5_links.verify_shortlink_zero_click(block5_links.PRIMARY_BIO_URL, timeout=8.0)
+    via_api = lnk.get("method") == "linktwin_api_zero_click"
     checks.append({
         "id": "bio_link",
         "name": "150% Bio Deep-Link (lpsneg)",
         "ok": bool(lnk.get("ok")),
-        "detail": f"HTTP {lnk.get('status')} · {lnk.get('latency_ms')}ms" if lnk.get("ok") else (lnk.get("error") or "Failed"),
+        "detail": ("API Verified (0 phantom clicks · ASIN OK)" if via_api else f"HTTP {lnk.get('status')} · {lnk.get('latency_ms')}ms") if lnk.get("ok") else (lnk.get("error") or "Failed"),
     })
 
     # 6. Legacy Monitor :8787 & Zombie Daemon check (fails loudly if legacy daemons conflict!)

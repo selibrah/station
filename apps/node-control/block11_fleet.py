@@ -114,7 +114,7 @@ def _default_nodes() -> list[dict[str, Any]]:
             "ssh_host": "jazolino-s20fe" if node_platform.IS_ANDROID else "",
             "is_local": True,
             "status": "online",
-            "version": "2.7.1-quick-wins",
+            "version": "2.7.2-zero-click-lens-views",
             "blocks_count": 13,
             "latency_ms": 0.0,
             "last_checked": 0.0,
@@ -428,7 +428,7 @@ def build_block11_humanized(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         "verdict": verdict,
         "explain": explain,
         "cards": {"fleet": c_fleet, "isolation": c_iso, "provisioner": c_prov, "scale": c_scale},
-        "footer": f"Online {len(online)} (Phones:{ph_cnt} · PCs:{pc_cnt}) · Offline {len(offline)} · Slots {len(slots)} · OS v2.7.1",
+        "footer": f"Online {len(online)} (Phones:{ph_cnt} · PCs:{pc_cnt}) · Offline {len(offline)} · Slots {len(slots)} · OS v2.7.2",
     }
 
 
@@ -452,7 +452,7 @@ def collect_block11_status(*, fleet_file: Path | None = None) -> dict[str, Any]:
         if n.get("is_local"):
             n["status"] = "online"
             n["device_type"] = LOCAL_DEVICE_TYPE
-            n["version"] = "2.7.1-quick-wins"
+            n["version"] = "2.7.2-zero-click-lens-views"
             n["blocks_count"] = 13
             if hosted_summary:
                 n["hosted_pages"] = hosted_summary

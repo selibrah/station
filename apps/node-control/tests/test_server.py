@@ -1417,6 +1417,69 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertFalse((dl_dir / "CARLOS_Reel_01.mp4").exists())
         self.assertTrue((ready_dir / "CARLOS_Reel_01.mp4").exists())
 
+    def test_v272_zero_click_verify_and_lens_same_day_views(self):
+        import block5_links
+        import block8_insights
+
+        slug_urls = {
+            "zrpgtq": {
+                "id": 9733491,
+                "shorturl": "https://linktwin.co/zrpgtq",
+                "longurl": "https://www.amazon.com/dp/B0GSP9ZCBF?maas=x&aa_creativeid=lens_l_tt7b8n8xwc",
+                "clicks": 5,
+            }
+        }
+        ok_res = block5_links.verify_shortlink_via_api(
+            "https://linktwin.co/zrpgtq",
+            slug_urls,
+            expected_creative_id="lens_l_tt7b8n8xwc",
+        )
+        self.assertTrue(ok_res["ok"])
+        self.assertEqual(ok_res["method"], "linktwin_api_zero_click")
+
+        bad_dom = block5_links.verify_shortlink_via_api("https://linktw.in/zrpgtq", slug_urls)
+        self.assertFalse(bad_dom["ok"])
+        self.assertIn("Domain mismatch", bad_dom["error"])
+
+        bad_cid = block5_links.verify_shortlink_via_api(
+            "https://linktwin.co/zrpgtq",
+            slug_urls,
+            expected_creative_id="lens_l_ncbdnyxcpr",
+        )
+        self.assertFalse(bad_cid["ok"])
+        self.assertIn("creative_id", bad_cid["error"])
+
+        pages = [
+            {"page_key": "sofia", "page_name": "Sofía Bienestar", "asset_id": "1538603465993151", "enabled": True, "mode": "exploit", "bio_link": "https://linktw.in/lpsneg"},
+            {"page_key": "lupita", "page_name": "Doña Lupita Sin Filtro", "asset_id": "1538148346050856", "enabled": True, "mode": "crazy_lab", "bio_link": "https://linktwin.co/zrpgtq"},
+        ]
+        meta = {
+            "views": 594200,
+            "by_page": {
+                "sofia": {"views": 594200, "views_raw": "594.2K"},
+                "lupita": {"views": 0, "views_raw": "0"},
+            },
+        }
+        lens_accounts = {
+            "sofia": {"views_30d": 595400, "followers": 1600, "videos_30d": 11, "connected": True},
+            "lupita": {"views_30d": 39, "followers": 0, "videos_30d": 1, "connected": True},
+        }
+        accs, shares = block8_insights.build_per_account_attribution(
+            pages=pages,
+            meta=meta,
+            b5={"links": [], "geo": {}},
+            lens_accounts=lens_accounts,
+            db_path=Path(self.tmp.name) / "v272.db",
+        )
+        by_k = {a["page_key"]: a for a in accs}
+        self.assertEqual(by_k["sofia"]["views"], 594200)
+        self.assertEqual(by_k["sofia"]["views_source"], "meta_28d")
+        self.assertEqual(by_k["lupita"]["views"], 39)
+        self.assertEqual(by_k["lupita"]["views_raw"], "39")
+        self.assertEqual(by_k["lupita"]["views_source"], "lens_realtime")
+        self.assertEqual(by_k["lupita"]["status_chip"], "Live Debut")
+        self.assertEqual(shares["totals"]["views"], 594239)
+
 
 if __name__ == "__main__":
     unittest.main()

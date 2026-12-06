@@ -305,14 +305,96 @@ def sync_linktwin_live(*, api_key: str = "", cache_file: Path | None = None) -> 
         return {"ok": False, "error": f"LinkTw.in API sync failed: {str(e)[:180]}"}
 
 
+def verify_shortlink_via_api(
+    shorturl: str,
+    slug_urls: dict[str, dict[str, Any]],
+    *,
+    expected_creative_id: str = "",
+) -> dict[str, Any] | None:
+    """Verify a LinkTw.in shortlink via Paid REST API metadata with ZERO phantom clicks."""
+    url = (shorturl or "").strip()
+    low = url.lower()
+    if "linktw.in/" not in low and "linktwin.co/" not in low:
+        return None
+    slug = extract_slug(url)
+    rec = (slug_urls or {}).get(slug)
+    if not isinstance(rec, dict):
+        return {
+            "url": url,
+            "ok": False,
+            "status": 404,
+            "latency_ms": 0.0,
+            "has_amazon_target": False,
+            "method": "linktwin_api_zero_click",
+            "checked_at": time.time(),
+            "error": f"Slug '{slug}' not found in LinkTw.in account",
+        }
+    actual_short = str(rec.get("shorturl") or "").strip().rstrip("/").lower()
+    expected_short = url.rstrip("/").lower()
+    longurl = str(rec.get("longurl") or "").strip()
+    domain_ok = (not actual_short) or (actual_short == expected_short)
+    has_amz = ("amazon.com/dp/" in longurl.lower()) and (DEFAULT_ASIN.lower() in longurl.lower())
+    cid_ok = (not expected_creative_id) or (expected_creative_id in longurl)
+    ok = bool(domain_ok and has_amz and cid_ok)
+    err = ""
+    if not domain_ok:
+        err = f"Domain mismatch: LinkTw.in has {rec.get('shorturl')} (expected {url})"
+    elif not has_amz:
+        err = f"Target URL missing Amazon ASIN {DEFAULT_ASIN}"
+    elif not cid_ok:
+        err = f"Target URL missing expected Lens creative_id ({expected_creative_id})"
+    return {
+        "url": url,
+        "ok": ok,
+        "status": 200 if ok else 409,
+        "latency_ms": 0.0,
+        "has_amazon_target": has_amz,
+        "method": "linktwin_api_zero_click",
+        "checked_at": time.time(),
+        "error": err,
+    }
+
+
+def verify_shortlink_zero_click(
+    shorturl: str,
+    *,
+    expected_creative_id: str = "",
+    cache_file: Path | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Verify a shortlink without generating phantom clicks when LinkTw.in API metadata is available."""
+    lt_cache = _read_json(cache_file or LINKTWIN_CACHE_FILE, {})
+    slug_urls = lt_cache.get("slug_urls") if isinstance(lt_cache.get("slug_urls"), dict) else {}
+    if not slug_urls and load_linktwin_api_key():
+        synced = sync_linktwin_live(cache_file=cache_file)
+        if synced.get("ok"):
+            slug_urls = synced.get("slug_urls") or {}
+    if slug_urls:
+        api_res = verify_shortlink_via_api(shorturl, slug_urls, expected_creative_id=expected_creative_id)
+        if api_res is not None:
+            return api_res
+    return verify_shortlink_health(shorturl, timeout=timeout)
+
+
 def verify_sofia_active_links(*, links_file: Path | None = None, health_file: Path | None = None) -> dict[str, Any]:
-    """Run live HTTPS health probes on Sofía's primary 150% Bio, DM, and active sub-slug deep-links."""
+    """Verify all active 150% Bio & DM deep-links (zero-click via LinkTw.in API when key is available)."""
     raw = _read_json(links_file or LENS_LINKS_FILE, {})
+    created = raw.get("created") or {}
     deeplinks = raw.get("deeplinks") or {}
     subslugs = _read_json(SUBSLUGS_FILE, [])
 
-    targets: list[tuple[str, str]] = [
-        (PRIMARY_BIO_KEY, deeplinks.get(PRIMARY_BIO_KEY) or PRIMARY_BIO_URL),
+    slug_urls: dict[str, dict[str, Any]] = {}
+    if load_linktwin_api_key():
+        synced = sync_linktwin_live()
+        if synced.get("ok") and isinstance(synced.get("slug_urls"), dict):
+            slug_urls = synced["slug_urls"]
+        else:
+            cached = _read_json(LINKTWIN_CACHE_FILE, {})
+            if isinstance(cached.get("slug_urls"), dict):
+                slug_urls = cached["slug_urls"]
+
+    targets: list[tuple[str, str, str]] = [
+        (PRIMARY_BIO_KEY, deeplinks.get(PRIMARY_BIO_KEY) or PRIMARY_BIO_URL, extract_creative_id(str(created.get(PRIMARY_BIO_KEY) or ""))),
     ]
     for k in (
         "carlosrutinareal-es-fb-bio",
@@ -323,24 +405,27 @@ def verify_sofia_active_links(*, links_file: Path | None = None, health_file: Pa
         "exp003-sofia-arm1",
     ):
         if deeplinks.get(k):
-            targets.append((k, deeplinks[k]))
+            targets.append((k, deeplinks[k], extract_creative_id(str(created.get(k) or ""))))
     for item in subslugs[:3]:
         if item.get("shorturl"):
-            targets.append((item.get("label") or item.get("alias") or "subslug", item["shorturl"]))
+            targets.append((item.get("label") or item.get("alias") or "subslug", item["shorturl"], str(item.get("creative_id") or "")))
 
     results: dict[str, dict[str, Any]] = {}
     seen_urls: set[str] = set()
-    for name, url in targets:
+    for name, url, exp_cid in targets:
         if url in seen_urls:
             continue
         seen_urls.add(url)
-        res = verify_shortlink_health(url)
+        res = verify_shortlink_via_api(url, slug_urls, expected_creative_id=exp_cid) if slug_urls else None
+        if res is None:
+            res = verify_shortlink_health(url)
         res["name"] = name
         results[url] = res
 
     payload = {
         "checked_at": time.time(),
         "checked_at_human": time.strftime("%m-%d %H:%M", time.localtime()),
+        "method": "linktwin_api_zero_click" if slug_urls else "https_get",
         "total": len(results),
         "healthy": sum(1 for r in results.values() if r.get("ok")),
         "results": results,

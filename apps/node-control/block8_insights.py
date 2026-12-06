@@ -438,21 +438,32 @@ def sync_meta_insights_in_brave(*, cache_file: Path | None = None, pages: list[d
     return agg
 
 
-def push_lens_earnings_update(lens_window: str, lens_earnings: dict[str, Any], *, sync_file: Path | None = None) -> dict[str, Any]:
-    """Accept a fresh Amazon Lens earnings push and persist cleanly into ~/rootation/monitor/last_sync.json."""
-    if not isinstance(lens_earnings, dict) or not lens_earnings:
-        return {"ok": False, "error": "lens_earnings dictionary is required"}
+def push_lens_earnings_update(
+    lens_window: str,
+    lens_earnings: dict[str, Any],
+    *,
+    lens_accounts: dict[str, Any] | None = None,
+    sync_file: Path | None = None,
+) -> dict[str, Any]:
+    """Accept a fresh Amazon Lens earnings (+ optional per-account same-day views) push into last_sync.json."""
+    if (not isinstance(lens_earnings, dict) or not lens_earnings) and not (isinstance(lens_accounts, dict) and lens_accounts):
+        return {"ok": False, "error": "lens_earnings or lens_accounts dictionary is required"}
     p = sync_file or LAST_SYNC_FILE
     d = _read_json(p, {})
     d["synced_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     d["status"] = "ok"
     if lens_window:
         d["lens_window"] = lens_window
-    cur = dict(d.get("lens_earnings") or {})
-    cur.update(lens_earnings)
-    d["lens_earnings"] = cur
+    if isinstance(lens_earnings, dict) and lens_earnings:
+        cur = dict(d.get("lens_earnings") or {})
+        cur.update(lens_earnings)
+        d["lens_earnings"] = cur
+    if isinstance(lens_accounts, dict) and lens_accounts:
+        cur_acc = dict(d.get("lens_accounts") or {})
+        cur_acc.update(lens_accounts)
+        d["lens_accounts"] = cur_acc
     _write_json(p, d)
-    summary = collect_block8_status()
+    summary = collect_block8_status(sync_file=p)
     record_telemetry_snapshot(summary)
     return {"ok": True, "synced_at": d["synced_at"], "totals": summary["funnel"]}
 
@@ -642,6 +653,14 @@ def _diagnose_account(acc: dict[str, Any], us_pct: float | None = None) -> dict[
             "diagnosis": f"New page ({lt_clicks} LinkTw.in clicks tracked; Meta 28d Insights populate ~24h after debut Reel).",
             "next_action": "Publish 1–2 Lab Reels/day & keep isolated 150% Bio link active to gather first 3s-hold signal.",
         }
+    if acc.get("views_source") == "lens_realtime" and orders == 0:
+        vids = int(acc.get("lens_videos_30d") or 1)
+        return {
+            "status_chip": "Live Debut",
+            "level": "ok",
+            "diagnosis": f"Day-1 real-time reach: {acc['views_raw']} views via Amazon Lens ({vids} video · Meta 28d Overview rolls in tomorrow).",
+            "next_action": "Keep posting 1–2 Crazy Lab Reels/day & watch first buyer comments + LinkTw.in clicks.",
+        }
     if orders > 0:
         geo_note = f" Bottleneck: US Geo {us_pct}% (<75% target)." if (us_pct is not None and us_pct < 75.0) else ""
         return {
@@ -677,6 +696,7 @@ def build_per_account_attribution(
     pages: list[dict[str, Any]],
     meta: dict[str, Any],
     b5: dict[str, Any],
+    lens_accounts: dict[str, Any] | None = None,
     db_path: Path | None = None,
     ready_reels: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -685,6 +705,7 @@ def build_per_account_attribution(
     links_rows = b5.get("links") or []
     us_pct = (b5.get("geo") or {}).get("us_pct_external")
     ready_list = ready_reels if ready_reels is not None else []
+    lens_acc_map = lens_accounts if isinstance(lens_accounts, dict) else {}
 
     raw_accounts: list[dict[str, Any]] = []
     for pg in pages:
@@ -693,6 +714,7 @@ def build_per_account_attribution(
         pm = by_page_meta.get(pk) or {}
         if not pm and pk == "sofia" and not by_page_meta and meta.get("views"):
             pm = meta
+        la = lens_acc_map.get(pk) if isinstance(lens_acc_map.get(pk), dict) else {}
 
         pg_links = [r for r in links_rows if r.get("page_key") == pk]
         seen_slugs: set[str] = set()
@@ -713,10 +735,19 @@ def build_per_account_attribution(
         bio150_sales = sum(float(r.get("sales_usd") or 0.0) for r in pg_links if r.get("placement") in ("bio", "experiment"))
         bio150_share = round(100.0 * bio150_sales / sales_usd, 1) if sales_usd > 0 else 100.0
 
-        views = int(pm.get("views") or 0)
+        meta_views = int(pm.get("views") or 0)
+        lens_views_30d = int(la.get("views_30d") or 0)
+        if meta_views == 0 and lens_views_30d > 0:
+            views = lens_views_30d
+            views_raw = format_compact_number(views)
+            views_source = "lens_realtime"
+        else:
+            views = meta_views
+            views_raw = pm.get("views_raw") or format_compact_number(views)
+            views_source = "meta_28d"
         viewers = int(pm.get("viewers") or 0)
         views_3s = int(pm.get("views_3s") or 0)
-        follows = int(pm.get("follows") or 0)
+        follows = int(pm.get("follows") or 0) or int(la.get("followers") or 0)
         net_follows = int(pm.get("net_follows") or 0)
         visits = int(pm.get("visits") or 0)
         interactions = int(pm.get("interactions") or 0)
@@ -753,7 +784,11 @@ def build_per_account_attribution(
             "audience": pg.get("audience") or "",
             "bio_link": pg.get("bio_link") or "",
             "views": views,
-            "views_raw": pm.get("views_raw") or format_compact_number(views),
+            "views_raw": views_raw,
+            "views_source": views_source,
+            "lens_views_30d": lens_views_30d,
+            "lens_videos_30d": int(la.get("videos_30d") or 0),
+            "lens_connected": bool(la.get("connected", False)),
             "viewers": viewers,
             "non_follower_pct": pm.get("non_follower_pct"),
             "views_3s": views_3s,
@@ -852,6 +887,7 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         pages=pages_registry.load_pages(),
         meta=meta,
         b5=b5,
+        lens_accounts=last_sync.get("lens_accounts") if isinstance(last_sync.get("lens_accounts"), dict) else None,
         db_path=db_path,
         ready_reels=ready_reels,
     )
