@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import node_platform
+import pages_registry
 
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
 FLEET_FILE = DATA_DIR / "block11_fleet.json"
@@ -46,14 +47,16 @@ PERSONA_BLUEPRINTS: list[dict[str, str]] = [
     {
         "page_key": "lupita",
         "page_name": "Doña Lupita Sin Filtro",
+        "asset_id": "1538148346050856",
         "audience": "Crazy Viral Lab · 67yo Abuelita (es-US)",
-        "bio_link": "https://linktw.in/lpsneg",
-        "dm_link": "https://linktw.in/lpsneg",
+        "bio_link": "https://linktwin.co/zrpgtq",
+        "dm_link": "https://linktwin.co/dfmzia",
         "default_node_name": "Windows PC #1 · Doña Lupita",
     },
     {
         "page_key": "carlos",
         "page_name": "Carlos Rutina Real",
+        "asset_id": "1503088536215663",
         "audience": "US Hispanic Men 45+ (es-US)",
         "bio_link": "https://linktwin.co/slgfhg",
         "dm_link": "https://linktwin.co/pjciir",
@@ -110,19 +113,19 @@ def _default_nodes() -> list[dict[str, Any]]:
             "ssh_host": "jazolino-s20fe" if node_platform.IS_ANDROID else "",
             "is_local": True,
             "status": "online",
-            "version": "2.3.0-hybrid-pc-fleet",
-            "blocks_count": 12,
+            "version": "2.6.1-lupita-lens-fleet",
+            "blocks_count": 13,
             "latency_ms": 0.0,
             "last_checked": 0.0,
         },
         {
             "node_id": "slot-pc-win1",
-            "name": "Windows PC #1 (Slot)",
+            "name": "Windows PC #1 · Doña Lupita (Slot)",
             "device_type": "pc_windows",
             "page_key": "lupita",
             "page_name": "Doña Lupita Sin Filtro",
-            "asset_id": "",
-            "bio_link": "https://linktw.in/lpsneg",
+            "asset_id": "1538148346050856",
+            "bio_link": "https://linktwin.co/zrpgtq",
             "tailscale_ip": "",
             "endpoint": "",
             "public_url": "",
@@ -387,11 +390,23 @@ def build_block11_humanized(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         "detail": "Auto-syncs locked Rootation jar, Persona sheets, 4K B-roll, and all 12 blocks in ~2 minutes.",
     }
     c_scale = {
-        "chip": "12 / 12 Complete",
+        "chip": "13 / 13 Complete",
         "level": "ok",
-        "headline": "All 12 Station Node Control blocks work natively on Phones & PCs!",
+        "headline": "All 13 Station Node Control blocks work natively on Phones & PCs!",
         "detail": "Add a Windows PC Node or extra Android Phone anytime and monitor them from one screen.",
     }
+
+    local_hosted = []
+    for n in online:
+        if n.get("is_local") and n.get("hosted_pages"):
+            local_hosted = n["hosted_pages"]
+            break
+    def _short_label(p: dict[str, Any]) -> str:
+        if p.get("page_key") == "lupita":
+            return "Doña Lupita"
+        return str(p.get("page_name") or p.get("page_key") or "").split()[0]
+
+    hosted_str = f" · Hosting {len(local_hosted)} active pages ({', '.join(_short_label(p) for p in local_hosted)})" if local_hosted else ""
 
     if offline:
         level, badge = "warn", f"{len(offline)} node offline"
@@ -399,7 +414,7 @@ def build_block11_humanized(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         explain = "Check power/Tailscale on offline nodes or tap Probe Fleet Health."
     else:
         level, badge = "ok", f"Hybrid Fleet · {len(online)} Live"
-        verdict = f"Hybrid Fleet ready — {len(online)} live node running all 12 blocks + {len(slots)} Phone/PC slots armed."
+        verdict = f"Hybrid Fleet ready — {len(online)} live node running all 13 blocks{hosted_str} + {len(slots)} Phone/PC slots armed."
         explain = "Generate a 1-line Windows PC PowerShell command or Android ADB command and control every device from one cockpit."
 
     return {
@@ -408,18 +423,34 @@ def build_block11_humanized(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         "verdict": verdict,
         "explain": explain,
         "cards": {"fleet": c_fleet, "isolation": c_iso, "provisioner": c_prov, "scale": c_scale},
-        "footer": f"Online {len(online)} (Phones:{ph_cnt} · PCs:{pc_cnt}) · Offline {len(offline)} · Slots {len(slots)} · OS v2.3.0",
+        "footer": f"Online {len(online)} (Phones:{ph_cnt} · PCs:{pc_cnt}) · Offline {len(offline)} · Slots {len(slots)} · OS v2.6.1",
     }
 
 
 def collect_block11_status(*, fleet_file: Path | None = None) -> dict[str, Any]:
     nodes = load_fleet(fleet_file)
+    try:
+        active_pages = pages_registry.get_active_pages()
+    except Exception:
+        active_pages = []
+    hosted_summary = [
+        {
+            "page_key": p.get("page_key", ""),
+            "page_name": p.get("page_name", ""),
+            "asset_id": p.get("asset_id", ""),
+            "bio_link": p.get("bio_link", ""),
+            "mode": p.get("mode", "exploit"),
+        }
+        for p in active_pages
+    ]
     for n in nodes:
         if n.get("is_local"):
             n["status"] = "online"
             n["device_type"] = LOCAL_DEVICE_TYPE
-            n["version"] = "2.3.0-hybrid-pc-fleet"
-            n["blocks_count"] = 12
+            n["version"] = "2.6.1-lupita-lens-fleet"
+            n["blocks_count"] = 13
+            if hosted_summary:
+                n["hosted_pages"] = hosted_summary
         elif not n.get("device_type"):
             n["device_type"] = "android"
     return {
@@ -429,6 +460,12 @@ def collect_block11_status(*, fleet_file: Path | None = None) -> dict[str, Any]:
         "local_platform": node_platform.platform_info(),
         "nodes": nodes,
         "blueprints": PERSONA_BLUEPRINTS,
-        "default_provision": build_provision_blueprint(device_type="pc_windows"),
+        "default_provision": build_provision_blueprint(
+            page_key="lupita",
+            page_name="Doña Lupita Sin Filtro",
+            asset_id="1538148346050856",
+            bio_link="https://linktwin.co/zrpgtq",
+            device_type="pc_windows",
+        ),
         "humanized": build_block11_humanized(nodes),
     }

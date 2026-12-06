@@ -125,6 +125,25 @@ def infer_owner(link_name: str, ownership_links: dict[str, Any] | None = None) -
     return "rocket"
 
 
+def infer_page_key(link_name: str, shorturl: str = "", ownership_links: dict[str, Any] | None = None) -> str:
+    own = (ownership_links or {}).get(link_name) or {}
+    pid = str(own.get("profile_id") or "").strip().lower()
+    if pid in ("sofia", "carlos", "lupita", "maya", "mateo"):
+        return pid
+    hay = f"{link_name or ''} {shorturl or ''}".lower()
+    if "lupita" in hay or "donalupita" in hay or "zrpgtq" in hay or "dfmzia" in hay or "ajgvfa" in hay:
+        return "lupita"
+    if "carlos" in hay or "slgfhg" in hay or "pjciir" in hay:
+        return "carlos"
+    if "sofia" in hay or "lpsneg" in hay:
+        return "sofia"
+    if "maya" in hay or "hcqhht" in hay or "tirgfl" in hay:
+        return "maya"
+    if "mateo" in hay or "almxzr" in hay or "rsxbvj" in hay:
+        return "mateo"
+    return "other"
+
+
 def extract_slug(shorturl: str) -> str:
     s = (shorturl or "").strip().rstrip("/")
     if not s:
@@ -295,7 +314,14 @@ def verify_sofia_active_links(*, links_file: Path | None = None, health_file: Pa
     targets: list[tuple[str, str]] = [
         (PRIMARY_BIO_KEY, deeplinks.get(PRIMARY_BIO_KEY) or PRIMARY_BIO_URL),
     ]
-    for k in ("sofiabienestar-es-fb-dm", "exp003-sofia-arm3", "exp003-sofia-arm1"):
+    for k in (
+        "carlosrutinareal-es-fb-bio",
+        "donalupita-es-fb-bio",
+        "donalupita-es-fb-dm",
+        "sofiabienestar-es-fb-dm",
+        "exp003-sofia-arm3",
+        "exp003-sofia-arm1",
+    ):
         if deeplinks.get(k):
             targets.append((k, deeplinks[k]))
     for item in subslugs[:3]:
@@ -450,12 +476,22 @@ def build_link_registry(
         if placement in ("bio", "experiment"):
             bio150_sales += sales
 
-        is_sofia = "sofia" in name.lower()
+        page_key = infer_page_key(name, shorturl, own_links)
+        is_sofia = page_key == "sofia" or "sofia" in name.lower()
+        is_carlos = page_key == "carlos"
+        is_lupita = page_key == "lupita"
+        is_active_persona_bio = (
+            placement == "bio" and page_key in ("sofia", "carlos", "lupita")
+        )
         rows.append({
             "name": name,
             "owner": owner,
+            "page_key": page_key,
             "is_sofia": is_sofia,
+            "is_carlos": is_carlos,
+            "is_lupita": is_lupita,
             "is_primary_bio": name == PRIMARY_BIO_KEY,
+            "is_persona_bio": is_active_persona_bio,
             "placement": placement,
             "tier_label": tier["label"],
             "multiplier": tier["multiplier"],
@@ -483,8 +519,17 @@ def build_link_registry(
         item["health_ok"] = h_info.get("ok") if h_info else None
         enriched_subslugs.append(item)
 
-    # Sort: Sofía primary first, then highest sales, then highest LinkTw.in clicks
-    rows.sort(key=lambda r: (0 if r["is_primary_bio"] else (1 if r["is_sofia"] else 2), -r["sales_usd"], -r["linktwin_clicks"], r["name"]))
+    # Sort: Sofía primary bio first, then Carlos/Lupita 150% bio links, then other active persona links, then rest
+    def _sort_bucket(r: dict[str, Any]) -> int:
+        if r["is_primary_bio"]:
+            return 0
+        if r["is_persona_bio"]:
+            return 1
+        if r["page_key"] in ("sofia", "carlos", "lupita"):
+            return 2
+        return 3
+
+    rows.sort(key=lambda r: (_sort_bucket(r), -r["sales_usd"], -r["linktwin_clicks"], r["name"]))
 
     primary_row = next((r for r in rows if r["is_primary_bio"]), None)
     dm_row = next((r for r in rows if r["name"] == "sofiabienestar-es-fb-dm"), None)
@@ -519,6 +564,8 @@ def build_link_registry(
         "totals": {
             "links_count": len(rows),
             "sofia_links_count": sum(1 for r in rows if r["is_sofia"]),
+            "carlos_links_count": sum(1 for r in rows if r["is_carlos"]),
+            "lupita_links_count": sum(1 for r in rows if r["is_lupita"]),
             "sales_usd": round(total_sales, 2),
             "purchases": total_purchases,
             "lens_clicks": total_lens_clicks,

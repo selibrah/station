@@ -55,7 +55,7 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "page_name": "Doña Lupita Sin Filtro",
         "asset_id": "",
         "page_id": "",
-        "bio_link": "https://linktw.in/lpsneg",
+        "bio_link": "https://linktwin.co/zrpgtq",
         "language": "es-US",
         "audience": "Viral Crazy Lab — 67yo Unfiltered Abuelita (all wild formats -> graduate winners)",
         "mode": "crazy_lab",

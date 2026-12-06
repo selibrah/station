@@ -33,6 +33,7 @@ import block5_links
 import block6_factory
 import block7_publisher
 import buyer_memory
+import pages_registry
 
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
 BRAVE_PKG = os.environ.get("ROOTATION_ANDROID_BROWSER", "com.brave.browser")
@@ -287,33 +288,154 @@ def save_config(updates: dict[str, Any], cfg_file: Path | None = None) -> dict[s
     return cfg
 
 
-def sync_meta_insights_in_brave(*, cache_file: Path | None = None) -> dict[str, Any]:
-    """Pull live Meta Business Suite Insights Overview from Android Brave under shared _BRAVE_LOCK."""
-    with block3_closer._BRAVE_LOCK:
-        url = f"https://business.facebook.com/latest/insights/overview?asset_id={DEFAULT_ASSET_ID}"
-        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG, "url": url}, timeout=10.0)
-        time.sleep(5.5)
+def format_compact_number(n: int) -> str:
+    """Format an integer back into Meta-style compact string (e.g. 594200 -> '594.2K', 1560 -> '1.6K')."""
+    val = int(n or 0)
+    if val >= 1_000_000:
+        return f"{val / 1_000_000:.1f}M"
+    if val >= 1_000:
+        return f"{val / 1_000:.1f}K"
+    return str(val)
+
+
+def aggregate_meta_insights_by_page(by_page: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Combine per-page Meta Business Suite Insights snapshots into unified totals + per-page breakdown."""
+    valid_pages = [p for p in by_page.values() if isinstance(p, dict)]
+    if not valid_pages:
+        return {
+            "ok": False,
+            "synced_at": time.time(),
+            "synced_at_human": time.strftime("%m-%d %H:%M", time.localtime()),
+            "date_range": "Last 28 days",
+            "views": 0,
+            "views_raw": "0",
+            "viewers": 0,
+            "views_3s": 0,
+            "views_3s_raw": "0",
+            "hold_3s_pct": None,
+            "watch_time": "—",
+            "follows": 0,
+            "net_follows": 0,
+            "visits": 0,
+            "visits_raw": "0",
+            "interactions": 0,
+            "interactions_raw": "0",
+            "conversations": 0,
+            "non_follower_pct": None,
+            "response_rate_pct": None,
+            "by_page": {},
+            "pages_synced": [],
+        }
+
+    # Pick leader page (highest views) for qualitative fields like watch_time / date_range / non_follower_pct
+    leader = max(valid_pages, key=lambda p: int(p.get("views") or 0))
+    views = sum(int(p.get("views") or 0) for p in valid_pages)
+    viewers = sum(int(p.get("viewers") or 0) for p in valid_pages)
+    views_3s = sum(int(p.get("views_3s") or 0) for p in valid_pages)
+    follows = sum(int(p.get("follows") or 0) for p in valid_pages)
+    net_follows = sum(int(p.get("net_follows") or 0) for p in valid_pages)
+    visits = sum(int(p.get("visits") or 0) for p in valid_pages)
+    interactions = sum(int(p.get("interactions") or 0) for p in valid_pages)
+    conversations = sum(int(p.get("conversations") or 0) for p in valid_pages)
+    hold_3s_pct = round(100.0 * views_3s / views, 1) if views > 0 and views_3s > 0 else leader.get("hold_3s_pct")
+
+    pages_with_views = [p for p in valid_pages if int(p.get("views") or 0) > 0]
+    use_leader_raw = len(pages_with_views) <= 1
+
+    return {
+        "ok": any(bool(p.get("ok")) for p in valid_pages) or views > 0 or viewers > 0 or visits > 0,
+        "synced_at": time.time(),
+        "synced_at_human": time.strftime("%m-%d %H:%M", time.localtime()),
+        "date_range": leader.get("date_range") or "Last 28 days",
+        "views": views,
+        "views_raw": (leader.get("views_raw") or format_compact_number(views)) if use_leader_raw else format_compact_number(views),
+        "viewers": viewers,
+        "non_follower_pct": leader.get("non_follower_pct"),
+        "views_3s": views_3s,
+        "views_3s_raw": (leader.get("views_3s_raw") or format_compact_number(views_3s)) if use_leader_raw else format_compact_number(views_3s),
+        "hold_3s_pct": hold_3s_pct,
+        "watch_time": leader.get("watch_time") or "—",
+        "follows": follows,
+        "net_follows": net_follows,
+        "visits": visits,
+        "visits_raw": (leader.get("visits_raw") or format_compact_number(visits)) if use_leader_raw else format_compact_number(visits),
+        "interactions": interactions,
+        "interactions_raw": (leader.get("interactions_raw") or format_compact_number(interactions)) if use_leader_raw else format_compact_number(interactions),
+        "conversations": conversations,
+        "response_rate_pct": leader.get("response_rate_pct"),
+        "by_page": by_page,
+        "pages_synced": list(by_page.keys()),
+    }
+
+
+def _sync_single_page_insights(asset_id: str, page_key: str, page_name: str) -> dict[str, Any]:
+    """Pull live Meta Business Suite Insights Overview for a single active Facebook Page inside Brave."""
+    url = f"https://business.facebook.com/latest/insights/overview?asset_id={asset_id}"
+    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG, "url": url}, timeout=10.0)
+    time.sleep(5.5)
+    ok, _, snap = _http_json("GET", f"{PHONE_STATION_URL}/snapshot", timeout=10.0)
+    if not ok or not isinstance(snap, dict):
+        return {
+            "ok": False,
+            "page_key": page_key,
+            "page_name": page_name,
+            "asset_id": asset_id,
+            "views": 0,
+            "error": f"Phone Station snapshot failed: {snap}",
+        }
+
+    parsed = parse_meta_insights_overview(snap)
+    for _ in range(3):
+        if parsed.get("ok"):
+            break
+        time.sleep(2.0)
         ok, _, snap = _http_json("GET", f"{PHONE_STATION_URL}/snapshot", timeout=10.0)
-        if not ok or not isinstance(snap, dict):
-            return {"ok": False, "error": f"Phone Station snapshot failed: {snap}"}
+        if ok and isinstance(snap, dict):
+            parsed = parse_meta_insights_overview(snap)
 
-        parsed = parse_meta_insights_overview(snap)
-        for _ in range(3):
-            if parsed.get("ok"):
-                break
-            time.sleep(2.0)
-            ok, _, snap = _http_json("GET", f"{PHONE_STATION_URL}/snapshot", timeout=10.0)
-            if ok and isinstance(snap, dict):
-                parsed = parse_meta_insights_overview(snap)
-
+    try:
         block3_closer.assert_brave_valid(snap)
-        block3_closer.verify_asset_id(snap, DEFAULT_ASSET_ID)
+        block3_closer.verify_asset_id(snap, asset_id)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "page_key": page_key,
+            "page_name": page_name,
+            "asset_id": asset_id,
+            "views": 0,
+            "error": str(exc)[:180],
+        }
 
-        if not parsed.get("ok"):
-            return {"ok": False, "error": "Could not parse Meta Insights metrics from Brave screen"}
+    return {
+        **parsed,
+        "page_key": page_key,
+        "page_name": page_name,
+        "asset_id": asset_id,
+    }
 
-        _write_json(cache_file or META_CACHE_FILE, parsed)
-        return parsed
+
+def sync_meta_insights_in_brave(*, cache_file: Path | None = None, pages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Pull live Meta Business Suite Insights Overview across ALL active pages (Sofía, Carlos, Doña Lupita)."""
+    target_pages = pages if pages is not None else pages_registry.get_active_pages()
+    if not target_pages:
+        target_pages = [{"page_key": "sofia", "page_name": "Sofía Bienestar", "asset_id": DEFAULT_ASSET_ID}]
+
+    by_page: dict[str, dict[str, Any]] = {}
+    with block3_closer._BRAVE_LOCK:
+        for pg in target_pages:
+            aid = str(pg.get("asset_id") or "").strip()
+            pk = str(pg.get("page_key") or "sofia").strip().lower()
+            pname = str(pg.get("page_name") or pk).strip()
+            if not aid:
+                continue
+            by_page[pk] = _sync_single_page_insights(aid, pk, pname)
+
+    agg = aggregate_meta_insights_by_page(by_page)
+    if not agg.get("ok"):
+        return {"ok": False, "error": "Could not parse Meta Insights metrics from Brave screen", "by_page": by_page}
+
+    _write_json(cache_file or META_CACHE_FILE, agg)
+    return agg
 
 
 def push_lens_earnings_update(lens_window: str, lens_earnings: dict[str, Any], *, sync_file: Path | None = None) -> dict[str, Any]:

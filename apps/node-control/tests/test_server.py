@@ -766,7 +766,7 @@ class TestNodeControlBlock1(unittest.TestCase):
 
         status = block11_fleet.collect_block11_status(fleet_file=fleet_f)
         self.assertEqual(status["block"], 11)
-        self.assertEqual(status["humanized"]["cards"]["scale"]["chip"], "12 / 12 Complete")
+        self.assertEqual(status["humanized"]["cards"]["scale"]["chip"], "13 / 13 Complete")
 
     def test_block12_flight_recorder_dedup_redaction_deltas_and_ai_pack(self):
         import block12_chronicle
@@ -1097,6 +1097,104 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertIsNone(block13_profiles.resolve_profile_asset("../etc/passwd", "avatar"))
         self.assertIsNone(block13_profiles.resolve_profile_asset("sofia", "../../etc/hosts"))
         self.assertIsNone(block13_profiles.resolve_profile_asset("sofia", "unknown_kind"))
+
+    def test_lupita_isolated_links_multipage_insights_and_fleet(self):
+        import json
+        import block5_links
+        import block8_insights
+        import block11_fleet
+
+        tmp = Path(self.tmp.name)
+        links_f = tmp / "lupita_links.json"
+        sync_f = tmp / "lupita_sync.json"
+        own_f = tmp / "lupita_own.json"
+        lt_f = tmp / "lupita_lt.json"
+        sub_f = tmp / "lupita_sub.json"
+        hlth_f = tmp / "lupita_hlth.json"
+
+        links_f.write_text(json.dumps({
+            "created": {
+                "sofiabienestar-es-fb-bio": "https://www.amazon.com/dp/B0GSP9ZCBF?maas=abc&aa_creativeid=lens_l_ncbdnyxcpr",
+                "carlosrutinareal-es-fb-bio": "https://www.amazon.com/dp/B0GSP9ZCBF?maas=abc&aa_creativeid=lens_l_carlos123",
+                "donalupita-es-fb-bio": "https://www.amazon.com/dp/B0GSP9ZCBF?maas=abc&aa_creativeid=lens_l_tt7b8n8xwc",
+                "donalupita-es-fb-dm": "https://www.amazon.com/dp/B0GSP9ZCBF?maas=abc&aa_creativeid=lens_l_n6pdr8nqsc",
+            },
+            "deeplinks": {
+                "sofiabienestar-es-fb-bio": "https://linktw.in/lpsneg",
+                "carlosrutinareal-es-fb-bio": "https://linktwin.co/slgfhg",
+                "donalupita-es-fb-bio": "https://linktwin.co/zrpgtq",
+                "donalupita-es-fb-dm": "https://linktwin.co/dfmzia",
+            },
+        }))
+        lt_f.write_text(json.dumps({
+            "ok": True,
+            "synced_at_human": "12-06 20:55",
+            "account": {"plan": "Paid", "unlimited": True, "period_total": 500, "url_count": 4},
+            "slug_clicks": {"lpsneg": 400, "slgfhg": 20, "zrpgtq": 15, "dfmzia": 2},
+            "geo": {"countries": {"United States": 430}, "us_pct_external": 98.0},
+        }))
+
+        reg = block5_links.build_link_registry(
+            links_file=links_f,
+            sync_file=sync_f,
+            ownership_file=own_f,
+            lt_cache_file=lt_f,
+            subslugs_file=sub_f,
+            health_file=hlth_f,
+        )
+        self.assertEqual(reg["totals"]["lupita_links_count"], 2)
+        self.assertEqual(reg["totals"]["carlos_links_count"], 1)
+        lup_bio = next(r for r in reg["links"] if r["name"] == "donalupita-es-fb-bio")
+        self.assertEqual(lup_bio["page_key"], "lupita")
+        self.assertTrue(lup_bio["is_lupita"])
+        self.assertEqual(lup_bio["tier_label"], "150% Bio")
+        self.assertEqual(lup_bio["creative_id"], "lens_l_tt7b8n8xwc")
+        self.assertEqual(lup_bio["linktwin_clicks"], 15)
+        # All 3 active personas' 150% Bio links sort to top 3
+        top3 = {r["name"] for r in reg["links"][:3]}
+        self.assertEqual(top3, {"sofiabienestar-es-fb-bio", "carlosrutinareal-es-fb-bio", "donalupita-es-fb-bio"})
+
+        # Block 8 multi-page Meta insights aggregation (Sofía + Carlos + Doña Lupita)
+        agg = block8_insights.aggregate_meta_insights_by_page({
+            "sofia": {
+                "ok": True, "page_key": "sofia", "page_name": "Sofía Bienestar",
+                "views": 594200, "views_raw": "594.2K", "viewers": 309655,
+                "views_3s": 222400, "views_3s_raw": "222.4K", "hold_3s_pct": 37.4,
+                "watch_time": "47d 10h", "follows": 1600, "net_follows": 1560,
+                "visits": 6100, "visits_raw": "6.1K", "interactions": 7500, "interactions_raw": "7.5K",
+                "conversations": 75, "non_follower_pct": 99.0, "response_rate_pct": 80.5,
+            },
+            "carlos": {
+                "ok": True, "page_key": "carlos", "page_name": "Carlos Rutina Real",
+                "views": 5800, "views_raw": "5.8K", "viewers": 3400,
+                "views_3s": 2100, "views_3s_raw": "2.1K", "hold_3s_pct": 36.2,
+                "watch_time": "6h 10m", "follows": 40, "net_follows": 40,
+                "visits": 120, "visits_raw": "120", "interactions": 150, "interactions_raw": "150",
+                "conversations": 3, "non_follower_pct": 95.0, "response_rate_pct": 100.0,
+            },
+            "lupita": {
+                "ok": False, "page_key": "lupita", "page_name": "Doña Lupita Sin Filtro",
+                "views": 0, "views_raw": "0", "viewers": 0, "views_3s": 0,
+                "follows": 0, "net_follows": 0, "visits": 0, "interactions": 0, "conversations": 0,
+            },
+        })
+        self.assertTrue(agg["ok"])
+        self.assertEqual(agg["views"], 600000)
+        self.assertEqual(agg["views_raw"], "600.0K")
+        self.assertEqual(agg["net_follows"], 1600)
+        self.assertEqual(set(agg["pages_synced"]), {"sofia", "carlos", "lupita"})
+        self.assertIn("lupita", agg["by_page"])
+
+        # Block 11 Fleet Lupita blueprint + default slot carry isolated bio_link & asset_id
+        lup_bp = next(b for b in block11_fleet.PERSONA_BLUEPRINTS if b["page_key"] == "lupita")
+        self.assertEqual(lup_bp["bio_link"], "https://linktwin.co/zrpgtq")
+        self.assertEqual(lup_bp["dm_link"], "https://linktwin.co/dfmzia")
+        self.assertEqual(lup_bp["asset_id"], "1538148346050856")
+        fleet_f = tmp / "lupita_fleet.json"
+        b11 = block11_fleet.collect_block11_status(fleet_file=fleet_f)
+        lup_slot = next(n for n in b11["nodes"] if n["page_key"] == "lupita")
+        self.assertEqual(lup_slot["asset_id"], "1538148346050856")
+        self.assertEqual(lup_slot["bio_link"], "https://linktwin.co/zrpgtq")
 
 
 if __name__ == "__main__":

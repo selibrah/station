@@ -36,7 +36,7 @@
   let b12Window = '7d';
   let b12PackFmt = 'md';
   let b6PreviewBeats = [];
-  let b5FilterMode = 'sofia';
+  let b5FilterMode = 'all';
   let activeCharacter = 'all';
   let lastGeneratedDnaHook = null;
   let b0TunnelDirty = false;
@@ -107,8 +107,8 @@
       ? item
       : `${item?.name || ''} ${item?.filename || ''} ${item?.title || ''} ${item?.label || ''} ${item?.creative_id || ''} ${item?.shorturl || ''}`;
     const low = raw.toLowerCase();
-    if (low.includes('carlos') || low.includes('slgfhg')) return 'carlos';
-    if (low.includes('lupita') || low.includes('abuela') || low.includes('lab_')) return 'lupita';
+    if (low.includes('carlos') || low.includes('slgfhg') || low.includes('pjciir')) return 'carlos';
+    if (low.includes('lupita') || low.includes('donalupita') || low.includes('abuela') || low.includes('lab_') || low.includes('zrpgtq') || low.includes('dfmzia') || low.includes('ajgvfa')) return 'lupita';
     if (low.includes('maya')) return 'maya';
     if (low.includes('sofia') || low.includes('lpsneg') || item?.is_sofia === true) return 'sofia';
     return defaultKey;
@@ -308,7 +308,9 @@
     if (latestBlock5) renderBlock5(latestBlock5);
     if (latestBlock6) renderBlock6(latestBlock6);
     if (latestBlock7) renderBlock7(latestBlock7);
+    if (latestBlock8) renderBlock8(latestBlock8);
     if (latestBlock9) renderBlock9(latestBlock9);
+    if (latestBlock11) renderBlock11(latestBlock11);
   }
 
   document.getElementById('global-char-bar')?.addEventListener('click', (e) => {
@@ -3493,9 +3495,29 @@
     const autoBtn = document.getElementById('b8-btn-toggle-auto');
     if (autoBtn) autoBtn.textContent = cfg.auto_sync_enabled ? 'Auto-Sync 3h: ON' : 'Auto-Sync 3h: OFF';
 
-    // Unified Stepped Funnel Bars
+    // Unified Stepped Funnel Bars (plus per-page Meta breakdown when synced across Sofía / Carlos / Doña Lupita)
     const fWrap = document.getElementById('b8-funnel-bars');
     fWrap.innerHTML = '';
+    const byPage = m.by_page && typeof m.by_page === 'object' ? Object.values(m.by_page) : [];
+    if (byPage.length > 0) {
+      const strip = safeEl('div', {
+        style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' },
+      });
+      for (const pg of byPage) {
+        const pk = inferCharKey({ page_key: pg.page_key, name: pg.page_name }, 'sofia');
+        const isDim = activeCharacter !== 'all' && pk !== activeCharacter;
+        const badge = safeEl(
+          'span',
+          {
+            className: `state-chip ${pg.ok ? 'ok' : ''}`.trim(),
+            style: isDim ? { opacity: '0.45' } : {},
+            textContent: `${pg.page_name || pk}: ${pg.views_raw || pg.views || 0} views · +${pg.net_follows || 0} fol`,
+          }
+        );
+        strip.appendChild(badge);
+      }
+      fWrap.appendChild(strip);
+    }
     const stages = [
       { label: '1. Meta Organic Views (28d)', val: `${(f.views || 0).toLocaleString()} (${m.non_follower_pct ?? '—'}% non-followers)`, pct: 100 },
       { label: '2. 3-Second Hook Hold', val: `${(f.views_3s || 0).toLocaleString()} (${f.hold_3s_pct ?? '—'}% hold rate)`, pct: Math.max(8, Math.min(100, f.hold_3s_pct || 10)) },
@@ -4398,10 +4420,10 @@
       const tr = document.createElement('tr');
       const chipCls = n.status === 'online' ? 'ok' : (n.status === 'offline' ? 'fault' : 'warn');
       const statusTxt = n.status === 'online'
-        ? `ONLINE · ${n.blocks_count || 11}/11 blk${n.latency_ms ? ` · ${n.latency_ms}ms` : ''}`
+        ? `ONLINE · ${n.blocks_count || 13}/13 blk${n.latency_ms ? ` · ${n.latency_ms}ms` : ''}`
         : (n.status === 'offline' ? 'OFFLINE' : 'SLOT READY');
       tr.innerHTML = `
-        <td data-label="Phone &amp; Page"><strong class="b11-nm"></strong><div class="mono b11-pg" style="font-size:11.5px;color:var(--ink-muted)"></div></td>
+        <td data-label="Phone &amp; Page"><strong class="b11-nm"></strong><div class="mono b11-pg" style="font-size:11.5px;color:var(--ink-muted)"></div><div class="b11-hosted" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px"></div></td>
         <td data-label="Tailscale / Endpoint" class="mono b11-ep" style="font-size:12px"></td>
         <td data-label="Status &amp; OS"><span class="state-chip ${chipCls} b11-st"></span><div class="mono b11-ver" style="font-size:11px;color:var(--ink-muted);margin-top:3px"></div></td>
         <td data-label="150% Bio Link" class="mono b11-bio" style="font-size:12px"></td>
@@ -4409,6 +4431,19 @@
       `;
       tr.querySelector('.b11-nm').textContent = `${n.name}${n.is_local ? ' (This Node)' : ''} [${deviceBadgeText(n.device_type)}]`;
       tr.querySelector('.b11-pg').textContent = `${n.page_name}${n.asset_id ? ` · ${n.asset_id}` : ''}`;
+      const hostedWrap = tr.querySelector('.b11-hosted');
+      if (hostedWrap && Array.isArray(n.hosted_pages) && n.hosted_pages.length) {
+        for (const hp of n.hosted_pages) {
+          const hk = inferCharKey({ page_key: hp.page_key, name: hp.page_name }, 'sofia');
+          if (PERSONA_META[hk]) hostedWrap.appendChild(createPersonaBadge(hk));
+        }
+      } else if (hostedWrap && n.page_key && PERSONA_META[n.page_key]) {
+        hostedWrap.appendChild(createPersonaBadge(n.page_key));
+      }
+      if (activeCharacter !== 'all') {
+        const matchesNode = n.page_key === activeCharacter || (Array.isArray(n.hosted_pages) && n.hosted_pages.some((hp) => hp.page_key === activeCharacter));
+        if (!matchesNode) tr.style.opacity = '0.45';
+      }
       tr.querySelector('.b11-ep').textContent = n.tailscale_ip || n.endpoint || 'Not assigned yet';
       tr.querySelector('.b11-st').textContent = statusTxt;
       tr.querySelector('.b11-ver').textContent = n.version || '';
