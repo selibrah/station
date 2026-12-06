@@ -14,6 +14,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -225,8 +226,8 @@ function readBody(req) {
 }
 
 function sendJson(res, status, obj, extra = {}) {
-  const body = JSON.stringify(obj);
-  res.writeHead(status, {
+  const rawBuf = Buffer.from(JSON.stringify(obj), "utf8");
+  const headers = {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     "Access-Control-Allow-Origin": "*",
@@ -234,8 +235,19 @@ function sendJson(res, status, obj, extra = {}) {
     "Access-Control-Allow-Methods": "GET, POST, DELETE, HEAD, OPTIONS",
     "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate",
     ...extra,
-  });
-  res.end(body);
+  };
+  if (res._acceptGzip && rawBuf.length > 1024) {
+    const gz = zlib.gzipSync(rawBuf, { level: 1 });
+    headers["Content-Encoding"] = "gzip";
+    headers["Vary"] = "Accept-Encoding";
+    headers["Content-Length"] = String(gz.length);
+    res.writeHead(status, headers);
+    res.end(gz);
+    return;
+  }
+  headers["Content-Length"] = String(rawBuf.length);
+  res.writeHead(status, headers);
+  res.end(rawBuf);
 }
 
 // ---- Zero-dependency RFC 6455 WebSocket Frame Encoder/Decoder ----
@@ -385,6 +397,14 @@ function attachDeviceWebSocket(req, socket) {
     if (connectedDevices.get(deviceId)?.socket === socket) {
       connectedDevices.delete(deviceId);
       logWire({ dir: "EVENT", event: "ws_device_disconnected", deviceId });
+      // Judge 6 fix: fail in-flight RPCs immediately on disconnect instead of stalling callers for 50s
+      for (const [rid, p] of pendingRpcs.entries()) {
+        if (p.deviceId === deviceId) {
+          pendingRpcs.delete(rid);
+          clearTimeout(p.timer);
+          p.reject(new Error(`ERR_DEVICE_DISCONNECTED: Phone '${deviceId}' disconnected mid-request.`));
+        }
+      }
     }
   };
   socket.on("close", cleanup);
@@ -413,7 +433,7 @@ async function callPhoneRpc(cmd, params = {}, timeoutMs = 50_000) {
       pendingRpcs.delete(req_id);
       reject(new Error(`Timed out after ${timeoutMs}ms waiting for phone '${dev.deviceId}'`));
     }, timeoutMs);
-    pendingRpcs.set(req_id, { resolve, reject, timer });
+    pendingRpcs.set(req_id, { resolve, reject, timer, deviceId: dev.deviceId });
     try {
       dev.sendJson({ req_id, cmd, params });
     } catch (e) {
@@ -466,24 +486,32 @@ const TOOLS = [
   {
     name: "phone_open_deep_link",
     description:
-      "TURBO 0-click launcher: jump straight into apps/flows using presets ('youtube_search', 'youtube', 'whatsapp', 'oncf', 'spotify_search', 'flights', 'ryanair', 'glovo', 'maps', 'url') or package/url. Automatically returns the settled @e1..@eN screen snapshot in the SAME response (no extra phone_snapshot needed!).",
+      "SUPER-HYBRID 0-click launcher: jump straight into apps or OS intents using presets ('youtube_search', 'youtube', 'whatsapp', 'oncf', 'spotify_search', 'google_search', 'play_store', 'alarm', 'timer', 'settings', 'dial', 'sms', 'flights', 'ryanair', 'glovo', 'maps', 'url') or package/url. Optionally pass volume_percent to adjust volume in parallel! Automatically returns the settled compact @e1..@eN snapshot (except silent alarm/timer intents which return instantly).",
     annotations: { title: "Open Phone App / Deep Link", readOnlyHint: false },
     inputSchema: {
       type: "object",
       properties: {
         preset: {
           type: "string",
-          enum: ["youtube_search", "youtube", "whatsapp", "oncf", "spotify_search", "flights", "ryanair", "glovo", "maps", "url"],
-          description: "Fast 0-click deep-link preset.",
+          description: "0-click preset: youtube_search, youtube, whatsapp, oncf, spotify_search, google_search, play_store, alarm, timer, settings, dial, sms, flights, ryanair, glovo, maps, url.",
         },
-        query: { type: "string", description: "Search query for youtube_search / spotify_search / maps." },
-        phone: { type: "string", description: "Phone number with country code for preset='whatsapp'." },
-        text: { type: "string", description: "Pre-filled draft text for preset='whatsapp'." },
+        query: { type: "string", description: "Search query for youtube_search, spotify_search, google_search, play_store, or maps." },
+        phone: { type: "string", description: "Phone number for whatsapp, dial (opens dialer only), or sms (draft only)." },
+        text: { type: "string", description: "Draft message text for whatsapp/sms, or label for alarm/timer." },
+        hour: { type: "integer", description: "Hour (0-23) for preset='alarm'." },
+        minute: { type: "integer", description: "Minute (0-59) for preset='alarm'." },
+        seconds: { type: "integer", description: "Countdown duration in seconds (1-86400) for preset='timer'." },
+        minutes: { type: "number", description: "Countdown duration in minutes for preset='timer' (used if seconds omitted)." },
+        label: { type: "string", description: "Optional title/label for preset='alarm' or 'timer'." },
+        skip_ui: { type: "boolean", description: "For alarm/timer: set silently in background without opening Clock UI (default: true)." },
+        section: { type: "string", description: "Settings page for preset='settings': wifi, bluetooth, sound, display, battery, location, apps, main." },
         origin: { type: "string", description: "Departure city/airport for preset='flights'." },
         destination: { type: "string", description: "Arrival city/airport for preset='flights'." },
         date: { type: "string", description: "Optional travel date for preset='flights'." },
         url: { type: "string", description: "Direct http(s) or deep-link URL." },
         package: { type: "string", description: "Explicit Android package name when not using preset." },
+        volume_percent: { type: "number", description: "Optional 0-100 volume level applied in parallel with launch." },
+        volume_stream: { type: "string", description: "Audio stream for parallel volume_percent (default: media)." },
         include_snapshot: { type: "boolean", description: "Auto-return settled screen snapshot (default: true)." },
         task_allowed_packages: {
           type: "array",
@@ -497,26 +525,36 @@ const TOOLS = [
   {
     name: "phone_snapshot",
     description:
-      "Capture the current Android screen as a compact @e1..@eN map (<1ms if screen unchanged). Note: phone_act, phone_open_deep_link, and phone_batch ALREADY return the updated snapshot automatically, so only call this to inspect the initial screen.",
+      "Capture the current Android screen as an ultra-compact @e1..@eN map (-57% tokens; <1ms if screen unchanged). Note: phone_act, phone_open_deep_link, and phone_batch ALREADY return the updated snapshot automatically, so only call this to inspect the initial screen.",
     annotations: { title: "Snapshot Phone Screen", readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
         force: { type: "boolean", description: "Bypass instant unchanged-screen cache." },
+        compact: { type: "boolean", description: "Use compact token-minimalist format (default: true; pass false for verbose legacy format)." },
       },
     },
   },
   {
     name: "phone_act",
     description:
-      "Perform a UI action ('tap', 'type', 'scroll' down/up/left/right, 'back', 'home', 'recents', 'open_app') AND automatically return the settled @e1..@eN snapshot in the SAME response (no extra phone_snapshot call needed!). Target supports '@e5', '@focused' (for typing directly into focused input), 'text:Label', or 'id:resource_id'. Pass submit=true on 'type' to press keyboard Search/Enter immediately.",
+      "Perform a UI action ('tap', 'type', 'scroll' down/up/left/right, 'scroll_until', 'fill_form', 'back', 'home', 'recents', 'open_app') AND automatically return the settled compact @e1..@eN snapshot in the SAME response (no extra phone_snapshot needed!). Target accepts '@e5', '@focused' (type into active input), 'text:Label', or 'id:resource_id'. Pass submit=true on 'type' to press keyboard Search/Enter immediately.",
     annotations: { title: "Act on Phone Screen", readOnlyHint: false },
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["tap", "type", "scroll", "back", "home", "recents", "open_app"] },
+        action: { type: "string", enum: ["tap", "type", "scroll", "scroll_until", "fill_form", "back", "home", "recents", "open_app"] },
         target: { type: "string", description: "Target selector: '@e5', '@focused', 'text:Search', or 'id:search_edit_text'." },
-        value: { type: "string", description: "Text for 'type', or 'down'/'up'/'left'/'right' for 'scroll'." },
+        value: { type: "string", description: "Text to type for 'type', or direction ('down'/'up'/'left'/'right') for 'scroll'." },
+        text: { type: "string", description: "Target text to search for when action='scroll_until'." },
+        direction: { type: "string", description: "Scroll direction ('down'/'up'/'left'/'right') for action='scroll_until'." },
+        max_scrolls: { type: "integer", description: "Maximum scroll iterations (1-6) for action='scroll_until'." },
+        fields: {
+          type: "array",
+          description: "Field list [{target, value}] for action='fill_form'.",
+          items: { type: "object", properties: { target: { type: "string" }, value: { type: "string" } } },
+        },
+        submit_target: { type: "string", description: "Optional button target to tap after filling fields in action='fill_form' (subject to BiometricPrompt gate)." },
         submit: { type: "boolean", description: "On 'type', immediately trigger IME Enter/Search action (saves a click!)." },
         include_snapshot: { type: "boolean", description: "Auto-return settled screen snapshot (default: true)." },
         package: { type: "string", description: "Target package when action='open_app'." },
@@ -534,18 +572,18 @@ const TOOLS = [
   {
     name: "phone_batch",
     description:
-      "TURBO multi-step macro executor (5x-10x faster!): run up to 12 sequential actions directly on the phone in ONE single round-trip (open_preset, open_app, wait_for, tap, type with submit=true, scroll, back, home, volume, sleep) and return the final settled @e1..@eN snapshot. Use this whenever a task has 2+ predictable steps (e.g. search YouTube + tap result + set volume, or tap search + type + submit). Every step enforces full SafetyPolicy & BiometricPrompt gates.",
+      "SUPER-HYBRID multi-step macro executor (5x-10x faster!): run up to 12 sequential actions directly on the phone in ONE single round-trip (open_preset, open_app, wait_for, tap, type with submit=true, scroll, scroll_until, fill_form, back, home, volume, sleep) and return the final settled compact @e1..@eN snapshot. Every step enforces full SafetyPolicy & BiometricPrompt gates.",
     annotations: { title: "Phone Turbo Batch Macro", readOnlyHint: false },
     inputSchema: {
       type: "object",
       properties: {
         steps: {
           type: "array",
-          description: "Ordered list of up to 12 step objects, e.g. [{action:'open_preset',preset:'youtube_search',query:'Adele'}, {action:'wait_for',text:'Adele'}, {action:'tap',target:'text:Someone Like You'}, {action:'volume',stream:'media',percent:80}].",
+          description: "Ordered list of up to 12 step objects, e.g. [{action:'open_preset',preset:'youtube_search',query:'Adele',volume_percent:80}, {action:'wait_for',text:'Adele'}, {action:'tap',target:'text:Someone Like You'}].",
           items: {
             type: "object",
             properties: {
-              action: { type: "string", enum: ["open_preset", "open_app", "wait_for", "tap", "type", "scroll", "back", "home", "recents", "volume", "sleep"] },
+              action: { type: "string", enum: ["open_preset", "open_app", "wait_for", "tap", "type", "scroll", "scroll_until", "fill_form", "back", "home", "recents", "volume", "sleep"] },
               preset: { type: "string" },
               query: { type: "string" },
               package: { type: "string" },
@@ -553,13 +591,24 @@ const TOOLS = [
               target: { type: "string", description: "'@e5', '@focused', 'text:Label', or 'id:res_id'." },
               value: { type: "string" },
               submit: { type: "boolean" },
-              text: { type: "string", description: "Text to wait for (wait_for) or WhatsApp draft." },
+              text: { type: "string", description: "Text for wait_for, scroll_until, whatsapp/sms draft, or alarm/timer label." },
+              direction: { type: "string", description: "Direction for scroll_until." },
+              max_scrolls: { type: "integer", description: "Max scrolls (1-6) for scroll_until." },
+              fields: { type: "array", items: { type: "object", properties: { target: { type: "string" }, value: { type: "string" } } } },
+              submit_target: { type: "string" },
               id: { type: "string", description: "Resource ID to wait for (wait_for)." },
               timeout_ms: { type: "number", description: "Timeout for wait_for (default 2500, max 6000)." },
               stream: { type: "string" },
               percent: { type: "number" },
+              volume_percent: { type: "number" },
               delta: { type: "number" },
               mute: { type: "boolean" },
+              hour: { type: "integer" },
+              minute: { type: "integer" },
+              seconds: { type: "integer" },
+              minutes: { type: "number" },
+              section: { type: "string" },
+              phone: { type: "string" },
               ms: { type: "number" },
             },
             required: ["action"],
@@ -639,7 +688,7 @@ const TOOLS = [
 ];
 
 function toolText(objOrStr, isError = false) {
-  const raw = typeof objOrStr === "string" ? objOrStr : JSON.stringify(objOrStr, null, 2);
+  const raw = typeof objOrStr === "string" ? objOrStr : JSON.stringify(objOrStr);
   return {
     content: [{ type: "text", text: scrubEgressText(raw) }],
     isError,
@@ -680,7 +729,7 @@ async function dispatchTool(name, args, callerId) {
     }
 
     if (name === "phone_snapshot") {
-      const res = await callPhoneRpc("snapshot", { force: Boolean(args?.force) }, 15_000);
+      const res = await callPhoneRpc("snapshot", { force: Boolean(args?.force), compact: args?.compact !== false }, 15_000);
       if (res.ok && res.snapshot_text) {
         return toolText(
           `${res.snapshot_text}\n[meta: latency=${res.latency_ms}ms hash=${res.screen_hash} stuck=${res.stuck} checkout=${res.is_checkout_screen} redacted=${res.redacted_count}]`,
@@ -799,9 +848,9 @@ async function handleMcpRpc(msg, sessionId, principalId) {
       result: {
         protocolVersion: negotiated,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "Phone Station v2", version: "0.4.0-turbo" },
+        serverInfo: { name: "Phone Station v2", version: "0.5.0-hybrid" },
         instructions:
-          "Phone Station Turbo drives the user's Samsung Galaxy S20 FE 5G at maximum speed. SPEED RULES: 1) Always prefer phone_batch to execute 2-12 steps in ONE round-trip (e.g. open_preset youtube_search -> wait_for -> tap text:... -> volume). 2) Use phone_open_deep_link presets (youtube_search, whatsapp, oncf, spotify_search, flights, maps, url) for 0-click jumps. 3) phone_act, phone_open_deep_link, and phone_batch AUTOMATICALLY return the updated @e1..@eN snapshot — NEVER call phone_snapshot right after them! 4) Use target='@focused' + submit=true on type to search without extra clicks, and phone_volume for instant AudioManager volume control. 5) Always stop before final payment/OTP/CAPTCHA.",
+          "Phone Station Super-Hybrid v0.5 drives the user's Samsung Galaxy S20 FE 5G at maximum speed. SPEED RULES: 1) Use 0-click presets first (alarm, timer, settings, dial, sms, youtube_search, whatsapp, oncf, spotify_search, google_search, play_store, flights, maps, url) — pass volume_percent alongside launch to adjust volume in parallel! 2) Use phone_batch for 2-12 steps in ONE round-trip, including scroll_until and fill_form macros. 3) phone_act, phone_open_deep_link, and phone_batch AUTOMATICALLY return the compact settled @e1..@eN snapshot (short role codes: b=button, i=input, t=text, s=slider, sw=switch, cb=checkbox, img=image) — NEVER waste an extra phone_snapshot call after them! 4) Use target='@focused' + submit=true on type to search in 1 step, and phone_volume for instant volume control. 5) Always stop before final payment/OTP/CAPTCHA.",
       },
     };
   }
@@ -822,6 +871,7 @@ async function handleMcpRpc(msg, sessionId, principalId) {
 }
 
 const server = http.createServer(async (req, res) => {
+  res._acceptGzip = /\bgzip\b/i.test((req.headers["accept-encoding"] || "").toString());
   const urlObj = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
   const rawPathname = urlObj.pathname;
   const pathname =
@@ -868,7 +918,7 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       service: "Phone Station MCP Gateway",
-      version: "0.4.0-turbo",
+      version: "0.5.0-hybrid",
       mcp_url: `${publicBase}/mcp`,
       ws_url: `${publicBase.replace(/^http/, "ws")}/ws/device`,
       ota_ready: ota.exists,

@@ -214,7 +214,8 @@ class LocalHttpServer(
         val svc = StationAccessibilityService.instance.get()
             ?: return 503 to JSONObject().put("ok", false).put("error_code", "ERR_A11Y_DISCONNECTED").put("error", "StationAccessibilityService is not enabled/bound.")
         val force = req.optBoolean("force", false)
-        val snap = svc.captureSnapshot(forceRefresh = force)
+        val compact = req.optBoolean("compact", true)
+        val snap = svc.captureSnapshot(forceRefresh = force, compact = compact)
         val json = snap.toJson().apply {
             put("stuck_count", svc.stuckCount())
             put("stuck", svc.stuckCount() >= 2)
@@ -232,8 +233,14 @@ class LocalHttpServer(
         } else {
             DeepLinkRouter.openAppOrDeepLink(context, req.optString("package", ""), req.optString("url", ""), allowed)
         }
-        if (res.optBoolean("ok", false) && req.optBoolean("include_snapshot", true) && svc != null) {
-            svc.attachSettledSnapshot(res, beforeSeq, maxWaitMs = 900L, settleMs = 120L)
+        if (res.optBoolean("ok", false) && svc != null) {
+            svc.invalidateSnapshot()
+            val skipUiWait = res.optBoolean("skip_ui_wait", false)
+            if (!skipUiWait && req.optBoolean("include_snapshot", true)) {
+                val pkg = res.optString("package", "")
+                val (mw, sw) = StationAccessibilityService.settleProfileFor("open_preset", pkg)
+                svc.attachSettledSnapshot(res, beforeSeq, maxWaitMs = mw, settleMs = sw, expectPackage = pkg)
+            }
         }
         return status to res
     }
@@ -263,6 +270,31 @@ class LocalHttpServer(
         val action = req.optString("action", "")
         val allowed = parseAllowedPackages(req)
         val includeSnap = req.optBoolean("include_snapshot", true)
+        if (action.equals("scroll_until", true)) {
+            val res = svc.runScrollUntil(
+                text = req.optString("text", req.optString("value", "")),
+                direction = req.optString("direction", "down"),
+                maxScrolls = req.optInt("max_scrolls", 5),
+                taskAllowedPackages = allowed
+            )
+            if (includeSnap && res.optBoolean("ok", false)) {
+                svc.attachSettledSnapshot(res, svc.currentUiSeq(), maxWaitMs = 120L, settleMs = 40L)
+            }
+            return (if (res.optBoolean("ok", false)) 200 else 422) to res
+        }
+        if (action.equals("fill_form", true)) {
+            val fields = req.optJSONArray("fields") ?: org.json.JSONArray()
+            val res = svc.runFillForm(
+                fields = fields,
+                submitTarget = req.optString("submit_target", "").takeIf { it.isNotEmpty() },
+                taskAllowedPackages = allowed,
+                interactiveBiometric = req.optBoolean("interactive_biometric", true)
+            )
+            if (includeSnap && res.optBoolean("ok", false)) {
+                svc.attachSettledSnapshot(res, svc.currentUiSeq(), maxWaitMs = 350L, settleMs = 85L)
+            }
+            return (if (res.optBoolean("ok", false)) 200 else 422) to res
+        }
         if (action.equals("open_app", true)) {
             val beforeSeq = svc.currentUiSeq()
             val (code, res) = DeepLinkRouter.openAppOrDeepLink(
@@ -271,8 +303,13 @@ class LocalHttpServer(
                 deepLink = req.optString("url", ""),
                 taskAllowedPackages = allowed
             )
-            if (res.optBoolean("ok", false) && includeSnap) {
-                svc.attachSettledSnapshot(res, beforeSeq, maxWaitMs = 900L, settleMs = 120L)
+            if (res.optBoolean("ok", false)) {
+                svc.invalidateSnapshot()
+                if (includeSnap) {
+                    val pkg = res.optString("package", "")
+                    val (mw, sw) = StationAccessibilityService.settleProfileFor("open_app", pkg)
+                    svc.attachSettledSnapshot(res, beforeSeq, maxWaitMs = mw, settleMs = sw, expectPackage = pkg)
+                }
             }
             return code to res
         }

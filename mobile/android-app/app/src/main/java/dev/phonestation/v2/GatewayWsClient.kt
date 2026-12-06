@@ -27,6 +27,80 @@ class GatewayWsClient(
         const val DEFAULT_PERMANENT_WSS = "wss://jazolino.taile2f93c.ts.net/phone-station/ws/device"
         private const val PING_INTERVAL_MS = 15_000L
         private const val ZOMBIE_DEADLINE_MS = 38_000L
+        private const val DEFAULT_TX_BUF_BYTES = 16 * 1024
+        private const val SHRINK_TX_BUF_THRESHOLD = 64 * 1024
+
+        /** Zero-copy RFC 6455 masked frame encoder using 4-byte-chunked XOR. Returns total bytes written into dst. */
+        fun encodeMaskedFrame(
+            opcode: Int,
+            payload: ByteArray,
+            maskInt: Int,
+            dst: ByteArray
+        ): Int {
+            val len = payload.size
+            var off = 0
+            dst[off++] = (0x80 or (opcode and 0x0F)).toByte()
+            when {
+                len <= 125 -> dst[off++] = (0x80 or len).toByte()
+                len <= 65535 -> {
+                    dst[off++] = (0x80 or 126).toByte()
+                    dst[off++] = ((len ushr 8) and 0xFF).toByte()
+                    dst[off++] = (len and 0xFF).toByte()
+                }
+                else -> {
+                    dst[off++] = (0x80 or 127).toByte()
+                    val len64 = len.toLong()
+                    for (shift in 56 downTo 0 step 8) {
+                        dst[off++] = ((len64 ushr shift) and 0xFFL).toByte()
+                    }
+                }
+            }
+            val m0 = (maskInt ushr 24) and 0xFF
+            val m1 = (maskInt ushr 16) and 0xFF
+            val m2 = (maskInt ushr 8) and 0xFF
+            val m3 = maskInt and 0xFF
+            dst[off++] = m0.toByte()
+            dst[off++] = m1.toByte()
+            dst[off++] = m2.toByte()
+            dst[off++] = m3.toByte()
+
+            var i = 0
+            val fastLimit = len and 3.inv()
+            while (i < fastLimit) {
+                dst[off++] = (payload[i].toInt() xor m0).toByte()
+                dst[off++] = (payload[i + 1].toInt() xor m1).toByte()
+                dst[off++] = (payload[i + 2].toInt() xor m2).toByte()
+                dst[off++] = (payload[i + 3].toInt() xor m3).toByte()
+                i += 4
+            }
+            while (i < len) {
+                val mb = when (i and 3) { 0 -> m0; 1 -> m1; 2 -> m2; else -> m3 }
+                dst[off++] = (payload[i].toInt() xor mb).toByte()
+                i++
+            }
+            return off
+        }
+
+        fun unmaskInPlace(data: ByteArray, maskKey: ByteArray) {
+            val m0 = maskKey[0].toInt() and 0xFF
+            val m1 = maskKey[1].toInt() and 0xFF
+            val m2 = maskKey[2].toInt() and 0xFF
+            val m3 = maskKey[3].toInt() and 0xFF
+            val len = data.size
+            var i = 0
+            val fastLimit = len and 3.inv()
+            while (i < fastLimit) {
+                data[i] = (data[i].toInt() xor m0).toByte()
+                data[i + 1] = (data[i + 1].toInt() xor m1).toByte()
+                data[i + 2] = (data[i + 2].toInt() xor m2).toByte()
+                data[i + 3] = (data[i + 3].toInt() xor m3).toByte()
+                i += 4
+            }
+            while (i < len) {
+                data[i] = (data[i].toInt() xor (maskKey[i and 3].toInt() and 0xFF)).toByte()
+                i++
+            }
+        }
     }
 
     private val running = AtomicBoolean(false)
@@ -223,41 +297,32 @@ class GatewayWsClient(
         lastError = ""
 
         val writeLock = Any()
+        var txBuf = ByteArray(DEFAULT_TX_BUF_BYTES)
         fun sendFrame(opcode: Int, payload: ByteArray) {
             synchronized(writeLock) {
-                val frame = ByteArrayOutputStream(payload.size + 14)
-                frame.write(0x80 or (opcode and 0x0F))
-                val len = payload.size
-                when {
-                    len <= 125 -> frame.write(0x80 or len)
-                    len <= 65535 -> {
-                        frame.write(0x80 or 126)
-                        frame.write((len shr 8) and 0xFF)
-                        frame.write(len and 0xFF)
-                    }
-                    else -> {
-                        frame.write(0x80 or 127)
-                        for (shift in 56 downTo 0 step 8) {
-                            frame.write(((len.toLong() ushr shift) and 0xFF).toInt())
-                        }
-                    }
+                val needed = payload.size + 14
+                val buf = if (needed <= txBuf.size) {
+                    txBuf
+                } else {
+                    val grown = ByteArray(needed)
+                    if (needed <= SHRINK_TX_BUF_THRESHOLD) txBuf = grown
+                    grown
                 }
-                val mask = ByteArray(4).also { rng.nextBytes(it) }
-                frame.write(mask)
-                for (i in payload.indices) {
-                    frame.write(payload[i].toInt() xor mask[i and 3].toInt())
-                }
-                out.write(frame.toByteArray())
+                val total = encodeMaskedFrame(opcode, payload, rng.nextInt(), buf)
+                out.write(buf, 0, total)
                 out.flush()
             }
         }
 
+        val verName = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.5.0-hybrid"
+        } catch (_: Exception) { "0.5.0-hybrid" }
         val hello = JSONObject()
             .put("type", "hello")
             .put("device_id", "SM-G781B-RFCR708JM5A")
             .put("model", "Samsung Galaxy S20 FE 5G")
             .put("android", "13 (API 33)")
-            .put("version", "0.3.0-selfheal")
+            .put("version", verName)
         sendFrame(0x1, hello.toString().toByteArray(Charsets.UTF_8))
 
         // Active Ping + Pong Deadline Watchdog thread
@@ -303,7 +368,7 @@ class GatewayWsClient(
                 val data = ByteArray(len.toInt())
                 readExact(inp, data)
                 if (maskKey != null) {
-                    for (i in data.indices) data[i] = (data[i].toInt() xor maskKey[i and 3].toInt()).toByte()
+                    unmaskInPlace(data, maskKey)
                 }
 
                 when (opcode) {
