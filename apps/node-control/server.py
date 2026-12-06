@@ -957,8 +957,9 @@ def watchdog_loop() -> None:
             _WATCHDOG_STATE["last_tick_ts"] = time.time()
             services, meta = probe_all_services()
 
-            # 1. Auto-refocus Brave if backgrounded > 60s while unlocked (respects Google Flow Chrome grace window)
-            in_flow_grace = time.time() < _WATCHDOG_STATE.get("flow_grace_until", 0.0)
+            # 1. Auto-refocus Brave ONLY when phone drifted to idle/launcher/systemui (never hijack active Chrome/Flow!)
+            fg_pkg = meta["fg_pkg"] or ""
+            in_flow_grace = (time.time() < _WATCHDOG_STATE.get("flow_grace_until", 0.0)) or (fg_pkg == "com.android.chrome")
             if guards.get("auto_refocus_brave") and not in_flow_grace and meta["ps_ok"] and meta["a11y_ok"] and not meta["dev_locked"] and meta["screen_on"]:
                 if not meta["brave_focused"]:
                     if _WATCHDOG_STATE["brave_bg_since"] == 0.0:
