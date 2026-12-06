@@ -385,7 +385,7 @@ class TestNodeControlBlock1(unittest.TestCase):
             saved = block4_comments.save_auto_config({"sweep_interval_sec": 30, "max_per_sweep": 10, "min_score": 20})
             self.assertEqual(saved["sweep_interval_sec"], 360)  # anti-ban min 6 min
             self.assertEqual(saved["max_per_sweep"], 2)         # anti-ban max 2
-            self.assertEqual(saved["min_score"], 70)            # hot min 70
+            self.assertEqual(saved["min_score"], 45)            # v2.9 min 45 (covers warm/friendly replies)
         finally:
             block4_comments.AUTO_CFG_FILE = orig_b4_cfg
 

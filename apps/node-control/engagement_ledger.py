@@ -1,0 +1,1457 @@
+#!/usr/bin/env python3
+"""
+engagement_ledger.py — Durable Idempotency & Write-Ahead Intent Ledger (v2.9.0)
+
+Deep module backed by SQLite (same WAL DB as block3_closer.STATE_DB) providing:
+  - Deterministic Unicode-normalized actor/post/inbound idempotency keys
+  - Atomic BEGIN IMMEDIATE write-ahead intent locking ('sending' before send)
+  - Fail-closed permanent blocks ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+  - One-time historical backfill from brave_sends (verified=1)
+  - Boot-time stale 'sending' sweep -> 'unconfirmed_locked'
+  - Operator review actions ('lock_never', 'unlock', 'mark_confirmed')
+  - Per-account Engagement Overview & Agent Effort Log traces
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+import unicodedata
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+import pages_registry
+
+DEFAULT_DB_PATH = Path(
+    os.environ.get(
+        "BRAVE_STATE_DB",
+        str(Path.home() / "rootation-sofia" / "brave_transport.db"),
+    )
+)
+
+PERMANENT_LOCK_STATUSES = ("sending", "replied", "unconfirmed_locked", "locked_never")
+_PRUNE_INTERVAL_SEC = 300.0
+
+_LEDGER_LOCK = threading.RLock()
+_INIT_PATHS: set[str] = set()
+_LAST_PRUNE_TS: float = 0.0
+
+
+# ---------------------------------------------------------------------------
+# Pure normalization helpers
+# ---------------------------------------------------------------------------
+
+def _strip_noise_and_fold(text: str) -> str:
+    s = str(text or "").replace("\u200b", "").replace("\ufeff", "")
+    s = "".join(
+        ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch)
+    )
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def normalize_actor(name: str) -> str:
+    """Normalize an actor display name for deterministic cross-sweep matching."""
+    s = _strip_noise_and_fold(name)
+    s = re.sub(r"[\s]*(?:\.{2,}|…)+$", "", s).strip()
+    return s.lower()
+
+
+def normalize_post_key(title: str) -> str:
+    """Normalize a post/Reel title to its first 64 canonical chars ('' for DMs)."""
+    s = _strip_noise_and_fold(title)
+    s = re.sub(r"[\s]*(?:\.{2,}|…)+$", "", s).strip()
+    return s.lower()[:64]
+
+
+def hash_inbound(text: str) -> str:
+    """Return sha256[:16] of normalized inbound text[:120], or '' if empty."""
+    norm = _strip_noise_and_fold(text).lower()[:120]
+    if not norm:
+        return ""
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
+def make_idem_key(
+    asset_id: str,
+    channel: str,
+    actor_name: str,
+    post_key: str = "",
+    inbound_text: str = "",
+) -> str:
+    """Build deterministic 32-char sha256 idempotency key for an engagement item."""
+    aid = str(asset_id or "").strip()
+    ch = str(channel or "").strip().lower()
+    act = normalize_actor(actor_name)
+    ihash = hash_inbound(inbound_text)
+    if ch == "direct_dm":
+        raw = f"{aid}|direct_dm|{act}|{ihash}"
+    else:
+        pkey = normalize_post_key(post_key)
+        raw = f"{aid}|{ch}|{act}|{pkey}|{ihash}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers & DB initialization
+# ---------------------------------------------------------------------------
+
+def _resolve_db_path(db_path: Path | None = None) -> Path:
+    return Path(db_path) if db_path is not None else Path(DEFAULT_DB_PATH)
+
+
+def _asset_to_page_map() -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    try:
+        for pg in pages_registry.load_pages():
+            aid = str(pg.get("asset_id") or "").strip()
+            pk = str(pg.get("page_key") or "").strip().lower()
+            if aid and pk:
+                mapping[aid] = pk
+    except Exception:
+        pass
+    return mapping
+
+
+def _resolve_page_key(asset_id: str, explicit_page_key: str = "") -> str:
+    pk = (explicit_page_key or "").strip().lower()
+    if pk:
+        return pk
+    aid = str(asset_id or "").strip()
+    if aid:
+        return _asset_to_page_map().get(aid, "unknown")
+    return "unknown"
+
+
+@contextmanager
+def _immediate_tx(conn: sqlite3.Connection) -> Iterator[None]:
+    """Run an atomic BEGIN IMMEDIATE transaction regardless of connection isolation_level."""
+    prev_iso = conn.isolation_level
+    if conn.in_transaction:
+        conn.commit()
+    conn.isolation_level = None
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        yield
+        conn.execute("COMMIT;")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK;")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.isolation_level = prev_iso
+
+
+def seed_from_brave_sends(conn: sqlite3.Connection) -> int:
+    """Backfill historical verified=1 brave_sends rows into engagement_items (idempotent)."""
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='brave_sends'"
+    ).fetchone()
+    if not has_table:
+        return 0
+
+    aid_map = _asset_to_page_map()
+    rows = conn.execute(
+        "SELECT ts, kind, asset_id, buyer_name, reply_text "
+        "FROM brave_sends WHERE verified = 1 ORDER BY id ASC"
+    ).fetchall()
+
+    inserted = 0
+    now = time.time()
+    for row in rows:
+        ts = float(row[0] or now)
+        ch = str(row[1] or "").strip().lower()
+        aid = str(row[2] or "").strip()
+        actor = str(row[3] or "").strip()
+        reply = str(row[4] or "")
+        if not ch or not actor:
+            continue
+        act_norm = normalize_actor(actor)
+        idem = make_idem_key(aid, ch, actor, post_key="", inbound_text="")
+        pk = aid_map.get(aid, "unknown")
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO engagement_items(
+                idem_key, page_key, asset_id, channel, actor_name, actor_norm,
+                post_key, post_title, inbound_text, inbound_hash,
+                outbound_text, draft_text, score, tier, status, reason,
+                attempt_count, locked_by, first_seen_ts, last_attempt_ts,
+                replied_ts, updated_ts
+            ) VALUES (?, ?, ?, ?, ?, ?, '', '', '', '', ?, '', 0, '',
+                      'replied', 'Migrated from historical brave_sends',
+                      1, 'migrated', ?, ?, ?, ?)
+            """,
+            (idem, pk, aid, ch, actor, act_norm, reply, ts, ts, ts, ts),
+        )
+        if cur.rowcount and cur.rowcount > 0:
+            inserted += cur.rowcount
+    return inserted
+
+
+def init_ledger_db(db_path: Path | None = None) -> sqlite3.Connection:
+    """Initialize engagement_items and engagement_attempts tables, indexes, and historical backfill."""
+    p = _resolve_db_path(db_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    resolved = str(p.resolve())
+    with _LEDGER_LOCK:
+        need_init = (
+            (resolved not in _INIT_PATHS)
+            or (not p.exists())
+            or (p.stat().st_size == 0)
+        )
+        conn = sqlite3.connect(str(p), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000;")
+        if need_init:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS engagement_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    idem_key TEXT NOT NULL UNIQUE,
+                    page_key TEXT NOT NULL,
+                    asset_id TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    actor_name TEXT NOT NULL,
+                    actor_norm TEXT NOT NULL,
+                    post_key TEXT NOT NULL DEFAULT '',
+                    post_title TEXT NOT NULL DEFAULT '',
+                    inbound_text TEXT NOT NULL DEFAULT '',
+                    inbound_hash TEXT NOT NULL DEFAULT '',
+                    outbound_text TEXT NOT NULL DEFAULT '',
+                    draft_text TEXT NOT NULL DEFAULT '',
+                    score INTEGER NOT NULL DEFAULT 0,
+                    tier TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'waiting',
+                    reason TEXT NOT NULL DEFAULT '',
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    locked_by TEXT NOT NULL DEFAULT '',
+                    first_seen_ts REAL NOT NULL,
+                    last_attempt_ts REAL NOT NULL DEFAULT 0,
+                    replied_ts REAL NOT NULL DEFAULT 0,
+                    updated_ts REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_engagement_items_actor
+                    ON engagement_items(asset_id, channel, actor_norm, post_key);
+                CREATE INDEX IF NOT EXISTS idx_engagement_items_queue
+                    ON engagement_items(page_key, channel, status, updated_ts DESC);
+
+                CREATE TABLE IF NOT EXISTS engagement_attempts (
+                    attempt_id TEXT PRIMARY KEY,
+                    item_id INTEGER NOT NULL,
+                    idem_key TEXT NOT NULL,
+                    page_key TEXT NOT NULL,
+                    asset_id TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    actor_name TEXT NOT NULL,
+                    post_title TEXT NOT NULL DEFAULT '',
+                    sweep_id TEXT NOT NULL DEFAULT '',
+                    trigger TEXT NOT NULL DEFAULT 'auto',
+                    outcome TEXT NOT NULL,
+                    error_code TEXT NOT NULL DEFAULT '',
+                    total_ms REAL NOT NULL DEFAULT 0,
+                    steps_json TEXT NOT NULL DEFAULT '[]',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_engagement_attempts_page
+                    ON engagement_attempts(page_key, channel, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_engagement_attempts_item
+                    ON engagement_attempts(item_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS ledger_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                """
+            )
+            has_brave = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='brave_sends'"
+            ).fetchone()
+            seeded = conn.execute(
+                "SELECT value FROM ledger_meta WHERE key='brave_sends_seeded'"
+            ).fetchone()
+            if has_brave and not seeded:
+                seed_from_brave_sends(conn)
+                conn.execute(
+                    "INSERT OR REPLACE INTO ledger_meta(key, value) VALUES ('brave_sends_seeded', ?)",
+                    (str(time.time()),),
+                )
+            conn.commit()
+            _INIT_PATHS.add(resolved)
+    return conn
+
+
+def _prune_attempts_conn(
+    conn: sqlite3.Connection,
+    *,
+    max_age_days: float = 14.0,
+    keep_latest: int = 2000,
+) -> int:
+    cutoff = time.time() - max(0.0, float(max_age_days)) * 86400.0
+    cur = conn.execute(
+        """
+        DELETE FROM engagement_attempts
+        WHERE created_at < ?
+          AND attempt_id NOT IN (
+              SELECT attempt_id FROM engagement_attempts
+              ORDER BY created_at DESC
+              LIMIT ?
+          )
+        """,
+        (cutoff, max(0, int(keep_latest))),
+    )
+    return int(cur.rowcount or 0)
+
+
+def prune_old_attempts(
+    *,
+    max_age_days: float = 14.0,
+    keep_latest: int = 2000,
+    db_path: Path | None = None,
+) -> int:
+    """Prune engagement_attempts older than max_age_days while preserving the latest keep_latest rows."""
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                return _prune_attempts_conn(
+                    conn,
+                    max_age_days=max_age_days,
+                    keep_latest=keep_latest,
+                )
+        finally:
+            conn.close()
+
+
+def _maybe_prune_attempts(conn: sqlite3.Connection) -> None:
+    global _LAST_PRUNE_TS
+    now = time.time()
+    if (now - _LAST_PRUNE_TS) < _PRUNE_INTERVAL_SEC:
+        return
+    _LAST_PRUNE_TS = now
+    _prune_attempts_conn(conn)
+
+
+# ---------------------------------------------------------------------------
+# Idempotency & Write-Ahead Intent Protocol
+# ---------------------------------------------------------------------------
+
+def _check_blocked_conn(
+    conn: sqlite3.Connection,
+    asset_id: str,
+    channel: str,
+    actor_name: str,
+    *,
+    post_key: str = "",
+    inbound_text: str = "",
+) -> tuple[bool, str, int]:
+    aid = str(asset_id or "").strip()
+    ch = str(channel or "").strip().lower()
+    act_norm = normalize_actor(actor_name)
+    pkey = "" if ch == "direct_dm" else normalize_post_key(post_key)
+    idem = make_idem_key(aid, ch, actor_name, post_key=pkey, inbound_text=inbound_text)
+
+    # Match 1: exact idem_key in a permanently blocking state
+    row = conn.execute(
+        """
+        SELECT id, status, reason FROM engagement_items
+        WHERE idem_key = ?
+          AND status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+        LIMIT 1
+        """,
+        (idem,),
+    ).fetchone()
+    if row:
+        return True, f"Permanent lock ({row['status']}): {row['reason']}", int(row["id"])
+
+    if ch in ("public_comment", "c2dm"):
+        # Match 2: same (asset_id, channel, actor_norm) and same post_key OR migrated post_key='' OR locked_never
+        row2 = conn.execute(
+            """
+            SELECT id, status, reason FROM engagement_items
+            WHERE asset_id = ?
+              AND channel = ?
+              AND actor_norm = ?
+              AND status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+              AND (post_key = ? OR post_key = '' OR status = 'locked_never')
+            ORDER BY CASE status
+                WHEN 'locked_never' THEN 0
+                WHEN 'sending' THEN 1
+                WHEN 'unconfirmed_locked' THEN 2
+                ELSE 3
+            END, updated_ts DESC
+            LIMIT 1
+            """,
+            (aid, ch, act_norm, pkey),
+        ).fetchone()
+        if row2:
+            return True, f"Permanent lock ({row2['status']}): {row2['reason']}", int(row2["id"])
+    elif ch == "direct_dm":
+        # Match 3: exact idem_key (already checked) OR active/locked thread status
+        row3 = conn.execute(
+            """
+            SELECT id, status, reason FROM engagement_items
+            WHERE asset_id = ?
+              AND channel = 'direct_dm'
+              AND actor_norm = ?
+              AND status IN ('sending', 'unconfirmed_locked', 'locked_never')
+            ORDER BY CASE status
+                WHEN 'locked_never' THEN 0
+                WHEN 'sending' THEN 1
+                ELSE 2
+            END, updated_ts DESC
+            LIMIT 1
+            """,
+            (aid, act_norm),
+        ).fetchone()
+        if row3:
+            return True, f"Permanent lock ({row3['status']}): {row3['reason']}", int(row3["id"])
+
+    # Special c2dm guard: no 'Send message' button on same post prevents infinite loops (e.g., Elvia Ruiz)
+    if ch == "c2dm":
+        skip_rows = conn.execute(
+            """
+            SELECT id, reason FROM engagement_items
+            WHERE asset_id = ?
+              AND channel = 'c2dm'
+              AND actor_norm = ?
+              AND post_key = ?
+              AND status = 'skipped'
+            ORDER BY updated_ts DESC
+            LIMIT 5
+            """,
+            (aid, act_norm, pkey),
+        ).fetchall()
+        for sr in skip_rows:
+            if "no 'send message'" in str(sr["reason"] or "").lower():
+                return True, "Previously skipped: no Send message button on post", int(sr["id"])
+
+    return False, "", 0
+
+
+def is_permanently_blocked(
+    asset_id: str,
+    channel: str,
+    actor_name: str,
+    *,
+    post_key: str = "",
+    inbound_text: str = "",
+    db_path: Path | None = None,
+) -> tuple[bool, str]:
+    """Return (blocked, reason) if actor/post/message is locked against sending."""
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            blocked, reason, _ = _check_blocked_conn(
+                conn,
+                asset_id,
+                channel,
+                actor_name,
+                post_key=post_key,
+                inbound_text=inbound_text,
+            )
+            return blocked, reason
+        finally:
+            conn.close()
+
+
+def begin_send_intent(
+    *,
+    page_key: str,
+    asset_id: str,
+    channel: str,
+    actor_name: str,
+    post_title: str = "",
+    inbound_text: str = "",
+    draft_text: str = "",
+    score: int = 0,
+    tier: str = "",
+    sweep_id: str = "",
+    trigger: str = "auto",
+    steps: list[dict[str, Any]] | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Atomically acquire a write-ahead 'sending' lock before performing any UI send."""
+    ch = str(channel or "").strip().lower()
+    aid = str(asset_id or "").strip()
+    pk = _resolve_page_key(aid, page_key)
+    actor = str(actor_name or "").strip()
+    act_norm = normalize_actor(actor)
+    ptitle = "" if ch == "direct_dm" else str(post_title or "").strip()
+    pkey = "" if ch == "direct_dm" else normalize_post_key(ptitle)
+    inb = str(inbound_text or "").strip()
+    ihash = hash_inbound(inb)
+    idem = make_idem_key(aid, ch, actor, post_key=pkey, inbound_text=inb)
+    steps_json = json.dumps(steps or [], ensure_ascii=False)
+    now = time.time()
+
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                blocked, block_reason, matched_id = _check_blocked_conn(
+                    conn,
+                    aid,
+                    ch,
+                    actor,
+                    post_key=pkey,
+                    inbound_text=inb,
+                )
+                if blocked:
+                    att_id = f"att_{int(now * 1000)}_{uuid.uuid4().hex[:8]}"
+                    conn.execute(
+                        """
+                        INSERT INTO engagement_attempts(
+                            attempt_id, item_id, idem_key, page_key, asset_id,
+                            channel, actor_name, post_title, sweep_id, trigger,
+                            outcome, error_code, total_ms, steps_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'blocked_duplicate', 'DUPLICATE_LOCKED', 0, ?, ?)
+                        """,
+                        (
+                            att_id,
+                            matched_id,
+                            idem,
+                            pk,
+                            aid,
+                            ch,
+                            actor,
+                            ptitle,
+                            str(sweep_id or ""),
+                            str(trigger or "auto"),
+                            steps_json,
+                            now,
+                        ),
+                    )
+                    return {
+                        "allowed": False,
+                        "reason": block_reason,
+                        "item_id": matched_id,
+                        "attempt_id": "",
+                    }
+
+                conn.execute(
+                    """
+                    INSERT INTO engagement_items(
+                        idem_key, page_key, asset_id, channel, actor_name, actor_norm,
+                        post_key, post_title, inbound_text, inbound_hash,
+                        outbound_text, draft_text, score, tier, status, reason,
+                        attempt_count, locked_by, first_seen_ts, last_attempt_ts,
+                        replied_ts, updated_ts
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 'sending',
+                              'Send intent locked', 1, '', ?, ?, 0, ?)
+                    ON CONFLICT(idem_key) DO UPDATE SET
+                        page_key = excluded.page_key,
+                        asset_id = excluded.asset_id,
+                        actor_name = excluded.actor_name,
+                        actor_norm = excluded.actor_norm,
+                        post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE engagement_items.post_key END,
+                        post_title = CASE WHEN excluded.post_title != '' THEN excluded.post_title ELSE engagement_items.post_title END,
+                        inbound_text = CASE WHEN excluded.inbound_text != '' THEN excluded.inbound_text ELSE engagement_items.inbound_text END,
+                        inbound_hash = CASE WHEN excluded.inbound_hash != '' THEN excluded.inbound_hash ELSE engagement_items.inbound_hash END,
+                        draft_text = excluded.draft_text,
+                        score = CASE WHEN excluded.score > 0 THEN excluded.score ELSE engagement_items.score END,
+                        tier = CASE WHEN excluded.tier != '' THEN excluded.tier ELSE engagement_items.tier END,
+                        status = 'sending',
+                        reason = 'Send intent locked',
+                        attempt_count = engagement_items.attempt_count + 1,
+                        locked_by = '',
+                        last_attempt_ts = excluded.last_attempt_ts,
+                        updated_ts = excluded.updated_ts
+                    """,
+                    (
+                        idem,
+                        pk,
+                        aid,
+                        ch,
+                        actor,
+                        act_norm,
+                        pkey,
+                        ptitle,
+                        inb,
+                        ihash,
+                        str(draft_text or ""),
+                        int(score or 0),
+                        str(tier or ""),
+                        now,
+                        now,
+                        now,
+                    ),
+                )
+                item_row = conn.execute(
+                    "SELECT id FROM engagement_items WHERE idem_key = ?",
+                    (idem,),
+                ).fetchone()
+                item_id = int(item_row["id"])
+                attempt_id = f"att_{int(now * 1000)}_{uuid.uuid4().hex[:8]}"
+                conn.execute(
+                    """
+                    INSERT INTO engagement_attempts(
+                        attempt_id, item_id, idem_key, page_key, asset_id,
+                        channel, actor_name, post_title, sweep_id, trigger,
+                        outcome, error_code, total_ms, steps_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending', '', 0, ?, ?)
+                    """,
+                    (
+                        attempt_id,
+                        item_id,
+                        idem,
+                        pk,
+                        aid,
+                        ch,
+                        actor,
+                        ptitle,
+                        str(sweep_id or ""),
+                        str(trigger or "auto"),
+                        steps_json,
+                        now,
+                    ),
+                )
+            return {
+                "allowed": True,
+                "reason": "OK",
+                "item_id": item_id,
+                "attempt_id": attempt_id,
+                "idem_key": idem,
+            }
+        finally:
+            conn.close()
+
+
+def finalize_send_confirmed(
+    item_id: int,
+    attempt_id: str,
+    *,
+    outbound_text: str,
+    steps: list[dict[str, Any]] | None = None,
+    total_ms: float = 0.0,
+    db_path: Path | None = None,
+) -> None:
+    """Mark an in-flight send as confirmed delivered ('replied')."""
+    now = time.time()
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                conn.execute(
+                    """
+                    UPDATE engagement_items
+                    SET status = 'replied',
+                        outbound_text = ?,
+                        replied_ts = ?,
+                        reason = 'Confirmed delivered',
+                        locked_by = '',
+                        updated_ts = ?
+                    WHERE id = ?
+                    """,
+                    (str(outbound_text or ""), now, now, int(item_id)),
+                )
+                if steps is not None:
+                    conn.execute(
+                        """
+                        UPDATE engagement_attempts
+                        SET outcome = 'replied',
+                            error_code = '',
+                            total_ms = ?,
+                            steps_json = ?
+                        WHERE attempt_id = ?
+                        """,
+                        (float(total_ms or 0.0), json.dumps(steps, ensure_ascii=False), str(attempt_id)),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE engagement_attempts
+                        SET outcome = 'replied',
+                            error_code = '',
+                            total_ms = ?
+                        WHERE attempt_id = ?
+                        """,
+                        (float(total_ms or 0.0), str(attempt_id)),
+                    )
+                _maybe_prune_attempts(conn)
+        finally:
+            conn.close()
+
+
+def finalize_send_unconfirmed_locked(
+    item_id: int,
+    attempt_id: str,
+    *,
+    outbound_text: str = "",
+    reason: str = "Post-send verification inconclusive — locked against duplicate retry",
+    steps: list[dict[str, Any]] | None = None,
+    total_ms: float = 0.0,
+    db_path: Path | None = None,
+) -> None:
+    """Fail closed when send may have landed on Meta UI without verification."""
+    now = time.time()
+    out_txt = str(outbound_text or "")
+    rsn = str(reason or "Post-send verification inconclusive — locked against duplicate retry")
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                conn.execute(
+                    """
+                    UPDATE engagement_items
+                    SET status = 'unconfirmed_locked',
+                        locked_by = 'system',
+                        outbound_text = CASE WHEN ? != '' THEN ? ELSE outbound_text END,
+                        reason = ?,
+                        updated_ts = ?
+                    WHERE id = ?
+                    """,
+                    (out_txt, out_txt, rsn, now, int(item_id)),
+                )
+                if steps is not None:
+                    conn.execute(
+                        """
+                        UPDATE engagement_attempts
+                        SET outcome = 'unconfirmed_locked',
+                            error_code = 'UNCONFIRMED_SEND',
+                            total_ms = ?,
+                            steps_json = ?
+                        WHERE attempt_id = ?
+                        """,
+                        (float(total_ms or 0.0), json.dumps(steps, ensure_ascii=False), str(attempt_id)),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE engagement_attempts
+                        SET outcome = 'unconfirmed_locked',
+                            error_code = 'UNCONFIRMED_SEND',
+                            total_ms = ?
+                        WHERE attempt_id = ?
+                        """,
+                        (float(total_ms or 0.0), str(attempt_id)),
+                    )
+                _maybe_prune_attempts(conn)
+        finally:
+            conn.close()
+
+
+def abort_before_submit(
+    item_id: int,
+    attempt_id: str,
+    *,
+    reason: str,
+    mark_skipped: bool = False,
+    steps: list[dict[str, Any]] | None = None,
+    total_ms: float = 0.0,
+    db_path: Path | None = None,
+) -> None:
+    """Release an intent lock ONLY when aborted cleanly before clicking Send."""
+    now = time.time()
+    new_status = "skipped" if mark_skipped else "failed_before_send"
+    err_code = "SKIPPED" if mark_skipped else "ABORTED_BEFORE_SUBMIT"
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                conn.execute(
+                    """
+                    UPDATE engagement_items
+                    SET status = ?,
+                        reason = ?,
+                        locked_by = '',
+                        updated_ts = ?
+                    WHERE id = ?
+                    """,
+                    (new_status, str(reason or ""), now, int(item_id)),
+                )
+                if steps is not None:
+                    conn.execute(
+                        """
+                        UPDATE engagement_attempts
+                        SET outcome = ?,
+                            error_code = ?,
+                            total_ms = ?,
+                            steps_json = ?
+                        WHERE attempt_id = ?
+                        """,
+                        (new_status, err_code, float(total_ms or 0.0), json.dumps(steps, ensure_ascii=False), str(attempt_id)),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE engagement_attempts
+                        SET outcome = ?,
+                            error_code = ?,
+                            total_ms = ?
+                        WHERE attempt_id = ?
+                        """,
+                        (new_status, err_code, float(total_ms or 0.0), str(attempt_id)),
+                    )
+                _maybe_prune_attempts(conn)
+        finally:
+            conn.close()
+
+
+def record_attempt_only(
+    *,
+    page_key: str,
+    asset_id: str,
+    channel: str,
+    actor_name: str,
+    post_title: str = "",
+    inbound_text: str = "",
+    score: int = 0,
+    tier: str = "",
+    outcome: str = "skipped",
+    reason: str = "",
+    sweep_id: str = "",
+    trigger: str = "auto",
+    steps: list[dict[str, Any]] | None = None,
+    total_ms: float = 0.0,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Persist skipped/deferred/evaluated attempts so Agent Effort Log shows full telemetry."""
+    ch = str(channel or "").strip().lower()
+    aid = str(asset_id or "").strip()
+    pk = _resolve_page_key(aid, page_key)
+    actor = str(actor_name or "").strip()
+    act_norm = normalize_actor(actor)
+    ptitle = "" if ch == "direct_dm" else str(post_title or "").strip()
+    pkey = "" if ch == "direct_dm" else normalize_post_key(ptitle)
+    inb = str(inbound_text or "").strip()
+    ihash = hash_inbound(inb)
+    idem = make_idem_key(aid, ch, actor, post_key=pkey, inbound_text=inb)
+    out = str(outcome or "skipped").strip().lower()
+    rsn = str(reason or "")
+    now = time.time()
+
+    if out == "skipped":
+        target_status = "skipped"
+    elif out in ("failed", "failed_before_send", "error"):
+        target_status = "failed_before_send"
+    else:
+        target_status = "waiting"
+
+    err_code = "" if out in ("replied", "waiting") else out.upper()[:40]
+    steps_json = json.dumps(steps or [], ensure_ascii=False)
+
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                conn.execute(
+                    """
+                    INSERT INTO engagement_items(
+                        idem_key, page_key, asset_id, channel, actor_name, actor_norm,
+                        post_key, post_title, inbound_text, inbound_hash,
+                        outbound_text, draft_text, score, tier, status, reason,
+                        attempt_count, locked_by, first_seen_ts, last_attempt_ts,
+                        replied_ts, updated_ts
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, 1, '', ?, ?, 0, ?)
+                    ON CONFLICT(idem_key) DO UPDATE SET
+                        page_key = excluded.page_key,
+                        asset_id = excluded.asset_id,
+                        actor_name = excluded.actor_name,
+                        actor_norm = excluded.actor_norm,
+                        post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE engagement_items.post_key END,
+                        post_title = CASE WHEN excluded.post_title != '' THEN excluded.post_title ELSE engagement_items.post_title END,
+                        inbound_text = CASE WHEN excluded.inbound_text != '' THEN excluded.inbound_text ELSE engagement_items.inbound_text END,
+                        inbound_hash = CASE WHEN excluded.inbound_hash != '' THEN excluded.inbound_hash ELSE engagement_items.inbound_hash END,
+                        score = CASE WHEN excluded.score > 0 THEN excluded.score ELSE engagement_items.score END,
+                        tier = CASE WHEN excluded.tier != '' THEN excluded.tier ELSE engagement_items.tier END,
+                        status = CASE
+                            WHEN engagement_items.status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+                                THEN engagement_items.status
+                            WHEN engagement_items.status = 'skipped'
+                                 AND LOWER(engagement_items.reason) LIKE '%no ''send message''%'
+                                THEN engagement_items.status
+                            ELSE excluded.status
+                        END,
+                        reason = CASE
+                            WHEN engagement_items.status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+                                THEN engagement_items.reason
+                            WHEN engagement_items.status = 'skipped'
+                                 AND LOWER(engagement_items.reason) LIKE '%no ''send message''%'
+                                THEN engagement_items.reason
+                            WHEN excluded.reason != ''
+                                THEN excluded.reason
+                            ELSE engagement_items.reason
+                        END,
+                        attempt_count = engagement_items.attempt_count + 1,
+                        last_attempt_ts = excluded.last_attempt_ts,
+                        updated_ts = excluded.updated_ts
+                    """,
+                    (
+                        idem,
+                        pk,
+                        aid,
+                        ch,
+                        actor,
+                        act_norm,
+                        pkey,
+                        ptitle,
+                        inb,
+                        ihash,
+                        int(score or 0),
+                        str(tier or ""),
+                        target_status,
+                        rsn,
+                        now,
+                        now,
+                        now,
+                    ),
+                )
+                item_row = conn.execute(
+                    "SELECT id FROM engagement_items WHERE idem_key = ?",
+                    (idem,),
+                ).fetchone()
+                item_id = int(item_row["id"])
+                attempt_id = f"att_{int(now * 1000)}_{uuid.uuid4().hex[:8]}"
+                conn.execute(
+                    """
+                    INSERT INTO engagement_attempts(
+                        attempt_id, item_id, idem_key, page_key, asset_id,
+                        channel, actor_name, post_title, sweep_id, trigger,
+                        outcome, error_code, total_ms, steps_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        attempt_id,
+                        item_id,
+                        idem,
+                        pk,
+                        aid,
+                        ch,
+                        actor,
+                        ptitle,
+                        str(sweep_id or ""),
+                        str(trigger or "auto"),
+                        out,
+                        err_code,
+                        float(total_ms or 0.0),
+                        steps_json,
+                        now,
+                    ),
+                )
+                _maybe_prune_attempts(conn)
+            return {
+                "ok": True,
+                "item_id": item_id,
+                "attempt_id": attempt_id,
+                "idem_key": idem,
+                "outcome": out,
+            }
+        finally:
+            conn.close()
+
+
+def record_scan_items(
+    page_key: str,
+    asset_id: str,
+    channel: str,
+    items: list[dict[str, Any]],
+    *,
+    post_title: str = "",
+    db_path: Path | None = None,
+) -> int:
+    """Upsert scanned items as 'waiting'/'skipped' without EVER downgrading locked statuses."""
+    if not items:
+        return 0
+    ch = str(channel or "").strip().lower()
+    aid = str(asset_id or "").strip()
+    pk = _resolve_page_key(aid, page_key)
+    now = time.time()
+    processed = 0
+
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    actor = str(
+                        it.get("actor_name")
+                        or it.get("buyer_name")
+                        or it.get("name")
+                        or it.get("author")
+                        or ""
+                    ).strip()
+                    if not actor:
+                        continue
+                    act_norm = normalize_actor(actor)
+                    item_post = "" if ch == "direct_dm" else str(it.get("post_title") or post_title or "").strip()
+                    pkey = "" if ch == "direct_dm" else normalize_post_key(item_post)
+                    inb = str(
+                        it.get("inbound_text")
+                        or it.get("text")
+                        or it.get("comment")
+                        or it.get("message")
+                        or it.get("last_message")
+                        or it.get("snippet")
+                        or ""
+                    ).strip()
+                    ihash = hash_inbound(inb)
+                    idem = make_idem_key(aid, ch, actor, post_key=pkey, inbound_text=inb)
+                    needs_reply = bool(it.get("needs_reply", True))
+                    target_status = "waiting" if needs_reply else "skipped"
+                    rsn = str(it.get("reason") or ("" if needs_reply else "Already answered / no reply needed"))
+                    score = int(it.get("score") or 0)
+                    tier = str(it.get("tier") or "")
+                    draft = str(it.get("draft_text") or "")
+
+                    conn.execute(
+                        """
+                        INSERT INTO engagement_items(
+                            idem_key, page_key, asset_id, channel, actor_name, actor_norm,
+                            post_key, post_title, inbound_text, inbound_hash,
+                            outbound_text, draft_text, score, tier, status, reason,
+                            attempt_count, locked_by, first_seen_ts, last_attempt_ts,
+                            replied_ts, updated_ts
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, 0, '', ?, 0, 0, ?)
+                        ON CONFLICT(idem_key) DO UPDATE SET
+                            page_key = excluded.page_key,
+                            asset_id = excluded.asset_id,
+                            actor_name = excluded.actor_name,
+                            actor_norm = excluded.actor_norm,
+                            post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE engagement_items.post_key END,
+                            post_title = CASE WHEN excluded.post_title != '' THEN excluded.post_title ELSE engagement_items.post_title END,
+                            inbound_text = CASE WHEN excluded.inbound_text != '' THEN excluded.inbound_text ELSE engagement_items.inbound_text END,
+                            inbound_hash = CASE WHEN excluded.inbound_hash != '' THEN excluded.inbound_hash ELSE engagement_items.inbound_hash END,
+                            draft_text = CASE WHEN excluded.draft_text != '' THEN excluded.draft_text ELSE engagement_items.draft_text END,
+                            score = CASE WHEN excluded.score > 0 THEN excluded.score ELSE engagement_items.score END,
+                            tier = CASE WHEN excluded.tier != '' THEN excluded.tier ELSE engagement_items.tier END,
+                            status = CASE
+                                WHEN engagement_items.status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+                                    THEN engagement_items.status
+                                WHEN engagement_items.status = 'skipped'
+                                     AND LOWER(engagement_items.reason) LIKE '%no ''send message''%'
+                                    THEN engagement_items.status
+                                ELSE excluded.status
+                            END,
+                            reason = CASE
+                                WHEN engagement_items.status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+                                    THEN engagement_items.reason
+                                WHEN engagement_items.status = 'skipped'
+                                     AND LOWER(engagement_items.reason) LIKE '%no ''send message''%'
+                                    THEN engagement_items.reason
+                                WHEN excluded.reason != ''
+                                    THEN excluded.reason
+                                ELSE engagement_items.reason
+                            END,
+                            updated_ts = excluded.updated_ts
+                        """,
+                        (
+                            idem,
+                            pk,
+                            aid,
+                            ch,
+                            actor,
+                            act_norm,
+                            pkey,
+                            item_post,
+                            inb,
+                            ihash,
+                            draft,
+                            score,
+                            tier,
+                            target_status,
+                            rsn,
+                            now,
+                            now,
+                        ),
+                    )
+                    processed += 1
+            return processed
+        finally:
+            conn.close()
+
+
+def sweep_stale_sending_on_boot(
+    max_age_sec: float = 120.0,
+    db_path: Path | None = None,
+) -> int:
+    """Convert any stale 'sending' rows into fail-closed 'unconfirmed_locked'."""
+    now = time.time()
+    cutoff = now - max(0.0, float(max_age_sec))
+    rsn = "Interrupted mid-send before confirmation — locked fail-closed"
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                stale_rows = conn.execute(
+                    """
+                    SELECT id FROM engagement_items
+                    WHERE status = 'sending'
+                      AND COALESCE(NULLIF(last_attempt_ts, 0), updated_ts) <= ?
+                    """,
+                    (cutoff,),
+                ).fetchall()
+                if not stale_rows:
+                    return 0
+                stale_ids = [int(r["id"]) for r in stale_rows]
+                placeholders = ",".join("?" for _ in stale_ids)
+                conn.execute(
+                    f"""
+                    UPDATE engagement_items
+                    SET status = 'unconfirmed_locked',
+                        locked_by = 'system',
+                        reason = ?,
+                        updated_ts = ?
+                    WHERE id IN ({placeholders})
+                    """,
+                    [rsn, now, *stale_ids],
+                )
+                conn.execute(
+                    f"""
+                    UPDATE engagement_attempts
+                    SET outcome = 'unconfirmed_locked',
+                        error_code = 'STALE_SENDING_BOOT_SWEEP'
+                    WHERE item_id IN ({placeholders})
+                      AND outcome = 'sending'
+                    """,
+                    stale_ids,
+                )
+                return len(stale_ids)
+        finally:
+            conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Operator review actions & telemetry queries
+# ---------------------------------------------------------------------------
+
+def operator_item_action(
+    item_id: int,
+    action: str,
+    *,
+    reason: str = "",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Perform an operator override ('lock_never', 'unlock', 'mark_confirmed') on an item."""
+    act = (action or "").strip().lower()
+    if act not in ("lock_never", "unlock", "mark_confirmed"):
+        return {"ok": False, "error": f"Unsupported action '{action}'"}
+
+    now = time.time()
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                row = conn.execute(
+                    "SELECT * FROM engagement_items WHERE id = ?",
+                    (int(item_id),),
+                ).fetchone()
+                if row is None:
+                    return {"ok": False, "error": f"Item {item_id} not found"}
+
+                if act == "lock_never":
+                    new_status = "locked_never"
+                    locked_by = "operator"
+                    new_reason = reason.strip() or "Locked permanently by operator"
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET status = ?, locked_by = ?, reason = ?, updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (new_status, locked_by, new_reason, now, int(item_id)),
+                    )
+                elif act == "unlock":
+                    new_status = "waiting"
+                    locked_by = ""
+                    new_reason = reason.strip() or "Unlocked by operator for retry"
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET status = ?, locked_by = ?, reason = ?, updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (new_status, locked_by, new_reason, now, int(item_id)),
+                    )
+                else:  # mark_confirmed
+                    new_status = "replied"
+                    locked_by = "operator"
+                    new_reason = reason.strip() or "Confirmed delivered by operator"
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET status = ?, locked_by = ?, reason = ?,
+                            replied_ts = CASE WHEN replied_ts > 0 THEN replied_ts ELSE ? END,
+                            updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (new_status, locked_by, new_reason, now, now, int(item_id)),
+                    )
+
+                att_id = f"att_{int(now * 1000)}_{uuid.uuid4().hex[:8]}"
+                conn.execute(
+                    """
+                    INSERT INTO engagement_attempts(
+                        attempt_id, item_id, idem_key, page_key, asset_id,
+                        channel, actor_name, post_title, sweep_id, trigger,
+                        outcome, error_code, total_ms, steps_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'operator', ?, ?, 0, ?, ?)
+                    """,
+                    (
+                        att_id,
+                        int(row["id"]),
+                        row["idem_key"],
+                        row["page_key"],
+                        row["asset_id"],
+                        row["channel"],
+                        row["actor_name"],
+                        row["post_title"],
+                        new_status,
+                        f"OP_{act.upper()}",
+                        json.dumps(
+                            [{"step": f"operator:{act}", "status": "ok", "detail": new_reason}],
+                            ensure_ascii=False,
+                        ),
+                        now,
+                    ),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM engagement_items WHERE id = ?",
+                    (int(item_id),),
+                ).fetchone()
+            return {
+                "ok": True,
+                "action": act,
+                "item": dict(updated) if updated else {},
+            }
+        finally:
+            conn.close()
+
+
+def _parse_attempt_row(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["steps"] = json.loads(d.get("steps_json") or "[]")
+    except Exception:
+        d["steps"] = []
+    return d
+
+
+def _build_filter_clauses(page_key: str, channel: str) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    pk = (page_key or "all").strip().lower()
+    ch = (channel or "all").strip().lower()
+    if pk and pk != "all":
+        clauses.append("page_key = ?")
+        params.append(pk)
+    if ch and ch != "all":
+        if ch == "comments":
+            clauses.append("channel IN ('public_comment', 'c2dm')")
+        else:
+            clauses.append("channel = ?")
+            params.append(ch)
+    return clauses, params
+
+
+def get_engagement_overview(
+    *,
+    page_key: str = "all",
+    channel: str = "all",
+    queue: str = "all",
+    limit: int = 60,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return per-account metrics, queue counts, filtered items, and Agent Effort Log."""
+    pk_filter = (page_key or "all").strip().lower()
+    ch_filter = (channel or "all").strip().lower()
+    q_filter = (queue or "all").strip().lower()
+    lim = max(1, min(500, int(limit or 60)))
+    now = time.time()
+    cutoff_24h = now - 86400.0
+
+    pages = pages_registry.load_pages()
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            all_items = conn.execute(
+                "SELECT page_key, asset_id, channel, status, replied_ts FROM engagement_items"
+            ).fetchall()
+            all_attempts_24h = conn.execute(
+                "SELECT page_key, asset_id, total_ms, created_at FROM engagement_attempts WHERE created_at >= ?",
+                (cutoff_24h,),
+            ).fetchall()
+
+            # Build per_account rollups for every configured page
+            per_account: list[dict[str, Any]] = []
+            for pg in pages:
+                pg_key = str(pg.get("page_key") or "").strip().lower()
+                pg_aid = str(pg.get("asset_id") or "").strip()
+
+                def _matches_page(r_pk: Any, r_aid: Any) -> bool:
+                    if str(r_pk or "").strip().lower() == pg_key:
+                        return True
+                    return bool(pg_aid and str(r_aid or "").strip() == pg_aid)
+
+                pg_items = [r for r in all_items if _matches_page(r["page_key"], r["asset_id"])]
+                waiting_dm = sum(
+                    1 for r in pg_items if r["channel"] == "direct_dm" and r["status"] == "waiting"
+                )
+                waiting_comment = sum(
+                    1
+                    for r in pg_items
+                    if r["channel"] in ("public_comment", "c2dm") and r["status"] == "waiting"
+                )
+                replied_dm_24h = sum(
+                    1
+                    for r in pg_items
+                    if r["channel"] == "direct_dm"
+                    and r["status"] == "replied"
+                    and float(r["replied_ts"] or 0) >= cutoff_24h
+                )
+                replied_comment_24h = sum(
+                    1
+                    for r in pg_items
+                    if r["channel"] == "public_comment"
+                    and r["status"] == "replied"
+                    and float(r["replied_ts"] or 0) >= cutoff_24h
+                )
+                replied_c2dm_24h = sum(
+                    1
+                    for r in pg_items
+                    if r["channel"] == "c2dm"
+                    and r["status"] == "replied"
+                    and float(r["replied_ts"] or 0) >= cutoff_24h
+                )
+                replied_total = sum(1 for r in pg_items if r["status"] == "replied")
+                skipped_count = sum(1 for r in pg_items if r["status"] == "skipped")
+                locked_review_count = sum(
+                    1
+                    for r in pg_items
+                    if r["status"] in ("unconfirmed_locked", "locked_never", "sending")
+                )
+                failed_count = sum(
+                    1 for r in pg_items if r["status"] == "failed_before_send"
+                )
+
+                total_items = len(pg_items)
+                response_rate_pct = (
+                    round((replied_total * 100.0) / total_items, 1) if total_items > 0 else 0.0
+                )
+                c2dm_items = [r for r in pg_items if r["channel"] == "c2dm"]
+                c2dm_replied = sum(1 for r in c2dm_items if r["status"] == "replied")
+                c2dm_conv_pct = (
+                    round((c2dm_replied * 100.0) / len(c2dm_items), 1)
+                    if c2dm_items
+                    else 0.0
+                )
+
+                pg_atts = [
+                    r for r in all_attempts_24h if _matches_page(r["page_key"], r["asset_id"])
+                ]
+                lat_vals = [float(r["total_ms"]) for r in pg_atts if float(r["total_ms"] or 0) > 0]
+                avg_latency_ms = (
+                    round(sum(lat_vals) / len(lat_vals), 1) if lat_vals else 0.0
+                )
+
+                per_account.append(
+                    {
+                        "page_key": pg_key,
+                        "page_name": str(pg.get("page_name") or pg_key),
+                        "asset_id": pg_aid,
+                        "enabled": bool(pg.get("enabled", False)),
+                        "dm_paused": bool(pg.get("dm_paused", False)),
+                        "comments_paused": bool(pg.get("comments_paused", False)),
+                        "waiting_dm": waiting_dm,
+                        "waiting_comment": waiting_comment,
+                        "replied_dm_24h": replied_dm_24h,
+                        "replied_comment_24h": replied_comment_24h,
+                        "replied_c2dm_24h": replied_c2dm_24h,
+                        "replied_total": replied_total,
+                        "skipped_count": skipped_count,
+                        "locked_review_count": locked_review_count,
+                        "failed_count": failed_count,
+                        "response_rate_pct": response_rate_pct,
+                        "c2dm_conv_pct": c2dm_conv_pct,
+                        "avg_latency_ms": avg_latency_ms,
+                        "attempts_24h": len(pg_atts),
+                    }
+                )
+
+            # Queue counts under active page_key & channel filter
+            base_clauses, base_params = _build_filter_clauses(pk_filter, ch_filter)
+            base_where = ("WHERE " + " AND ".join(base_clauses)) if base_clauses else ""
+
+            status_rows = conn.execute(
+                f"SELECT status, COUNT(*) AS cnt FROM engagement_items {base_where} GROUP BY status",
+                base_params,
+            ).fetchall()
+            status_map = {str(r["status"]): int(r["cnt"]) for r in status_rows}
+            effort_total = int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM engagement_attempts {base_where}",
+                    base_params,
+                ).fetchone()[0]
+            )
+            counts = {
+                "waiting": status_map.get("waiting", 0),
+                "replied": status_map.get("replied", 0),
+                "skipped": status_map.get("skipped", 0),
+                "locked": (
+                    status_map.get("unconfirmed_locked", 0)
+                    + status_map.get("locked_never", 0)
+                    + status_map.get("sending", 0)
+                ),
+                "failed": status_map.get("failed_before_send", 0),
+                "effort_total": effort_total,
+            }
+
+            # Items list filtered by page_key, channel, AND queue
+            item_clauses = list(base_clauses)
+            item_params = list(base_params)
+            if q_filter == "waiting":
+                item_clauses.append("status = 'waiting'")
+            elif q_filter == "replied":
+                item_clauses.append("status = 'replied'")
+            elif q_filter == "skipped":
+                item_clauses.append("status = 'skipped'")
+            elif q_filter == "locked":
+                item_clauses.append("status IN ('unconfirmed_locked', 'locked_never', 'sending')")
+            elif q_filter == "failed":
+                item_clauses.append("status = 'failed_before_send'")
+            item_where = ("WHERE " + " AND ".join(item_clauses)) if item_clauses else ""
+            item_rows = conn.execute(
+                f"SELECT * FROM engagement_items {item_where} ORDER BY updated_ts DESC, id DESC LIMIT ?",
+                [*item_params, lim],
+            ).fetchall()
+
+            attempt_rows = conn.execute(
+                f"SELECT * FROM engagement_attempts {base_where} ORDER BY created_at DESC LIMIT ?",
+                [*base_params, lim],
+            ).fetchall()
+
+            return {
+                "ok": True,
+                "page_key": pk_filter,
+                "channel": ch_filter,
+                "queue": q_filter,
+                "counts": counts,
+                "per_account": per_account,
+                "items": [dict(r) for r in item_rows],
+                "effort_log": [_parse_attempt_row(r) for r in attempt_rows],
+            }
+        finally:
+            conn.close()
+
+
+def get_item_traces(item_id: int, db_path: Path | None = None) -> list[dict[str, Any]]:
+    """Return chronological attempt traces (newest first) for an engagement item."""
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM engagement_attempts WHERE item_id = ? ORDER BY created_at DESC",
+                (int(item_id),),
+            ).fetchall()
+            return [_parse_attempt_row(r) for r in rows]
+        finally:
+            conn.close()

@@ -29,6 +29,11 @@ import block9_strategist
 import buyer_memory
 import pages_registry
 
+try:
+    import engagement_ledger  # type: ignore[import-not-found]
+except ImportError:
+    engagement_ledger = None  # type: ignore[assignment]
+
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
 SAFETY_STATE_FILE = DATA_DIR / "block10_safety_state.json"
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
@@ -272,6 +277,7 @@ def compute_safety_score(
     vip_count: int,
     audit: dict[str, Any] | None,
     runtime_level: str = "ok",
+    locked_review_count: int = 0,
 ) -> dict[str, Any]:
     """Deterministic 0..100 Safety Score & Threat Verdict."""
     score = 100
@@ -293,6 +299,10 @@ def compute_safety_score(
     if vip_count > 0:
         score -= min(15, vip_count * 5)
         notes.append(f"{vip_count} VIP/Complaint alert(s) waiting for owner review")
+
+    if locked_review_count > 0:
+        score -= min(20, locked_review_count * 5)
+        notes.append(f"{locked_review_count} unconfirmed send(s) locked for human review")
 
     if audit and audit.get("total"):
         failed = int(audit["total"]) - int(audit.get("passed") or 0)
@@ -412,11 +422,16 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
         )
         pg_dm = block3_closer.get_rate_stats("direct_dm", db_path=db_path, asset_id=aid) if aid else {"hr_count": 0, "day_count": 0}
         pg_cm = block4_comments.get_comment_rates(db_path=db_path, asset_id=aid) if aid else {"c2dm": {"hr_count": 0, "day_count": 0}, "public_comment": {"hr_count": 0, "day_count": 0}}
+        _is_paused_fn = getattr(pages_registry, "is_page_block_paused", None)
+        dm_paused = bool(_is_paused_fn(pk, "dm")) if callable(_is_paused_fn) else bool(pg.get("dm_paused", False))
+        comments_paused = bool(_is_paused_fn(pk, "comments")) if callable(_is_paused_fn) else bool(pg.get("comments_paused", False))
         per_page_quotas.append({
             "page_key": pk,
             "page_name": str(pg.get("page_name") or pk),
             "enabled": bool(pg.get("enabled", False)),
             "mode": str(pg.get("mode") or "exploit"),
+            "dm_paused": dm_paused,
+            "comments_paused": comments_paused,
             "daily_reel_cap": eff["daily_reel_cap"],
             "reels_24h": reels_24h,
             "scheduled_count": sched_cnt,
@@ -428,6 +443,28 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
             "ramp_label": eff["ramp_label"],
         })
 
+    locked_review_count = 0
+    try:
+        _ov_fn = getattr(engagement_ledger, "get_engagement_overview", None) if engagement_ledger is not None else None
+        if callable(_ov_fn):
+            ov = _ov_fn(page_key="all", channel="all", queue="locked", limit=200)
+            if isinstance(ov, dict):
+                counts = ov.get("counts") or {}
+                if any(k in counts for k in ("unconfirmed_locked", "locked_review", "locked")):
+                    locked_review_count = int(
+                        counts.get("unconfirmed_locked")
+                        or counts.get("locked_review")
+                        or counts.get("locked")
+                        or 0
+                    )
+                else:
+                    locked_review_count = sum(
+                        1 for it in (ov.get("items") or [])
+                        if isinstance(it, dict) and str(it.get("state") or it.get("status") or "").lower() == "unconfirmed_locked"
+                    )
+    except Exception:
+        locked_review_count = 0
+
     rt_level = ((runtime_snapshot or {}).get("humanized") or {}).get("level") or "ok"
     vip_alerts = dna.get("vip_alerts") or []
     score_info = compute_safety_score(
@@ -436,6 +473,7 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
         vip_count=len(vip_alerts),
         audit=st.get("last_audit"),
         runtime_level=rt_level,
+        locked_review_count=locked_review_count,
     )
 
     active_loops = sum(1 for l in loops if l["enabled"])
@@ -482,6 +520,7 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
         "timestamp": time.time(),
         "safety_state": st,
         "score": score_info,
+        "locked_review_count": locked_review_count,
         "brave_lock_held": brave_busy,
         "loops": loops,
         "rate_gauges": rate_gauges,

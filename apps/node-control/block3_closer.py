@@ -14,6 +14,7 @@ Pocket Station AI (:19830) with airtight safety locks:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import random
@@ -21,6 +22,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -36,6 +38,11 @@ import block2_ai
 import buyer_memory
 import node_platform
 import pages_registry
+
+try:
+    import engagement_ledger  # type: ignore[import-not-found]
+except ImportError:
+    engagement_ledger = None  # type: ignore[assignment]
 
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
 POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
@@ -63,12 +70,267 @@ def _cur_page() -> str:
     return str((_get_cur_page() or {}).get("page_name") or DEFAULT_PAGE_NAME)
 
 
+def _cur_page_key() -> str:
+    return str((_get_cur_page() or {}).get("page_key") or "sofia").strip().lower()
+
+
+def _cur_dm_link() -> str:
+    pg = _get_cur_page() or {}
+    return str(pg.get("dm_link") or pg.get("bio_link") or BIO_LINK)
+
+
 def _cur_bio() -> str:
-    return str((_get_cur_page() or {}).get("bio_link") or BIO_LINK)
+    return _cur_dm_link()
 
 
 def _cur_voice() -> str:
     return str((_get_cur_page() or {}).get("voice_style") or "a warm, authentic US Hispanic wellness creator (45+)")
+
+
+@contextlib.contextmanager
+def _page_context(page_key: str = "", page: dict[str, Any] | None = None):
+    pk = (page_key or "").strip().lower()
+    if page is not None or pk:
+        prev = _get_cur_page()
+        resolved = page if page is not None else pages_registry.get_page(pk)
+        _set_cur_page(resolved)
+        try:
+            yield resolved
+        finally:
+            _set_cur_page(prev)
+    else:
+        yield _get_cur_page()
+
+
+def _is_page_dm_paused(page_key: str) -> bool:
+    pk = (page_key or _cur_page_key() or "sofia").strip().lower()
+    fn = getattr(pages_registry, "is_page_block_paused", None)
+    if callable(fn):
+        try:
+            return bool(fn(pk, "dm"))
+        except Exception:
+            pass
+    try:
+        return bool(pages_registry.get_page(pk).get("dm_paused", False))
+    except Exception:
+        return False
+
+
+def _is_block4_sweep_running() -> bool:
+    try:
+        import block4_comments as _b4
+        st = _b4.get_auto_status()
+        return bool(isinstance(st, dict) and st.get("running_sweep"))
+    except Exception:
+        return False
+
+
+def _normalize_actor(name: str) -> str:
+    fn = getattr(engagement_ledger, "normalize_actor", None) if engagement_ledger is not None else None
+    if callable(fn):
+        try:
+            return str(fn(name) or "")
+        except Exception:
+            pass
+    raw = unicodedata.normalize("NFKD", str(name or ""))
+    stripped = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", stripped).strip().lower()
+
+
+def _actor_names_match(candidate: str, expected: str) -> bool:
+    c_raw = re.sub(r"\s+", " ", str(candidate or "").strip())
+    e_raw = re.sub(r"\s+", " ", str(expected or "").strip())
+    if not c_raw or not e_raw:
+        return False
+    c_trunc = c_raw.endswith("...") or c_raw.endswith("…")
+    e_trunc = e_raw.endswith("...") or e_raw.endswith("…")
+    c_norm = _normalize_actor(c_raw.rstrip(".…").strip())
+    e_norm = _normalize_actor(e_raw.rstrip(".…").strip())
+    if not c_norm or not e_norm:
+        return False
+    if c_norm == e_norm:
+        return True
+    if c_trunc and len(c_norm) >= 6 and e_norm.startswith(c_norm):
+        return True
+    if e_trunc and len(e_norm) >= 6 and c_norm.startswith(e_norm):
+        return True
+    return False
+
+
+def _ledger_is_blocked(
+    asset_id: str,
+    channel: str,
+    actor_name: str,
+    *,
+    post_key: str = "",
+    inbound_text: str = "",
+    db_path: Path | None = None,
+) -> tuple[bool, str]:
+    fn = getattr(engagement_ledger, "is_permanently_blocked", None) if engagement_ledger is not None else None
+    if not callable(fn):
+        return False, ""
+    try:
+        res = fn(asset_id, channel, actor_name, post_key=post_key, inbound_text=inbound_text, db_path=db_path)
+        if isinstance(res, tuple) and len(res) >= 2:
+            return bool(res[0]), str(res[1] or "")
+        return bool(res), ""
+    except Exception:
+        return False, ""
+
+
+def _ledger_begin_send_intent(
+    *,
+    page_key: str,
+    asset_id: str,
+    channel: str,
+    actor_name: str,
+    post_title: str = "",
+    inbound_text: str = "",
+    draft_text: str = "",
+    score: int = 0,
+    tier: str = "",
+    trigger: str = "auto",
+    steps: list[dict[str, Any]] | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    fn = getattr(engagement_ledger, "begin_send_intent", None) if engagement_ledger is not None else None
+    if not callable(fn):
+        return {"allowed": True, "reason": "", "item_id": None, "attempt_id": None, "idem_key": ""}
+    try:
+        res = fn(
+            page_key=page_key,
+            asset_id=asset_id,
+            channel=channel,
+            actor_name=actor_name,
+            post_title=post_title,
+            inbound_text=inbound_text,
+            draft_text=draft_text,
+            score=score,
+            tier=tier,
+            trigger=trigger,
+            steps=steps,
+            db_path=db_path,
+        )
+        if isinstance(res, dict):
+            return res
+    except Exception:
+        pass
+    return {"allowed": True, "reason": "", "item_id": None, "attempt_id": None, "idem_key": ""}
+
+
+def _ledger_finalize_confirmed(
+    item_id: Any,
+    attempt_id: Any,
+    *,
+    outbound_text: str,
+    steps: list[dict[str, Any]],
+    total_ms: float,
+    db_path: Path | None = None,
+) -> None:
+    fn = getattr(engagement_ledger, "finalize_send_confirmed", None) if engagement_ledger is not None else None
+    if not callable(fn) or item_id is None:
+        return
+    try:
+        fn(item_id, attempt_id, outbound_text=outbound_text, steps=steps, total_ms=total_ms, db_path=db_path)
+    except Exception:
+        pass
+
+
+def _ledger_finalize_unconfirmed_locked(
+    item_id: Any,
+    attempt_id: Any,
+    *,
+    outbound_text: str,
+    reason: str,
+    steps: list[dict[str, Any]],
+    total_ms: float,
+    db_path: Path | None = None,
+) -> None:
+    fn = getattr(engagement_ledger, "finalize_send_unconfirmed_locked", None) if engagement_ledger is not None else None
+    if not callable(fn) or item_id is None:
+        return
+    try:
+        fn(item_id, attempt_id, outbound_text=outbound_text, reason=reason, steps=steps, total_ms=total_ms, db_path=db_path)
+    except Exception:
+        pass
+
+
+def _ledger_abort_before_submit(
+    item_id: Any,
+    attempt_id: Any,
+    *,
+    reason: str,
+    mark_skipped: bool = False,
+    steps: list[dict[str, Any]],
+    total_ms: float,
+    db_path: Path | None = None,
+) -> None:
+    fn = getattr(engagement_ledger, "abort_before_submit", None) if engagement_ledger is not None else None
+    if not callable(fn) or item_id is None:
+        return
+    try:
+        fn(item_id, attempt_id, reason=reason, mark_skipped=mark_skipped, steps=steps, total_ms=total_ms, db_path=db_path)
+    except Exception:
+        pass
+
+
+def _ledger_record_scan_items(
+    page_key: str,
+    asset_id: str,
+    channel: str,
+    items: list[dict[str, Any]],
+    *,
+    post_title: str = "",
+    db_path: Path | None = None,
+) -> None:
+    fn = getattr(engagement_ledger, "record_scan_items", None) if engagement_ledger is not None else None
+    if not callable(fn):
+        return
+    try:
+        fn(page_key, asset_id, channel, items, post_title=post_title, db_path=db_path)
+    except Exception:
+        pass
+
+
+def _ledger_record_attempt_only(
+    *,
+    page_key: str,
+    asset_id: str,
+    channel: str,
+    actor_name: str,
+    post_title: str = "",
+    inbound_text: str = "",
+    score: int = 0,
+    tier: str = "",
+    outcome: str = "skipped",
+    reason: str = "",
+    trigger: str = "auto",
+    steps: list[dict[str, Any]] | None = None,
+    total_ms: float = 0.0,
+    db_path: Path | None = None,
+) -> None:
+    fn = getattr(engagement_ledger, "record_attempt_only", None) if engagement_ledger is not None else None
+    if not callable(fn):
+        return
+    try:
+        fn(
+            page_key=page_key,
+            asset_id=asset_id,
+            channel=channel,
+            actor_name=actor_name,
+            post_title=post_title,
+            inbound_text=inbound_text,
+            score=score,
+            tier=tier,
+            outcome=outcome,
+            reason=reason,
+            trigger=trigger,
+            steps=steps,
+            total_ms=total_ms,
+            db_path=db_path,
+        )
+    except Exception:
+        pass
 STATE_DB = Path(os.environ.get("BRAVE_STATE_DB", str(Path.home() / "rootation-sofia" / "brave_transport.db")))
 CLOSER_PAUSE_FILE = Path(os.environ.get("CLOSER_PAUSE_FILE", str(Path.home() / "rootation" / "monitor" / ".closer_paused")))
 AUTO_CFG_FILE = Path(os.environ.get("CLOSER_AUTO_CFG_FILE", str(Path.home() / "station-node-control" / "data" / "closer_auto.json")))
@@ -94,6 +356,7 @@ def is_us_sleep_window(now_ts: float | None = None) -> bool:
     return 1 <= dt.hour < 7
 
 _BRAVE_LOCK = threading.RLock()
+_SWEEP_GUARD_LOCK = threading.Lock()
 
 
 def is_brave_lock_held() -> bool:
@@ -128,11 +391,22 @@ CHECKPOINT_PATTERNS = (
     "account suspended",
     "account locked",
     "err_device_locked",
+    "temporarily blocked",
+    "action blocked",
+    "you can't send messages",
+    "couldn't post comment",
+    "try again later",
+    "slow down",
+    "bloqueado temporalmente",
+    "acción bloqueada",
+    "accion bloqueada",
+    "no se pudo publicar",
 )
 
 HOT_INTENT_RE = re.compile(
-    r"(precio|cu[aá]nto|cuestan|comprar|conpra|consigo|conseguir|necesito|nesesito|quiero|"
+    r"(\?|precio|cu[aá]nto|cuesta|cuestan|vale|comprar|conpra|consigo|conseguir|necesito|nesesito|quiero|"
     r"d[oó]nde|amazon|link|enlace|gomita|frasco|c[oó]mo\s+las\s+tengo|tarjeta|env[ií]o|"
+    r"me\s+interesa|sirve|gotas|m[eé]xico|colombia|"
     r"california|texas|florida|houston|indio|chicago|arizona|az[uú]car|azucar|berberina|verberina)",
     re.I,
 )
@@ -150,6 +424,20 @@ _CLOSER_CACHE: dict[str, Any] = {
     "leads": [],
     "active_draft": None,
 }
+_CLOSER_CACHE_BY_PAGE: dict[str, dict[str, Any]] = {"sofia": _CLOSER_CACHE}
+
+
+def _get_closer_cache(page_key: str = "") -> dict[str, Any]:
+    pk = (page_key or _cur_page_key() or "sofia").strip().lower()
+    if pk not in _CLOSER_CACHE_BY_PAGE:
+        _CLOSER_CACHE_BY_PAGE[pk] = {
+            "last_scan_ts": 0.0,
+            "last_enrich_ts": 0.0,
+            "asset_verified": "",
+            "leads": [],
+            "active_draft": None,
+        }
+    return _CLOSER_CACHE_BY_PAGE[pk]
 
 
 class CloserSafetyAbort(RuntimeError):
@@ -394,7 +682,7 @@ def _is_phone_busy_with_chrome_or_locked() -> tuple[bool, str]:
     return False, ""
 
 
-def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: dict[str, Any] | None = None, page_key: str = "") -> dict[str, Any]:
     """Execute one safe, bounded autonomous DM Closer sweep inside Brave (supports Multi-Page rotation)."""
     def log(lvl: str, msg: str) -> None:
         if callable(on_event):
@@ -412,23 +700,38 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
         _AUTO_STATE["last_summary"] = "Sleeping (01:00–07:00 EST anti-ban window)"
         return {"ok": True, "skipped": True, "reason": "Sleeping (01:00–07:00 EST anti-ban window)"}
 
+    resolved_page = page if page is not None else (pages_registry.get_page(page_key) if (page_key or "").strip() else _get_cur_page())
+    pk = str((resolved_page or {}).get("page_key") or (page_key or "sofia")).strip().lower()
+    if not force and _is_page_dm_paused(pk):
+        _AUTO_STATE["last_summary"] = f"Skipped {pk}: page DM paused"
+        return {"ok": True, "skipped": True, "reason": f"Page '{pk}' DM is paused"}
+
+    if _is_block4_sweep_running():
+        _AUTO_STATE["last_summary"] = "Deferred: Block 4 comments sweep running"
+        return {"ok": True, "skipped": True, "reason": "Block 4 comments sweep in progress"}
+
     busy, busy_reason = _is_phone_busy_with_chrome_or_locked()
     if busy:
         _AUTO_STATE["last_summary"] = f"Deferred: {busy_reason}"
         return {"ok": True, "skipped": True, "reason": busy_reason}
 
-    if not _BRAVE_LOCK.acquire(blocking=False):
+    if is_brave_lock_held():
         return {"ok": True, "skipped": True, "reason": "Another Brave operation is in progress"}
+
+    if not _SWEEP_GUARD_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "reason": "Another Auto-Closer sweep is already running"}
 
     sent_buyers: list[str] = []
     skipped_reasons: list[str] = []
-    _set_cur_page(page)
+    prev_page = _get_cur_page()
+    _set_cur_page(resolved_page)
     pg_lbl = _cur_page()
     try:
         _AUTO_STATE["running_sweep"] = True
         _AUTO_STATE["state"] = "scanning"
         _AUTO_STATE["current_buyer"] = ""
         _AUTO_STATE["active_page_name"] = pg_lbl
+        _AUTO_STATE["active_page_key"] = pk
         _AUTO_STATE["last_error"] = ""
         _AUTO_STATE["sweeps_total"] += 1
 
@@ -437,7 +740,7 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
             _AUTO_STATE["last_summary"] = f"Resting: {rates['reason']}"
             return {"ok": True, "skipped": True, "reason": rates["reason"]}
 
-        scan = scan_brave_inbox(ensure_open=True)
+        scan = scan_brave_inbox(ensure_open=True, page_key=pk)
         candidates = select_auto_candidates(
             scan.get("leads") or [],
             min_score=cfg["min_score"],
@@ -450,7 +753,7 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
             return {"ok": True, "sent_count": 0, "sent_buyers": [], "summary": _AUTO_STATE["last_summary"]}
 
         for idx, cand in enumerate(candidates):
-            if is_closer_paused() and not force:
+            if (is_closer_paused() or _is_page_dm_paused(pk)) and not force:
                 skipped_reasons.append("Paused mid-sweep")
                 break
             rates = get_rate_stats("direct_dm")
@@ -459,12 +762,13 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
                 break
 
             buyer = cand["buyer"]
-            bkey = buyer.strip().lower()
+            bkey = _normalize_actor(buyer) or buyer.strip().lower()
             _AUTO_STATE["state"] = "replying"
             _AUTO_STATE["current_buyer"] = buyer
 
             try:
-                dr = open_and_draft_buyer(buyer, preview=cand.get("preview", ""))
+                # NOTE: open_and_draft_buyer acquires _BRAVE_LOCK ONLY for Brave UI, releasing it during Pocket AI HTTP calls!
+                dr = open_and_draft_buyer(buyer, preview=cand.get("preview", ""), page_key=pk)
                 if not dr.get("ok"):
                     _AUTO_STATE["recent_fail_buyers"][bkey] = time.time()
                     skipped_reasons.append(f"{buyer}: {dr.get('error', 'draft failed')}")
@@ -475,11 +779,11 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
                     skipped_reasons.append(f"{buyer}: lint failed")
                     log("warn", f"Auto-Closer blocked uncompliant draft for {buyer}: {dr.get('lint_issues')}")
                     continue
-                if is_closer_paused() and not force:
+                if (is_closer_paused() or _is_page_dm_paused(pk)) and not force:
                     skipped_reasons.append("Paused before send")
                     break
 
-                snd = send_approved_dm(dr["header_lock_buyer"], dr["draft_text"])
+                snd = send_approved_dm(dr["header_lock_buyer"], dr["draft_text"], page_key=pk)
                 if snd.get("sent"):
                     sent_buyers.append(dr["header_lock_buyer"])
                     _AUTO_STATE["auto_sent_total"] += 1
@@ -490,8 +794,9 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
                     log("warn", f"Auto-Closer could not verify delivery to {buyer}: {snd.get('error')}")
             except CloserSafetyAbort as se:
                 msg = str(se)
-                if "checkpoint" in msg.lower() or "login" in msg.lower() or "captcha" in msg.lower():
-                    # HARD FAIL-CLOSED: Auto-pause immediately on Meta checkpoint/login wall!
+                low_msg = msg.lower()
+                if "checkpoint" in low_msg or "login" in low_msg or "captcha" in low_msg or "blocked" in low_msg:
+                    # HARD FAIL-CLOSED: Auto-pause immediately on Meta checkpoint/login/soft-block wall!
                     set_closer_paused(True)
                     _AUTO_STATE["state"] = "halted_checkpoint"
                     _AUTO_STATE["last_error"] = msg
@@ -502,12 +807,11 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
                 skipped_reasons.append(f"{buyer}: {msg}")
                 log("warn", f"Auto-Closer Header-Lock skipped {buyer}: {msg}")
 
-            # Human jitter delay before moving to next buyer in same sweep
-            if idx + 1 < len(candidates) and not (is_closer_paused() and not force):
-                # Re-open clean inbox list for next buyer after short human pause
+            # Human jitter delay before moving to next buyer in same sweep (NO _BRAVE_LOCK held!)
+            if idx + 1 < len(candidates) and not ((is_closer_paused() or _is_page_dm_paused(pk)) and not force):
                 jitter = random.uniform(cfg["delay_min_sec"], cfg["delay_max_sec"])
                 time.sleep(jitter)
-                scan_brave_inbox(ensure_open=True)
+                scan_brave_inbox(ensure_open=True, page_key=pk)
 
         summary = (
             f"Sent {len(sent_buyers)} DM(s): {', '.join(sent_buyers)}"
@@ -518,7 +822,8 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
         return {"ok": True, "sent_count": len(sent_buyers), "sent_buyers": sent_buyers, "skipped": skipped_reasons, "summary": summary}
     except CloserSafetyAbort as se:
         msg = str(se)
-        if "checkpoint" in msg.lower() or "login" in msg.lower() or "captcha" in msg.lower():
+        low_msg = msg.lower()
+        if "checkpoint" in low_msg or "login" in low_msg or "captcha" in low_msg or "blocked" in low_msg:
             set_closer_paused(True)
             _AUTO_STATE["state"] = "halted_checkpoint"
         _AUTO_STATE["last_error"] = msg
@@ -531,14 +836,15 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
         log("warn", f"Auto-Closer error: {str(e)[:140]}")
         return {"ok": False, "error": str(e)[:180], "sent_buyers": sent_buyers}
     finally:
-        _set_cur_page(None)
+        _set_cur_page(prev_page)
         _AUTO_STATE["running_sweep"] = False
         _AUTO_STATE["current_buyer"] = ""
         _AUTO_STATE["last_sweep_ts"] = time.time()
-        _AUTO_STATE["next_sweep_ts"] = time.time() + cfg["sweep_interval_sec"]
+        sweep_jitter = random.uniform(0.85, 1.15)
+        _AUTO_STATE["next_sweep_ts"] = time.time() + (cfg["sweep_interval_sec"] * sweep_jitter)
         if _AUTO_STATE["state"] != "halted_checkpoint":
             _AUTO_STATE["state"] = "paused" if is_closer_paused() else "idle"
-        _BRAVE_LOCK.release()
+        _SWEEP_GUARD_LOCK.release()
 
 
 def get_auto_status() -> dict[str, Any]:
@@ -582,22 +888,73 @@ def auto_closer_daemon_loop(on_event: Any = None) -> None:
             if _AUTO_STATE["next_sweep_ts"] == 0.0:
                 _AUTO_STATE["next_sweep_ts"] = now + 10.0
             if now >= _AUTO_STATE["next_sweep_ts"]:
-                active_pages = pages_registry.get_active_pages()
+                active_pages = [
+                    p for p in pages_registry.get_active_pages()
+                    if not _is_page_dm_paused(str(p.get("page_key") or "sofia"))
+                ]
+                if not active_pages:
+                    _AUTO_STATE["last_summary"] = "All active pages have DM paused"
+                    _AUTO_STATE["next_sweep_ts"] = now + max(30.0, float(cfg.get("sweep_interval_sec") or 300) * 0.5)
+                    time.sleep(10.0)
+                    continue
                 pg = active_pages[_PAGE_ROTATE_IDX % len(active_pages)]
                 _PAGE_ROTATE_IDX += 1
                 run_auto_closer_sweep(on_event=on_event, force=False, page=pg)
             else:
                 time.sleep(5.0)
-        except Exception:
+        except Exception as e:
+            err = str(e)[:180]
+            _AUTO_STATE["last_error"] = err
+            _AUTO_STATE["last_summary"] = f"Daemon loop error: {err[:120]}"
+            if callable(on_event):
+                try:
+                    on_event("fault", f"Block 3 Auto-Closer daemon loop error: {err[:140]}")
+                except Exception:
+                    pass
             time.sleep(15.0)
 
 
-def score_buyer_lead(buyer: str, preview: str, recently_sent: bool = False) -> dict[str, Any]:
+def _is_replied_preview(prev: str, page_name: str = "") -> bool:
+    low = (prev or "").strip().lower()
+    if not low:
+        return False
+    if low.startswith(("you:", "tú:", "tu:", "you sent", "tú enviaste", "tu enviaste", "enviaste")):
+        return True
+    pname = (page_name or _cur_page() or "").strip()
+    if pname:
+        pnorm = _normalize_actor(pname)
+        prev_norm = _normalize_actor(prev)
+        if prev.lower().startswith(pname.lower() + ":") or (pnorm and prev_norm.startswith(pnorm + ":")):
+            return True
+    return False
+
+
+def score_buyer_lead(
+    buyer: str,
+    preview: str,
+    recently_sent: bool = False,
+    *,
+    asset_id: str = "",
+    page_name: str = "",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
     prev = (preview or "").strip()
-    if prev.startswith("You:") or prev.startswith("Tú:") or prev.startswith("Tu:"):
+    if _is_replied_preview(prev, page_name=page_name):
         return {"score": 10, "tier": "replied", "needs_reply": False, "reason": "Already replied"}
     if NON_ACTIONABLE_RE.search(prev):
         return {"score": 20, "tier": "low", "needs_reply": False, "reason": "Non-text / GIF / Voice"}
+
+    aid = str(asset_id or _cur_aid())
+    blocked, block_reason = _ledger_is_blocked(aid, "direct_dm", buyer, inbound_text=prev, db_path=db_path)
+    if blocked:
+        return {
+            "score": 12,
+            "tier": "replied",
+            "needs_reply": False,
+            "reason": f"Ledger blocked ({block_reason})" if block_reason else "Already handled (Ledger)",
+            "ledger_blocked": True,
+        }
+
     if recently_sent and not OBJECTION_OR_QUESTION_RE.search(prev):
         return {"score": 15, "tier": "replied", "needs_reply": False, "reason": "Sent in last 24h (SQLite)"}
 
@@ -712,11 +1069,20 @@ def verify_asset_id(snap: dict[str, Any], expected_asset_id: str = DEFAULT_ASSET
     raise CloserSafetyAbort(f"asset_id missing in Brave URL bar ('{url}') — open target Page Inbox first")
 
 
-def parse_inbox_threads(snap: dict[str, Any], recent_buyers_24h: set[str] | None = None) -> list[dict[str, Any]]:
+def parse_inbox_threads(
+    snap: dict[str, Any],
+    recent_buyers_24h: set[str] | None = None,
+    *,
+    asset_id: str = "",
+    page_name: str = "",
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
     els = snap.get("elements") or []
     sent_set = recent_buyers_24h or set()
     threads: list[dict[str, Any]] = []
     seen_names: set[str] = set()
+    aid = str(asset_id or _cur_aid())
+    pname = str(page_name or _cur_page())
     i = 0
     while i < len(els):
         el = els[i]
@@ -733,9 +1099,17 @@ def parse_inbox_threads(snap: dict[str, Any], recent_buyers_24h: set[str] | None
                         preview = lbl
                     elif not day:
                         day = lbl
-            if name and preview and name.lower() not in seen_names:
-                seen_names.add(name.lower())
-                scored = score_buyer_lead(name, preview, recently_sent=(name.lower() in sent_set))
+            nkey = _normalize_actor(name) or name.lower()
+            if name and preview and nkey not in seen_names:
+                seen_names.add(nkey)
+                scored = score_buyer_lead(
+                    name,
+                    preview,
+                    recently_sent=(name.lower() in sent_set or nkey in sent_set),
+                    asset_id=aid,
+                    page_name=pname,
+                    db_path=db_path,
+                )
                 threads.append({
                     "buyer": name,
                     "ref": ref_name,
@@ -781,13 +1155,29 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             reply_ref = f"@{el.get('ref')}"
         elif role == "image" and lbl.startswith("Seen by "):
             who = lbl.replace("Seen by ", "", 1).split(" at ")[0].strip()
-            if who.lower() == page_name.lower():
+            if _actor_names_match(who, page_name):
                 seen_page = True
             else:
                 seen_buyer = who
-        elif role == "text" and lbl and len(lbl) >= 3 and bounds and bounds[1] < 380:
+        elif (
+            role == "text"
+            and lbl
+            and len(lbl) >= 3
+            and bounds
+            and len(bounds) >= 2
+            and bounds[0] >= 440
+            and bounds[0] < 1050
+            and bounds[1] < 380
+        ):
             header_candidates.append(lbl)
         elif (role == "button" or (role == "text" and bounds and bounds[0] >= 170)) and lbl and len(lbl) >= 3:
+            if role == "button" and bounds and len(bounds) >= 1 and (bounds[0] < 440 or bounds[0] >= 1050):
+                continue
+            if role == "text" and bounds:
+                if bounds[0] >= 1050:
+                    continue
+                if len(bounds) >= 4 and bounds[2] <= 440:
+                    continue
             clean_lbl = lbl.replace("\u200b", "").strip()
             if (
                 not clean_lbl
@@ -809,7 +1199,8 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             ):
                 continue
             low = clean_lbl.lower()
-            is_right_aligned = len(bounds) >= 4 and bounds[0] >= 540 and bounds[2] >= 900
+            center_x = ((bounds[0] + bounds[2]) / 2.0) if len(bounds) >= 4 else 0.0
+            is_right_aligned = len(bounds) >= 4 and (bounds[2] >= 900 or center_x >= 680)
             is_outgoing = is_right_aligned or any(
                 sig in low
                 for sig in ("linktw.in/", "linktwin.co/", "amazon us", "amazon ee. uu.", "rootation berberine", "la página sale en inglés")
@@ -839,22 +1230,28 @@ def verify_header_lock(thread: dict[str, Any], expected_buyer: str, expected_pre
 
     seen = (thread.get("seen_buyer") or "").strip()
     if seen:
-        if seen.lower() == exp.lower():
+        if _actor_names_match(seen, exp):
             return seen
         raise CloserSafetyAbort(f"HEADER-LOCK MISMATCH: Active thread shows '{seen}', expected '{exp}'.")
 
     # Fallback for brand-new unread buyers who have no "Seen by <Buyer>" receipt yet:
-    # Require explicit name match in top header candidates OR exact message preview in active thread
+    # 1) Explicit name match (with accent-folding + truncated '...' support) in right-pane header candidates
     for cand in thread.get("header_candidates") or []:
-        if cand.strip().lower() == exp.lower():
-            return cand.strip()
-    if expected_preview:
-        prev_low = expected_preview.strip().lower()[:24]
-        for msg in thread.get("buyer_messages") or []:
-            if prev_low and prev_low in msg.lower():
-                return exp
+        c = cand.strip()
+        if _actor_names_match(c, exp):
+            return c
+    # 2) Strict long unique preview fallback ONLY when len(preview) >= 18 (blocks generic 'Precio'/'Hola' collisions!)
+    prev_clean = re.sub(r"\s+", " ", (expected_preview or "").strip())
+    if len(prev_clean) >= 18:
+        prev_probe = _normalize_actor(prev_clean)[:32]
+        matches = [
+            msg for msg in (thread.get("buyer_messages") or [])
+            if prev_probe and prev_probe in _normalize_actor(msg)
+        ]
+        if len(matches) == 1:
+            return exp
 
-    raise CloserSafetyAbort(f"HEADER-LOCK ABORT: Could not verify '{exp}' on active Brave thread (no Seen-by or header match).")
+    raise CloserSafetyAbort(f"HEADER-LOCK ABORT: Could not verify '{exp}' on active Brave thread (no Seen-by or right-pane header match).")
 
 
 def _snap_brave(ensure_open: bool = False, navigate_inbox: bool = False) -> dict[str, Any]:
@@ -871,66 +1268,73 @@ def _snap_brave(ensure_open: bool = False, navigate_inbox: bool = False) -> dict
     return data if (ok and isinstance(data, dict)) else {"ok": False, "error": str(data)}
 
 
-def scan_brave_inbox(ensure_open: bool = True) -> dict[str, Any]:
-    with _BRAVE_LOCK:
+def scan_brave_inbox(ensure_open: bool = True, page_key: str = "") -> dict[str, Any]:
+    with _page_context(page_key):
+        pk = _cur_page_key()
         aid = _cur_aid()
         pname = _cur_page()
-        snap = _snap_brave(ensure_open=ensure_open, navigate_inbox=False)
-        url = extract_url_bar(snap) if snap.get("ok") else ""
-        on_sofia_inbox = (
-            snap.get("ok")
-            and (snap.get("package") or "").lower() == BRAVE_PKG
-            and "business.facebook.com/latest/inbox" in url
-            and url_matches_asset_id(url, aid)
-        )
-        if ensure_open and not on_sofia_inbox:
-            snap = _snap_brave(navigate_inbox=True)
-            # Poll up to 8s for Meta Business Suite React SPA + Instagram banner to finish layout shift
-            for _ in range(5):
-                if parse_inbox_threads(snap):
-                    time.sleep(1.8)
+        cache = _get_closer_cache(pk)
+        with _BRAVE_LOCK:
+            snap = _snap_brave(ensure_open=ensure_open, navigate_inbox=False)
+            url = extract_url_bar(snap) if snap.get("ok") else ""
+            on_target_inbox = (
+                snap.get("ok")
+                and (snap.get("package") or "").lower() == BRAVE_PKG
+                and "business.facebook.com/latest/inbox" in url
+                and url_matches_asset_id(url, aid)
+            )
+            if ensure_open and not on_target_inbox:
+                snap = _snap_brave(navigate_inbox=True)
+                # Poll up to 8s for Meta Business Suite React SPA + Instagram banner to finish layout shift
+                for _ in range(5):
+                    if parse_inbox_threads(snap, asset_id=aid, page_name=pname):
+                        time.sleep(1.8)
+                        snap = _snap_brave(ensure_open=False)
+                        break
+                    time.sleep(1.5)
                     snap = _snap_brave(ensure_open=False)
-                    break
-                time.sleep(1.5)
-                snap = _snap_brave(ensure_open=False)
 
-        assert_brave_valid(snap)
-        verified_aid = verify_asset_id(snap, aid)
-        rates = get_rate_stats("direct_dm")
-        threads = parse_inbox_threads(snap, rates["recent_buyers_24h"])
-        active = parse_active_thread(snap, pname)
-
-        # If Brave is showing a single-thread view (0 inbox rows), swipe right once; if still 0, navigate to clean inbox/all URL
-        if not threads:
-            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "right"}, timeout=6.0)
-            time.sleep(0.8)
-            snap2 = _snap_brave(ensure_open=False)
-            if snap2.get("ok"):
-                threads = parse_inbox_threads(snap2, rates["recent_buyers_24h"])
-        if not threads and ensure_open:
-            snap = _snap_brave(navigate_inbox=True)
-            for _ in range(5):
-                threads = parse_inbox_threads(snap, rates["recent_buyers_24h"])
-                if threads:
-                    time.sleep(1.8)
-                    snap = _snap_brave(ensure_open=False)
-                    threads = parse_inbox_threads(snap, rates["recent_buyers_24h"])
-                    break
-                time.sleep(1.5)
-                snap = _snap_brave(ensure_open=False)
             assert_brave_valid(snap)
             verified_aid = verify_asset_id(snap, aid)
+            rates = get_rate_stats("direct_dm", asset_id=verified_aid)
+            threads = parse_inbox_threads(snap, rates["recent_buyers_24h"], asset_id=verified_aid, page_name=pname)
+            active = parse_active_thread(snap, pname)
+
+            # If Brave is showing a single-thread view (0 inbox rows), swipe right once; if still 0, navigate to clean inbox/all URL
+            if not threads:
+                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "right"}, timeout=6.0)
+                time.sleep(0.8)
+                snap2 = _snap_brave(ensure_open=False)
+                if snap2.get("ok"):
+                    threads = parse_inbox_threads(snap2, rates["recent_buyers_24h"], asset_id=verified_aid, page_name=pname)
+            if not threads and ensure_open:
+                snap = _snap_brave(navigate_inbox=True)
+                for _ in range(5):
+                    threads = parse_inbox_threads(snap, rates["recent_buyers_24h"], asset_id=verified_aid, page_name=pname)
+                    if threads:
+                        time.sleep(1.8)
+                        snap = _snap_brave(ensure_open=False)
+                        threads = parse_inbox_threads(snap, rates["recent_buyers_24h"], asset_id=verified_aid, page_name=pname)
+                        break
+                    time.sleep(1.5)
+                    snap = _snap_brave(ensure_open=False)
+                assert_brave_valid(snap)
+                verified_aid = verify_asset_id(snap, aid)
 
         # Enrich each scanned lead with persistent Buyer Memory, Recurring Persona & Human-Takeover Auto-Mute
         enriched_threads: list[dict[str, Any]] = []
         for t in threads:
-            is_manual_reply = (t["preview"].startswith("You:") or t["preview"].startswith("Tú:") or t["preview"].startswith("Tu:")) and (t["buyer"].lower() not in rates["recent_buyers_24h"])
+            replied_prev = _is_replied_preview(t["preview"], page_name=pname)
+            b_norm = _normalize_actor(t["buyer"]) or t["buyer"].lower()
+            is_manual_reply = replied_prev and (t["buyer"].lower() not in rates["recent_buyers_24h"] and b_norm not in rates["recent_buyers_24h"])
             prof = buyer_memory.ingest_buyer_touchpoint(
                 t["buyer"],
-                inbound_messages=[] if (t["preview"].startswith("You:") or t["preview"].startswith("Tú:") or t["preview"].startswith("Tu:")) else [t["preview"]],
-                outbound_messages=[t["preview"].split(":", 1)[1].strip()] if (t["preview"].startswith("You:") or t["preview"].startswith("Tú:") or t["preview"].startswith("Tu:")) else [],
+                inbound_messages=[] if replied_prev else [t["preview"]],
+                outbound_messages=[t["preview"].split(":", 1)[1].strip()] if (replied_prev and ":" in t["preview"]) else [],
                 manual_human_detected=is_manual_reply,
             )
+            t["page_key"] = pk
+            t["asset_id"] = verified_aid
             t["persona_id"] = prof.get("persona_id", "curious_general")
             t["persona_badge"] = prof.get("persona_badge", "Curious")
             t["persona_label"] = prof.get("persona_label", "General Fan")
@@ -944,14 +1348,18 @@ def scan_brave_inbox(ensure_open: bool = True) -> dict[str, Any]:
             enriched_threads.append(t)
         threads = enriched_threads
 
-        _CLOSER_CACHE["last_scan_ts"] = time.time()
-        _CLOSER_CACHE["asset_verified"] = verified_aid
-        _CLOSER_CACHE["leads"] = threads
+        _ledger_record_scan_items(pk, verified_aid, "direct_dm", threads)
+
+        cache["last_scan_ts"] = time.time()
+        cache["asset_verified"] = verified_aid
+        cache["leads"] = threads
 
         hot_cnt = sum(1 for t in threads if t["needs_reply"] and t["tier"] == "hot")
         pending_cnt = sum(1 for t in threads if t["needs_reply"])
         return {
             "ok": True,
+            "page_key": pk,
+            "page_name": pname,
             "asset_id_verified": verified_aid,
             "threads_total": len(threads),
             "pending_count": pending_cnt,
@@ -984,32 +1392,38 @@ def extract_profile_sidebar_bio(snap: dict[str, Any], buyer_name: str) -> str:
     return " · ".join(facts[:5])
 
 
-def enrich_active_buyer_profile(buyer: str) -> dict[str, Any]:
+def enrich_active_buyer_profile(buyer: str, page_key: str = "") -> dict[str, Any]:
     """Rate-limited human-paced profile context capture from Brave Business Suite sidebar."""
-    now = time.time()
-    wait_left = 15.0 - (now - float(_CLOSER_CACHE.get("last_enrich_ts") or 0.0))
-    if wait_left > 0:
-        return {"ok": False, "error": f"Human-pace cooldown active — wait {int(wait_left) + 1}s before next profile check"}
+    with _page_context(page_key):
+        pk = _cur_page_key()
+        cache = _get_closer_cache(pk)
+        now = time.time()
+        wait_left = 15.0 - (now - float(cache.get("last_enrich_ts") or 0.0))
+        if wait_left > 0:
+            return {"ok": False, "error": f"Human-pace cooldown active — wait {int(wait_left) + 1}s before next profile check"}
 
-    snap = _snap_brave(ensure_open=False)
-    assert_brave_valid(snap)
-    verify_asset_id(snap, _cur_aid())
-    _CLOSER_CACHE["last_enrich_ts"] = now
+        with _BRAVE_LOCK:
+            snap = _snap_brave(ensure_open=False)
+            assert_brave_valid(snap)
+            verify_asset_id(snap, _cur_aid())
+            cache["last_enrich_ts"] = now
 
-    bio = extract_profile_sidebar_bio(snap, buyer)
-    active = parse_active_thread(snap, _cur_page())
-    prof = buyer_memory.ingest_buyer_touchpoint(
-        buyer,
-        inbound_messages=active.get("buyer_messages") or [],
-        outbound_messages=active.get("page_messages") or [],
-        profile_bio=bio or "Profile inspected in Meta Business Suite",
-    )
-    return {
-        "ok": True,
-        "buyer": buyer,
-        "extracted_bio": bio or "No public city/bio shown in Business Suite sidebar (conversation signals saved)",
-        "profile": prof,
-    }
+            bio = extract_profile_sidebar_bio(snap, buyer)
+            active = parse_active_thread(snap, _cur_page())
+
+        prof = buyer_memory.ingest_buyer_touchpoint(
+            buyer,
+            inbound_messages=active.get("buyer_messages") or [],
+            outbound_messages=active.get("page_messages") or [],
+            profile_bio=bio or "Profile inspected in Meta Business Suite",
+        )
+        return {
+            "ok": True,
+            "page_key": pk,
+            "buyer": buyer,
+            "extracted_bio": bio or "No public city/bio shown in Business Suite sidebar (conversation signals saved)",
+            "profile": prof,
+        }
 
 
 _COMPOSER_PLACEHOLDER_HINTS = (
@@ -1019,9 +1433,17 @@ _COMPOSER_PLACEHOLDER_HINTS = (
     "type a message",
     "responder",
     "escribe un mensaje",
+    "escribe una respuesta",
     "search",
     "buscar",
 )
+
+
+def _is_placeholder_input_label(lbl: str) -> bool:
+    low = (lbl or "").replace("\u200b", "").strip().lower()
+    if not low:
+        return True
+    return any(h in low for h in _COMPOSER_PLACEHOLDER_HINTS)
 
 
 def fit_reply_within_limit(text: str, bio_link: str, max_chars: int = 410) -> str:
@@ -1062,20 +1484,29 @@ def verify_dm_post_send(post_els: list[dict[str, Any]], clean_text: str, bio_lin
     )
     draft_probe = (clean_text or "")[:16].strip().lower()
     draft_still_in_input = False
+    composer_has_draft = False
+    has_non_url_input = False
     for e in post_els:
         if e.get("role") != "input" or e.get("resource_id") == "url_bar":
             continue
-        lbl = (e.get("label") or "").replace("\u200b", "").strip().lower()
-        if not lbl or any(h in lbl for h in _COMPOSER_PLACEHOLDER_HINTS):
+        lbl = (e.get("label") or "").replace("\u200b", "").strip()
+        low = lbl.lower()
+        if low in ("search", "buscar"):
             continue
-        if (draft_probe and draft_probe in lbl) or (bio_slug and bio_slug in lbl):
+        has_non_url_input = True
+        if _is_placeholder_input_label(lbl):
+            continue
+        composer_has_draft = True
+        if (draft_probe and draft_probe in low) or (bio_slug and bio_slug in low):
             draft_still_in_input = True
             break
-    composer_cleared = (not draft_still_in_input) and (not send_still_visible)
-    sent_ok = bool((like_restored and composer_cleared) or bubble_found)
+    composer_cleared = (like_restored or has_non_url_input) and (not draft_still_in_input) and (not composer_has_draft) and (not send_still_visible)
+    sent_ok = bool(composer_cleared or bubble_found)
     return sent_ok, {
         "like_restored": like_restored,
         "composer_cleared": composer_cleared,
+        "composer_has_draft": composer_has_draft,
+        "draft_still_in_input": draft_still_in_input,
         "bubble_found": bubble_found,
         "send_still_visible": send_still_visible,
     }
@@ -1083,7 +1514,7 @@ def verify_dm_post_send(post_els: list[dict[str, Any]], clean_text: str, bio_lin
 
 def _lint_dm_with_bio(text: str) -> tuple[bool, list[str]]:
     ok, issues = block2_ai.lint_sofia_text(text, require_amazon=True, forbid_urls=False)
-    bio = _cur_bio()
+    bio = _cur_dm_link()
     bio_slug = bio.lower().split("://", 1)[-1].rstrip("/")
     if bio_slug and bio_slug not in (text or "").lower():
         issues = list(issues) + [f"Missing required bio link ({bio})"]
@@ -1091,65 +1522,78 @@ def _lint_dm_with_bio(text: str) -> tuple[bool, list[str]]:
     return ok, issues
 
 
-def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
+def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> dict[str, Any]:
     target_buyer = buyer.strip()
     if not target_buyer:
         return {"ok": False, "error": "Buyer name is required"}
 
-    with _BRAVE_LOCK:
-        snap = _snap_brave(ensure_open=False)
-        if (snap.get("package") or "").lower() != BRAVE_PKG:
-            snap = _snap_brave(ensure_open=True)
-        assert_brave_valid(snap)
+    with _page_context(page_key):
+        pk = _cur_page_key()
         aid = _cur_aid()
         pname = _cur_page()
-        verified_aid = verify_asset_id(snap, aid)
+        dm_link = _cur_dm_link()
+        voice = _cur_voice()
+        cache = _get_closer_cache(pk)
+        t0 = time.monotonic()
+        steps: list[dict[str, Any]] = []
 
-        # Tap buyer thread and verify Header-Lock (with 1 automatic clean-reload retry if a new message shifted rows mid-tap)
-        locked_buyer = ""
-        active: dict[str, Any] = {}
-        for attempt in range(2):
-            threads = parse_inbox_threads(snap)
-            match = next((t for t in threads if t["buyer"].lower() == target_buyer.lower()), None)
-            if match:
-                preview = preview or match["preview"]
-                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
-                time.sleep(2.0)
-                snap = _snap_brave(ensure_open=False)
-                assert_brave_valid(snap)
-                verified_aid = verify_asset_id(snap, aid)
+        # Phase 1: Hold _BRAVE_LOCK ONLY for Android Brave UI navigation & scraping!
+        with _BRAVE_LOCK:
+            snap = _snap_brave(ensure_open=False)
+            if (snap.get("package") or "").lower() != BRAVE_PKG:
+                snap = _snap_brave(ensure_open=True)
+            assert_brave_valid(snap)
+            verified_aid = verify_asset_id(snap, aid)
 
-            active = parse_active_thread(snap, pname)
-            if not active["reply_ref"] and not active["buyer_messages"]:
-                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "left"}, timeout=6.0)
-                time.sleep(0.9)
-                snap = _snap_brave(ensure_open=False)
-                assert_brave_valid(snap)
-                active = parse_active_thread(snap, pname)
-
-            try:
-                locked_buyer = verify_header_lock(active, target_buyer, expected_preview=preview)
-                break
-            except CloserSafetyAbort:
-                if attempt == 0:
-                    # Row likely shifted due to Instagram banner or incoming message — reload clean inbox and retry ONCE
-                    snap = _snap_brave(navigate_inbox=True)
-                    for _ in range(5):
-                        if parse_inbox_threads(snap):
-                            time.sleep(1.8)
-                            snap = _snap_brave(ensure_open=False)
-                            break
-                        time.sleep(1.5)
-                        snap = _snap_brave(ensure_open=False)
+            # Tap buyer thread and verify Header-Lock (with 1 automatic clean-reload retry if a new message shifted rows mid-tap)
+            locked_buyer = ""
+            active: dict[str, Any] = {}
+            for attempt in range(2):
+                threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
+                match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
+                if match:
+                    preview = preview or match["preview"]
+                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
+                    time.sleep(2.0)
+                    snap = _snap_brave(ensure_open=False)
                     assert_brave_valid(snap)
                     verified_aid = verify_asset_id(snap, aid)
-                else:
-                    raise
-        # Burst-group all consecutive buyer messages + sidebar bio into persistent Buyer Memory & Persona classifier
+
+                active = parse_active_thread(snap, pname)
+                if not active["reply_ref"] and not active["buyer_messages"]:
+                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "left"}, timeout=6.0)
+                    time.sleep(0.9)
+                    snap = _snap_brave(ensure_open=False)
+                    assert_brave_valid(snap)
+                    active = parse_active_thread(snap, pname)
+
+                try:
+                    locked_buyer = verify_header_lock(active, target_buyer, expected_preview=preview)
+                    steps.append({"step": "header_lock", "status": "ok", "detail": f"Locked {locked_buyer} (attempt {attempt + 1})", "ts": time.time()})
+                    break
+                except CloserSafetyAbort as se:
+                    steps.append({"step": "header_lock", "status": "retry" if attempt == 0 else "fault", "detail": str(se)[:160], "ts": time.time()})
+                    if attempt == 0:
+                        # Row likely shifted due to Instagram banner or incoming message — reload clean inbox and retry ONCE
+                        snap = _snap_brave(navigate_inbox=True)
+                        for _ in range(5):
+                            if parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname):
+                                time.sleep(1.8)
+                                snap = _snap_brave(ensure_open=False)
+                                break
+                            time.sleep(1.5)
+                            snap = _snap_brave(ensure_open=False)
+                        assert_brave_valid(snap)
+                        verified_aid = verify_asset_id(snap, aid)
+                    else:
+                        raise
+
+            sidebar_bio = extract_profile_sidebar_bio(snap, locked_buyer)
+
+        # Phase 2: Release _BRAVE_LOCK BEFORE buyer_memory + 45s Pocket AI HTTP calls (eliminates lock starvation!)
         msgs = active["buyer_messages"] or ([preview] if preview else [])
         if preview and not any(preview.lower()[:20] in m.lower() for m in msgs):
             msgs = [preview] + msgs
-        sidebar_bio = extract_profile_sidebar_bio(snap, locked_buyer)
         profile = buyer_memory.ingest_buyer_touchpoint(
             locked_buyer,
             inbound_messages=msgs,
@@ -1159,18 +1603,18 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
         memory_block = buyer_memory.format_memory_and_persona_for_prompt(locked_buyer)
 
         buyer_block = "\n".join(f"- Buyer: {m}" for m in msgs[-5:]) or "- (new inquiry)"
-        page_block = "\n".join(f"- Sofía already sent: {m}" for m in (active["page_messages"] or [])[-2:]) or "- (none)"
+        page_block = "\n".join(f"- {pname} already sent: {m}" for m in (active["page_messages"] or [])[-2:]) or "- (none)"
 
         prompt = (
-            f"You are {_cur_page()} ({_cur_voice()}) answering a Messenger DM.\n"
+            f"You are {pname} ({voice}) answering a Messenger DM.\n"
             f"{memory_block}\n\n"
-            f"What {_cur_page()} already sent earlier (DO NOT repeat verbatim):\n{page_block}\n"
+            f"What {pname} already sent earlier (DO NOT repeat verbatim):\n{page_block}\n"
             f"Latest burst of messages from the buyer (reply to ALL points in ONE unified warm message):\n{buyer_block}\n\n"
             "STRICT RULES:\n"
             "1. Reply in natural, friendly US Spanish (2-3 short sentences max, <= 340 chars). Follow the PERSONA PLAYBOOK and OWNER HANDLING PLAYBOOK above.\n"
-            "2. NEVER make medical claims AND NEVER write the words 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', or 'insulina' (not even in negation). Frame positively as 'un suplemento diario sin azúcar de berberina con canela de Ceilán (2 gomitas con la cena) para apoyar tu rutina de bienestar'.\n"
+            "2. NEVER make medical claims AND NEVER write the words 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', 'insulina', 'metformina', 'ozempic', 'enfermedad', 'presión arterial', 'glucosa', 'prediabetes', or 'colesterol' (not even in negation). Frame positively as 'un suplemento diario sin azúcar de berberina con canela de Ceilán (2 gomitas con la cena) para apoyar tu rutina de bienestar'.\n"
             "3. Clarify it is sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, listed in English as 'Rootation Berberine Gummies'; if they mention no credit card, clearly explain Amazon Gift Cards bought with cash at Walmart/Walgreens/CVS/7-Eleven) and we do NOT sell by phone.\n"
-            f"4. Include the official raw URL cleanly (NO Markdown, NO brackets, NO bold asterisks): {_cur_bio()}\n"
+            f"4. Include the official raw URL cleanly (NO Markdown, NO brackets, NO bold asterisks): {dm_link}\n"
             "5. Output ONLY the exact plain-text message to send."
         )
 
@@ -1179,28 +1623,68 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
             time.sleep(2.0)
             ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 180}, timeout=45.0)
         if not ai_ok or not isinstance(ai_data, dict) or not ai_data.get("ok"):
-            return {"ok": False, "error": f"Pocket AI failed (HTTP {code}): {ai_data}"}
+            err_msg = f"Pocket AI failed (HTTP {code}): {ai_data}"
+            steps.append({"step": "pocket_ai_draft", "status": "fault", "detail": err_msg[:180], "ts": time.time()})
+            _ledger_record_attempt_only(
+                page_key=pk,
+                asset_id=verified_aid,
+                channel="direct_dm",
+                actor_name=locked_buyer,
+                inbound_text=preview or (msgs[-1] if msgs else ""),
+                outcome="failed",
+                reason=err_msg,
+                steps=steps,
+                total_ms=round((time.monotonic() - t0) * 1000, 1),
+            )
+            return {"ok": False, "error": err_msg}
 
         draft = block2_ai.sanitize_plain_text(str(ai_data.get("text") or ""))
         lint_ok, lint_issues = _lint_dm_with_bio(draft)
-        # Auto-recover from >420-char AI drafts (e.g. Elisa Taborda) instead of dropping hot buyers!
-        if not lint_ok and any("too long" in str(i).lower() for i in lint_issues):
-            short_prompt = (
-                f"Shorten this Spanish Messenger reply to STRICTLY <= 320 characters total (2 short sentences). "
-                f"Keep the exact URL {_cur_bio()} at the end, keep it warm and compliant (NO medical claims/words). "
-                f"Output ONLY the shortened plain-text message:\n\n{draft}"
-            )
-            r_ok, _, _, r_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": short_prompt, "max_tokens": 130}, timeout=30.0)
-            if r_ok and isinstance(r_data, dict) and r_data.get("ok"):
-                cand_short = block2_ai.sanitize_plain_text(str(r_data.get("text") or ""))
-                if cand_short:
-                    draft = cand_short
-            draft = fit_reply_within_limit(draft, _cur_bio(), max_chars=410)
+        steps.append({"step": "pocket_ai_draft", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
+
+        # Auto-recover from >420-char AI drafts OR missing bio URL / 'Amazon' mention instead of dropping hot buyers!
+        needs_fit = any(
+            ("too long" in str(i).lower())
+            or ("missing required bio link" in str(i).lower())
+            or ("url" in str(i).lower())
+            or ("amazon" in str(i).lower())
+            for i in lint_issues
+        )
+        if not lint_ok and needs_fit:
+            if any("too long" in str(i).lower() for i in lint_issues):
+                short_prompt = (
+                    f"Shorten this Spanish Messenger reply to STRICTLY <= 320 characters total (2 short sentences). "
+                    f"Mention Amazon EE. UU. and keep the exact URL {dm_link} at the end, warm and compliant (NO medical claims/words). "
+                    f"Output ONLY the shortened plain-text message:\n\n{draft}"
+                )
+                r_ok, _, _, r_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": short_prompt, "max_tokens": 130}, timeout=30.0)
+                if r_ok and isinstance(r_data, dict) and r_data.get("ok"):
+                    cand_short = block2_ai.sanitize_plain_text(str(r_data.get("text") or ""))
+                    if cand_short:
+                        draft = cand_short
+            if "amazon" not in draft.lower():
+                draft = f"{draft.rstrip(' .!')} — disponible solo en Amazon EE. UU.".strip()
+            draft = fit_reply_within_limit(draft, dm_link, max_chars=410)
             lint_ok, lint_issues = _lint_dm_with_bio(draft)
-        rates = get_rate_stats("direct_dm")
+            steps.append({"step": "auto_fit_lint", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
+
+        rates = get_rate_stats("direct_dm", asset_id=verified_aid)
+        _ledger_record_attempt_only(
+            page_key=pk,
+            asset_id=verified_aid,
+            channel="direct_dm",
+            actor_name=locked_buyer,
+            inbound_text=preview or (msgs[-1] if msgs else ""),
+            outcome="waiting" if lint_ok else "failed",
+            reason=("drafted" if lint_ok else "; ".join(lint_issues)),
+            steps=steps,
+            total_ms=round((time.monotonic() - t0) * 1000, 1),
+        )
 
         draft_packet = {
             "ok": True,
+            "page_key": pk,
+            "page_name": pname,
             "asset_id_verified": verified_aid,
             "header_lock_buyer": locked_buyer,
             "profile": profile,
@@ -1217,131 +1701,295 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
             "sent": False,
             "created_at": time.time(),
         }
-        _CLOSER_CACHE["active_draft"] = draft_packet
+        cache["active_draft"] = draft_packet
         return draft_packet
 
 
-def send_approved_dm(buyer: str, text: str) -> dict[str, Any]:
-    clean_text = block2_ai.sanitize_plain_text(text)
-    lint_ok, lint_issues = _lint_dm_with_bio(clean_text)
-    if not lint_ok:
-        return {"ok": False, "sent": False, "error": "Compliance lint failed: " + "; ".join(lint_issues), "lint_issues": lint_issues}
+def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | None = None) -> dict[str, Any]:
+    target_buyer = (buyer or "").strip()
+    if not target_buyer:
+        return {"ok": False, "sent": False, "error": "Buyer name is required"}
 
-    with _BRAVE_LOCK:
-        rates = get_rate_stats("direct_dm")
-        if not rates["allowed"]:
-            return {"ok": False, "sent": False, "error": f"Rate ceiling reached: {rates['reason']}"}
+    with _page_context(page_key):
+        pk = _cur_page_key()
+        aid = _cur_aid()
+        pname = _cur_page()
+        dm_link = _cur_dm_link()
+        cache = _get_closer_cache(pk)
 
-        # Fresh fail-closed re-verification right before typing/sending!
-        snap = _snap_brave(ensure_open=False)
-        assert_brave_valid(snap)
-        verified_aid = verify_asset_id(snap, _cur_aid())
-        active = parse_active_thread(snap, _cur_page())
-        cached_preview = ""
-        if _CLOSER_CACHE.get("active_draft") and _CLOSER_CACHE["active_draft"].get("header_lock_buyer", "").lower() == buyer.strip().lower():
-            msgs = _CLOSER_CACHE["active_draft"].get("buyer_messages") or []
-            cached_preview = msgs[-1] if msgs else ""
-        locked_buyer = verify_header_lock(active, buyer, expected_preview=cached_preview)
+        clean_text = block2_ai.sanitize_plain_text(text)
+        lint_ok, lint_issues = _lint_dm_with_bio(clean_text)
+        if not lint_ok:
+            return {"ok": False, "sent": False, "error": "Compliance lint failed: " + "; ".join(lint_issues), "lint_issues": lint_issues}
 
-        if not active["reply_ref"]:
-            return {"ok": False, "sent": False, "error": "Reply input box not visible on screen — re-open buyer thread first"}
-
-        # Step 1: Paste text into Meta Business Suite's React contenteditable composer (submit=False first!)
         t0 = time.monotonic()
-        ok, code, ms, data = _http_json(
-            "POST",
-            f"{PHONE_STATION_URL}/act",
-            {"action": "type", "target": active["reply_ref"], "value": clean_text, "submit": False, "include_snapshot": False},
-            timeout=12.0,
-        )
-        if not (ok and isinstance(data, dict) and data.get("ok")):
-            return {"ok": False, "sent": False, "error": f"Failed pasting into Brave composer (HTTP {code}): {data}"}
+        steps: list[dict[str, Any]] = []
 
-        time.sleep(0.7)
-        mid_snap = _snap_brave(ensure_open=False)
-        mid_els = mid_snap.get("elements") or []
+        def _add_step(name: str, status: str, detail: str = "") -> None:
+            steps.append({"step": name, "status": status, "detail": str(detail)[:200], "ts": time.time()})
 
-        # Step 2: Locate explicit Meta Business Suite "Send" button (replaces "Send a Like" once text is pasted!)
-        send_ref = None
-        composer_filled = False
-        first_word = clean_text.split()[0].lower() if clean_text.split() else ""
-        for el in mid_els:
-            lbl = (el.get("label") or "").replace("\u200b", "").strip()
-            low = lbl.lower()
-            if el.get("role") == "input" and el.get("resource_id") != "url_bar":
-                if first_word and first_word in low or len(lbl) >= 15:
-                    composer_filled = True
-            if el.get("role") == "button" and (low == "send" or low == "enviar" or low.startswith("press enter to send") or low == "send message"):
-                send_ref = f"@{el['ref']}"
-                composer_filled = True
+        with _BRAVE_LOCK:
+            rates = get_rate_stats("direct_dm", db_path=db_path, asset_id=aid)
+            if not rates["allowed"]:
+                return {"ok": False, "sent": False, "error": f"Rate ceiling reached: {rates['reason']}"}
 
-        if not composer_filled and not send_ref:
+            cached_preview = ""
+            active_draft = cache.get("active_draft")
+            if active_draft and _actor_names_match(active_draft.get("header_lock_buyer", ""), target_buyer):
+                msgs = active_draft.get("buyer_messages") or []
+                cached_preview = msgs[-1] if msgs else ""
+
+            # WRITE-AHEAD INTENT LOCK: Acquire BEFORE touching Brave UI / typing / tapping Send!
+            intent = _ledger_begin_send_intent(
+                page_key=pk,
+                asset_id=aid,
+                channel="direct_dm",
+                actor_name=target_buyer,
+                post_title="",
+                inbound_text=cached_preview,
+                draft_text=clean_text,
+                db_path=db_path,
+            )
+            item_id = intent.get("item_id")
+            attempt_id = intent.get("attempt_id")
+            if not intent.get("allowed", True):
+                reason = str(intent.get("reason") or "blocked")
+                _add_step("begin_send_intent", "blocked", reason)
+                return {
+                    "ok": False,
+                    "sent": False,
+                    "blocked": True,
+                    "reason": reason,
+                    "error": f"Ledger blocked duplicate send ({reason})",
+                    "item_id": item_id,
+                    "attempt_id": attempt_id,
+                }
+            _add_step("begin_send_intent", "ok", f"item={item_id} attempt={attempt_id}")
+
+            submitted = False
+            try:
+                # Fresh fail-closed re-verification right before typing/sending!
+                snap = _snap_brave(ensure_open=False)
+                assert_brave_valid(snap)
+                verified_aid = verify_asset_id(snap, aid)
+                active = parse_active_thread(snap, pname)
+                locked_buyer = verify_header_lock(active, target_buyer, expected_preview=cached_preview)
+                _add_step("header_lock", "ok", f"Locked {locked_buyer}")
+
+                if not active["reply_ref"]:
+                    err = "Reply input box not visible on screen — re-open buyer thread first"
+                    _add_step("locate_composer", "fault", err)
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=err, mark_skipped=False,
+                        steps=steps, total_ms=round((time.monotonic() - t0) * 1000, 1), db_path=db_path,
+                    )
+                    return {"ok": False, "sent": False, "error": err, "item_id": item_id, "attempt_id": attempt_id}
+
+                # Step 1: Paste text into Meta Business Suite's React contenteditable composer (submit=False!)
+                ok, code, ms, data = _http_json(
+                    "POST",
+                    f"{PHONE_STATION_URL}/act",
+                    {"action": "type", "target": active["reply_ref"], "value": clean_text, "submit": False, "include_snapshot": False},
+                    timeout=12.0,
+                )
+                if not (ok and isinstance(data, dict) and data.get("ok")):
+                    err = f"Failed pasting into Brave composer (HTTP {code}): {data}"
+                    _add_step("paste_draft", "fault", err)
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=err, mark_skipped=False,
+                        steps=steps, total_ms=round((time.monotonic() - t0) * 1000, 1), db_path=db_path,
+                    )
+                    return {"ok": False, "sent": False, "error": err, "item_id": item_id, "attempt_id": attempt_id}
+                _add_step("paste_draft", "ok", f"Pasted ({ms}ms)")
+
+                # Step 2: Locate explicit Meta Business Suite "Send" button & verify non-placeholder composer content
+                def _inspect_mid_elements(elements: list[dict[str, Any]]) -> tuple[str | None, bool]:
+                    found_send: str | None = None
+                    filled = False
+                    first_word = clean_text.split()[0].lower() if clean_text.split() else ""
+                    draft_prefix = clean_text[:16].strip().lower()
+                    bio_slug = dm_link.lower().split("://", 1)[-1].rstrip("/") if dm_link else ""
+                    for el in elements:
+                        lbl = (el.get("label") or "").replace("\u200b", "").strip()
+                        low = lbl.lower()
+                        if el.get("role") == "input" and el.get("resource_id") != "url_bar":
+                            if not _is_placeholder_input_label(lbl):
+                                if (
+                                    (draft_prefix and draft_prefix in low)
+                                    or (first_word and first_word in low and len(lbl) >= 15)
+                                    or (bio_slug and bio_slug in low)
+                                ):
+                                    filled = True
+                        if el.get("role") == "button" and (
+                            low == "send" or low == "enviar" or low.startswith("press enter to send") or low == "send message"
+                        ):
+                            found_send = f"@{el['ref']}"
+                            filled = True
+                    return found_send, filled
+
+                time.sleep(0.7)
+                mid_snap = _snap_brave(ensure_open=False)
+                assert_brave_valid(mid_snap)
+                send_ref, composer_filled = _inspect_mid_elements(mid_snap.get("elements") or [])
+
+                # If Send button didn't render yet, re-snap ONCE after 1.0s — NEVER double-paste with submit=True!
+                if not send_ref:
+                    time.sleep(1.0)
+                    mid_snap2 = _snap_brave(ensure_open=False)
+                    assert_brave_valid(mid_snap2)
+                    send_ref2, composer_filled2 = _inspect_mid_elements(mid_snap2.get("elements") or [])
+                    send_ref = send_ref2
+                    composer_filled = composer_filled or composer_filled2
+
+                if not composer_filled or not send_ref:
+                    err = (
+                        "ZERO-TRUST ABORT: Send/Enviar button did not appear after paste (aborted cleanly without double-typing)"
+                        if composer_filled and not send_ref
+                        else "ZERO-TRUST ABORT: Text did not register inside Meta Business Suite composer (Send button did not appear)"
+                    )
+                    _add_step("locate_send_button", "fault", err)
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=err, mark_skipped=False,
+                        steps=steps, total_ms=round((time.monotonic() - t0) * 1000, 1), db_path=db_path,
+                    )
+                    return {
+                        "ok": False,
+                        "sent": False,
+                        "error": err,
+                        "debug_method": data.get("method"),
+                        "item_id": item_id,
+                        "attempt_id": attempt_id,
+                    }
+                _add_step("locate_send_button", "ok", f"send_ref={send_ref}")
+
+                # Step 3: Tap Send button (single submit — NEVER double-paste!)
+                submitted = True
+                s_ok, s_code, _, s_data = _http_json(
+                    "POST",
+                    f"{PHONE_STATION_URL}/act",
+                    {"action": "tap", "target": send_ref, "include_snapshot": False},
+                    timeout=10.0,
+                )
+                if not (s_ok and isinstance(s_data, dict) and s_data.get("ok")):
+                    err = f"Failed tapping Send button {send_ref} (HTTP {s_code}): {s_data}"
+                    _add_step("tap_send", "fault", err)
+                    total_ms = round((time.monotonic() - t0) * 1000, 1)
+                    if s_code == 0:
+                        # Transport timeout after tap request dispatched -> ambiguous, fail-closed lock!
+                        _ledger_finalize_unconfirmed_locked(
+                            item_id, attempt_id, outbound_text=clean_text, reason=err,
+                            steps=steps, total_ms=total_ms, db_path=db_path,
+                        )
+                        return {"ok": False, "sent": False, "unconfirmed_locked": True, "error": err, "item_id": item_id, "attempt_id": attempt_id}
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=err, mark_skipped=False,
+                        steps=steps, total_ms=total_ms, db_path=db_path,
+                    )
+                    return {"ok": False, "sent": False, "error": err, "item_id": item_id, "attempt_id": attempt_id}
+                _add_step("tap_send", "ok", f"Tapped {send_ref}")
+
+                # Step 4: 4 x 1.2s (4.8s) Zero-Trust Post-Send Delivery Verification Poll!
+                sent_ok = False
+                v_meta: dict[str, Any] = {}
+                for poll_idx in range(4):
+                    time.sleep(1.2)
+                    post_snap = _snap_brave(ensure_open=False)
+                    assert_brave_valid(post_snap)
+                    post_els = post_snap.get("elements") or []
+                    sent_ok, v_meta = verify_dm_post_send(post_els, clean_text, dm_link)
+                    _add_step("post_send_poll", "ok" if sent_ok else "pending", f"poll={poll_idx + 1}/4 meta={v_meta}")
+                    if sent_ok:
+                        break
+
+            except CloserSafetyAbort as se:
+                total_ms = round((time.monotonic() - t0) * 1000, 1)
+                _add_step("safety_abort", "fault", str(se))
+                if submitted:
+                    _ledger_finalize_unconfirmed_locked(
+                        item_id, attempt_id, outbound_text=clean_text, reason=str(se),
+                        steps=steps, total_ms=total_ms, db_path=db_path,
+                    )
+                else:
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=str(se), mark_skipped=False,
+                        steps=steps, total_ms=total_ms, db_path=db_path,
+                    )
+                raise
+
+            total_ms = round((time.monotonic() - t0) * 1000, 1)
+            like_restored = bool(v_meta.get("like_restored"))
+            input_empty = bool(v_meta.get("composer_cleared"))
+            bubble_found = bool(v_meta.get("bubble_found"))
+
+            if sent_ok:
+                conn = init_db(db_path)
+                try:
+                    conn.execute(
+                        "INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)",
+                        (time.time(), "direct_dm", verified_aid, locked_buyer, clean_text),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                buyer_memory.ingest_buyer_touchpoint(locked_buyer, outbound_messages=[clean_text])
+                _ledger_finalize_confirmed(
+                    item_id, attempt_id, outbound_text=clean_text, steps=steps, total_ms=total_ms, db_path=db_path
+                )
+                cache["active_draft"] = None
+                for ld in cache.get("leads") or []:
+                    if _actor_names_match(ld.get("buyer", ""), locked_buyer):
+                        ld["needs_reply"] = False
+                        ld["tier"] = "replied"
+                        ld["reason"] = "Sent & verified just now"
+                return {
+                    "ok": True,
+                    "sent": True,
+                    "page_key": pk,
+                    "verified_delivery": {"like_restored": like_restored, "input_empty": input_empty, "bubble_found": bubble_found, "send_ref": send_ref},
+                    "buyer": locked_buyer,
+                    "asset_id_verified": verified_aid,
+                    "latency_ms": total_ms,
+                    "item_id": item_id,
+                    "attempt_id": attempt_id,
+                    "error": "",
+                }
+
+            # Ambiguous AFTER tapping Send -> PERMANENTLY LOCKED as unconfirmed_locked (ZERO AUTO-RETRY!)
+            lock_err = "Post-send check could not confirm composer cleared / message delivered — locked for human review"
+            _ledger_finalize_unconfirmed_locked(
+                item_id, attempt_id, outbound_text=clean_text, reason=lock_err,
+                steps=steps, total_ms=total_ms, db_path=db_path,
+            )
+            cache["active_draft"] = None
+            for ld in cache.get("leads") or []:
+                if _actor_names_match(ld.get("buyer", ""), locked_buyer):
+                    ld["needs_reply"] = False
+                    ld["tier"] = "unconfirmed_locked"
+                    ld["reason"] = "Unconfirmed after send — locked for human review"
             return {
                 "ok": False,
                 "sent": False,
-                "error": "ZERO-TRUST ABORT: Text did not register inside Meta Business Suite composer (Send button did not appear)",
-                "debug_method": data.get("method"),
+                "unconfirmed_locked": True,
+                "page_key": pk,
+                "verified_delivery": {"like_restored": like_restored, "input_empty": input_empty, "bubble_found": bubble_found, "send_ref": send_ref},
+                "buyer": locked_buyer,
+                "asset_id_verified": verified_aid,
+                "latency_ms": total_ms,
+                "item_id": item_id,
+                "attempt_id": attempt_id,
+                "error": lock_err,
             }
 
-        # Step 3: Tap Send button (or submit via IME Enter if composer filled without explicit button)
-        if send_ref:
-            s_ok, s_code, _, s_data = _http_json(
-                "POST",
-                f"{PHONE_STATION_URL}/act",
-                {"action": "tap", "target": send_ref, "include_snapshot": False},
-                timeout=10.0,
-            )
-            if not (s_ok and isinstance(s_data, dict) and s_data.get("ok")):
-                return {"ok": False, "sent": False, "error": f"Failed tapping Send button {send_ref} (HTTP {s_code}): {s_data}"}
-        else:
-            _http_json(
-                "POST",
-                f"{PHONE_STATION_URL}/act",
-                {"action": "type", "target": active["reply_ref"], "value": clean_text, "submit": True, "include_snapshot": False},
-                timeout=10.0,
-            )
 
-        # Step 4: Zero-Trust Post-Send Delivery Verification!
-        # Ignore static Search/placeholder inputs (which previously caused false negatives & retry loops!)
-        time.sleep(1.8)
-        post_snap = _snap_brave(ensure_open=False)
-        post_els = post_snap.get("elements") or []
-        sent_ok, v_meta = verify_dm_post_send(post_els, clean_text, _cur_bio())
-        like_restored = v_meta["like_restored"]
-        input_empty = v_meta["composer_cleared"]
-        bubble_found = v_meta["bubble_found"]
-        total_ms = round((time.monotonic() - t0) * 1000, 1)
-
-        if sent_ok:
-            conn = init_db()
-            try:
-                conn.execute(
-                    "INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)",
-                    (time.time(), "direct_dm", verified_aid, locked_buyer, clean_text),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-            buyer_memory.ingest_buyer_touchpoint(locked_buyer, outbound_messages=[clean_text])
-            _CLOSER_CACHE["active_draft"] = None
-            for ld in _CLOSER_CACHE.get("leads") or []:
-                if ld["buyer"].lower() == locked_buyer.lower():
-                    ld["needs_reply"] = False
-                    ld["tier"] = "replied"
-                    ld["reason"] = "Sent & verified just now"
-
-        return {
-            "ok": sent_ok,
-            "sent": sent_ok,
-            "verified_delivery": {"like_restored": like_restored, "input_empty": input_empty, "bubble_found": bubble_found, "send_ref": send_ref},
-            "buyer": locked_buyer,
-            "asset_id_verified": verified_aid,
-            "latency_ms": total_ms,
-            "error": "" if sent_ok else "Post-send check could not confirm composer cleared / message delivered",
-        }
-
-
-def build_block3_humanized(paused: bool, rates: dict[str, Any], leads: list[dict[str, Any]], last_scan_ts: float) -> dict[str, Any]:
+def build_block3_humanized(
+    paused: bool,
+    rates: dict[str, Any],
+    leads: list[dict[str, Any]],
+    last_scan_ts: float,
+    *,
+    page_name: str | None = None,
+) -> dict[str, Any]:
+    pname = str(page_name or _cur_page() or DEFAULT_PAGE_NAME)
     pending = [l for l in leads if l.get("needs_reply")]
     hot = [l for l in pending if l.get("tier") == "hot"]
 
@@ -1351,7 +1999,7 @@ def build_block3_humanized(paused: bool, rates: dict[str, Any], leads: list[dict
             "chip": "Not scanned",
             "level": "warn",
             "headline": "Tap Scan Brave Inbox to read waiting buyers.",
-            "detail": "Reads Sofía Bienestar's live Messenger list directly from Android Brave (zero Meta API).",
+            "detail": f"Reads {pname}'s live Messenger list directly from Android Brave (zero Meta API).",
         }
     elif hot:
         top_names = ", ".join(h["buyer"] for h in hot[:3])
@@ -1365,7 +2013,7 @@ def build_block3_humanized(paused: bool, rates: dict[str, Any], leads: list[dict
         c_leads = {
             "chip": f"{len(pending)} waiting",
             "level": "ok",
-            "headline": f"{len(pending)} warm messages waiting in Sofía's Inbox.",
+            "headline": f"{len(pending)} warm messages waiting in {pname}'s Inbox.",
             "detail": "Tap any buyer below to draft a free Spanish reply and review before sending.",
         }
     else:
@@ -1381,7 +2029,7 @@ def build_block3_humanized(paused: bool, rates: dict[str, Any], leads: list[dict
         "chip": "Safe pace" if rates["allowed"] else "Cap reached",
         "level": "ok" if rates["allowed"] else "warn",
         "headline": f"Sent {rates['hr_count']} / {rates['max_hr']} DMs this hour ({rates['day_count']} / {rates['max_day']} today).",
-        "detail": "Strict hourly and daily ceilings protect Sofía's Page from Meta spam limits.",
+        "detail": f"Strict hourly and daily ceilings protect {pname}'s Page from Meta spam limits.",
     }
 
     # Card 3: Header-Lock & Compliance
@@ -1419,7 +2067,7 @@ def build_block3_humanized(paused: bool, rates: dict[str, Any], leads: list[dict
     if not rates["allowed"]:
         level, badge = "warn", "Hourly/daily cap reached"
         verdict = "DM pace ceiling reached — resting safely until the next window."
-        explain = f"Sofía already sent {rates['hr_count']}/{rates['max_hr']} this hour ({rates['day_count']}/{rates['max_day']} today). Anti-ban limits are doing their job."
+        explain = f"{pname} already sent {rates['hr_count']}/{rates['max_hr']} this hour ({rates['day_count']}/{rates['max_day']} today). Anti-ban limits are doing their job."
         cta, cta_action = "Scan Inbox (read-only)", "scan_inbox"
     elif hot:
         level, badge = "warn", f"{len(hot)} hot buyers ready"
@@ -1428,12 +2076,12 @@ def build_block3_humanized(paused: bool, rates: dict[str, Any], leads: list[dict
         cta, cta_action = "Scan fresh Inbox", "scan_inbox"
     elif not last_scan_ts:
         level, badge = "ok" if not paused else "warn", "Paused (Manual Review)" if paused else "Ready to scan"
-        verdict = "Sofía's Brave DM Closer is connected and protected by Header-Lock."
+        verdict = f"{pname}'s Brave DM Closer is connected and protected by Header-Lock."
         explain = "Tap Scan Brave Inbox to pull the latest waiting buyers from Brave and prepare compliant $0 drafts."
         cta, cta_action = "Scan Brave Inbox now", "scan_inbox"
     else:
         level, badge = "ok", "Inbox up to date"
-        verdict = "Sofía's Messenger Inbox is clear and protected."
+        verdict = f"{pname}'s Messenger Inbox is clear and protected."
         explain = f"Sent {rates['day_count']} replies today inside safe anti-ban caps."
         cta, cta_action = "Scan Brave Inbox", "scan_inbox"
 
@@ -1450,37 +2098,46 @@ def build_block3_humanized(paused: bool, rates: dict[str, Any], leads: list[dict
             "safety": c_safety,
             "mode": c_mode,
         },
-        "footer": f"Page: {DEFAULT_PAGE_NAME} · Pace {rates['hr_count']}/{rates['max_hr']} hr · {'PAUSED' if paused else 'ACTIVE'}",
+        "footer": f"Page: {pname} · Pace {rates['hr_count']}/{rates['max_hr']} hr · {'PAUSED' if paused else 'ACTIVE'}",
     }
 
 
-def collect_block3_status() -> dict[str, Any]:
-    paused = is_closer_paused()
-    rates = get_rate_stats("direct_dm")
-    fleet_rates = get_rate_stats("direct_dm", all_pages=True)
-    rates["fleet_hr_count"] = fleet_rates["hr_count"]
-    rates["fleet_day_count"] = fleet_rates["day_count"]
-    rates["recent_sends"] = fleet_rates["recent_sends"]
-    leads = list(_CLOSER_CACHE.get("leads") or [])
-    last_scan_ts = float(_CLOSER_CACHE.get("last_scan_ts") or 0.0)
-    humanized = build_block3_humanized(paused, rates, leads, last_scan_ts)
-    dna = buyer_memory.build_clientele_dna()
-    personas = buyer_memory.list_personas()
-    profiles = buyer_memory.list_buyer_profiles(limit=25)
-    return {
-        "ok": True,
-        "block": 3,
-        "timestamp": time.time(),
-        "page_name": DEFAULT_PAGE_NAME,
-        "asset_id": DEFAULT_ASSET_ID,
-        "paused": paused,
-        "rates": {k: v for k, v in rates.items() if k != "recent_buyers_24h"},
-        "last_scan_ts": last_scan_ts,
-        "leads": leads,
-        "active_draft": _CLOSER_CACHE.get("active_draft"),
-        "auto_closer": get_auto_status(),
-        "clientele_dna": dna,
-        "personas": personas,
-        "profiles": profiles,
-        "humanized": humanized,
-    }
+def collect_block3_status(page_key: str = "") -> dict[str, Any]:
+    with _page_context(page_key):
+        pk = _cur_page_key()
+        pname = _cur_page()
+        aid = _cur_aid()
+        cache = _get_closer_cache(pk)
+        paused = is_closer_paused()
+        dm_paused = _is_page_dm_paused(pk)
+        rates = get_rate_stats("direct_dm", asset_id=aid)
+        fleet_rates = get_rate_stats("direct_dm", all_pages=True)
+        rates["fleet_hr_count"] = fleet_rates["hr_count"]
+        rates["fleet_day_count"] = fleet_rates["day_count"]
+        rates["recent_sends"] = fleet_rates["recent_sends"]
+        leads = list(cache.get("leads") or [])
+        last_scan_ts = float(cache.get("last_scan_ts") or 0.0)
+        humanized = build_block3_humanized(paused or dm_paused, rates, leads, last_scan_ts, page_name=pname)
+        dna = buyer_memory.build_clientele_dna()
+        personas = buyer_memory.list_personas()
+        profiles = buyer_memory.list_buyer_profiles(limit=25)
+        return {
+            "ok": True,
+            "block": 3,
+            "timestamp": time.time(),
+            "page_key": pk,
+            "page_name": pname,
+            "asset_id": aid,
+            "dm_link": _cur_dm_link(),
+            "paused": paused,
+            "dm_paused": dm_paused,
+            "rates": {k: v for k, v in rates.items() if k != "recent_buyers_24h"},
+            "last_scan_ts": last_scan_ts,
+            "leads": leads,
+            "active_draft": cache.get("active_draft"),
+            "auto_closer": get_auto_status(),
+            "clientele_dna": dna,
+            "personas": personas,
+            "profiles": profiles,
+            "humanized": humanized,
+        }

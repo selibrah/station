@@ -65,11 +65,16 @@ FLOW_PERSONA_ASSET = os.environ.get(
 
 FORBIDDEN_MEDICAL_RE = re.compile(
     r"\b(cura(r|s|n)?|sana(r|s|n)?|medicamento|medicina|tratamiento\s+m[eé]dico|diagn[oó]stico|"
-    r"diabetes|insulina|metformina|ozempic|enfermedad|presi[oó]n\s+arterial|te\s+mando\s+el\s+enlace|"
+    r"diabetes|prediabetes|diab[eé]tic[oa]s?|insulina|metformina|ozempic|enfermedad|"
+    r"presi[oó]n\s+arterial|hipertensi[oó]n|colesterol|glucosa|az[uú]car\s+en\s+la\s+sangre|"
+    r"remedio|adelgazar|"
     r"cure|cures|treat\s+diabetes|replaces\s+medicine)\b",
     re.I,
 )
-FORBIDDEN_DM_CTA_RE = re.compile(r"\b(comment\s+link|comenta\s+precio|comenta\s+link|dm\s+me|manda\s+mensaje)\b", re.I)
+FORBIDDEN_DM_CTA_RE = re.compile(
+    r"\b(comment\s+link|comenta\s+precio|comenta\s+link|dm\s+me|manda\s+mensaje|te\s+mando\s+el\s+enlace)\b",
+    re.I,
+)
 AI_SHEEN_BANNED_RE = re.compile(
     r"\b(cinematic\s+8k|studio\s+ring\s+light|hyper[- ]realistic|glossy\s+commercial|sweep\s+4\s+bottles)\b",
     re.I,
@@ -526,12 +531,15 @@ def collect_block2_status() -> dict[str, Any]:
 def run_live_ai_prompt(prompt: str = "", preset: str = "") -> dict[str, Any]:
     check_compliance = False
     forbid_urls = False
+    required_url = ""
     used_label = "Custom prompt"
     if preset and preset in PRESET_PROMPTS:
         p = PRESET_PROMPTS[preset]
         prompt = p["prompt"]
         check_compliance = bool(p.get("check_compliance"))
         forbid_urls = (preset == "comment_reply")
+        if preset == "sofia_dm":
+            required_url = BIO_LINK
         used_label = p["label"]
 
     prompt = (prompt or "").strip()
@@ -555,7 +563,12 @@ def run_live_ai_prompt(prompt: str = "", preset: str = "") -> dict[str, Any]:
     clean_text = sanitize_plain_text(str(data.get("text") or ""))
     lat_ms = int(data.get("latency_ms") or ms)
     provider = str(data.get("provider") or "pocket-station")
-    lint_ok, lint_issues = lint_sofia_text(clean_text, require_amazon=check_compliance, forbid_urls=forbid_urls)
+    lint_ok, lint_issues = lint_sofia_text(
+        clean_text,
+        require_amazon=check_compliance,
+        forbid_urls=forbid_urls,
+        required_url=required_url,
+    )
 
     _AI_STATS["tests_run"] += 1
     if lint_ok:

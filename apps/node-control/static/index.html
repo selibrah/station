@@ -964,6 +964,36 @@
             </div>
           </section>
 
+          <!-- Per-Account Fleet Scope Bar (Easy Peek) -->
+          <section class="eng-scope-bar eng-scope-bar--peek" id="b3-peek-scope-bar" aria-label="Filter DM Closer by account">
+            <div class="eng-scope-pills" role="group" aria-label="DM account scope">
+              <button type="button" class="eng-scope-pill active" data-eng-block="b3" data-page-key="all" aria-pressed="true">
+                <span>All Fleet</span>
+                <span class="eng-pill-count" data-eng-wait="all">0</span>
+                <span class="eng-warn-dot" data-eng-warn="all" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b3" data-page-key="sofia" aria-pressed="false">
+                <span class="eng-dot eng-dot--sofia" aria-hidden="true"></span>
+                <span>Sofía</span>
+                <span class="eng-pill-count" data-eng-wait="sofia">0</span>
+                <span class="eng-warn-dot" data-eng-warn="sofia" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b3" data-page-key="carlos" aria-pressed="false">
+                <span class="eng-dot eng-dot--carlos" aria-hidden="true"></span>
+                <span>Carlos</span>
+                <span class="eng-pill-count" data-eng-wait="carlos">0</span>
+                <span class="eng-warn-dot" data-eng-warn="carlos" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b3" data-page-key="lupita" aria-pressed="false">
+                <span class="eng-dot eng-dot--lupita" aria-hidden="true"></span>
+                <span>Doña Lupita</span>
+                <span class="eng-pill-count" data-eng-wait="lupita">0</span>
+                <span class="eng-warn-dot" data-eng-warn="lupita" hidden title="Needs review / locked items"></span>
+              </button>
+            </div>
+            <button type="button" class="btn btn-sm eng-peek-review-btn" id="b3-peek-goto-locked" hidden>Needs Review (<span id="b3-peek-locked-num">0</span>)</button>
+          </section>
+
           <!-- Easy Peek Active Draft Approval Card (visible when a draft is ready) -->
           <section class="panel draft-approval-card" id="b3-peek-draft-card" hidden aria-live="polite">
             <div class="panel-head">
@@ -1057,6 +1087,43 @@
 
         <!-- BLOCK 3: FULL CONTROL & QUICK FIX -->
         <div id="panel-b3-control" class="control-wrap" hidden>
+          <!-- Per-Account Scope Bar + Performance Comparison Strip -->
+          <section class="eng-scope-bar" id="b3-scope-bar" aria-label="Filter DM Closer by account">
+            <div class="eng-scope-pills" role="group" aria-label="DM account filter">
+              <button type="button" class="eng-scope-pill active" data-eng-block="b3" data-page-key="all" aria-pressed="true">
+                <span>All Fleet</span>
+                <span class="eng-pill-count" data-eng-wait="all">0</span>
+                <span class="eng-warn-dot" data-eng-warn="all" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b3" data-page-key="sofia" aria-pressed="false">
+                <span class="eng-dot eng-dot--sofia" aria-hidden="true"></span>
+                <span>Sofía</span>
+                <span class="eng-pill-count" data-eng-wait="sofia">0</span>
+                <span class="eng-warn-dot" data-eng-warn="sofia" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b3" data-page-key="carlos" aria-pressed="false">
+                <span class="eng-dot eng-dot--carlos" aria-hidden="true"></span>
+                <span>Carlos</span>
+                <span class="eng-pill-count" data-eng-wait="carlos">0</span>
+                <span class="eng-warn-dot" data-eng-warn="carlos" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b3" data-page-key="lupita" aria-pressed="false">
+                <span class="eng-dot eng-dot--lupita" aria-hidden="true"></span>
+                <span>Doña Lupita</span>
+                <span class="eng-pill-count" data-eng-wait="lupita">0</span>
+                <span class="eng-warn-dot" data-eng-warn="lupita" hidden title="Needs review / locked items"></span>
+              </button>
+            </div>
+            <div class="eng-scope-meta">
+              <span class="mono eng-sync-note" id="b3-eng-sync-note">Syncing fleet...</span>
+              <button type="button" class="btn btn-sm" id="b3-eng-refresh">Refresh Monitor</button>
+            </div>
+          </section>
+
+          <section class="eng-perf-strip" id="b3-perf-strip" aria-label="Per-account DM performance comparison">
+            <div class="eng-empty">Loading per-account DM comparison...</div>
+          </section>
+
           <!-- 4 Calibrated Block 3 Vitals -->
           <section class="vitals-grid" aria-label="DM Closer telemetry">
             <article class="vital-box">
@@ -1138,6 +1205,37 @@
                 <button type="button" class="btn" id="b3-btn-scan">Scan Brave Inbox</button>
                 <button type="button" class="btn" id="b3-btn-open-inbox">Focus Brave Inbox</button>
               </div>
+            </div>
+          </section>
+
+          <!-- Deep Per-Account DM Engagement Monitor (4 Sub-Tabs) -->
+          <section class="panel eng-monitor-panel" id="b3-eng-monitor" aria-labelledby="b3-eng-heading">
+            <div class="panel-head eng-monitor-head">
+              <div>
+                <h2 id="b3-eng-heading">Per-Account DM Monitor &amp; Effort Trace</h2>
+                <span class="panel-sub" id="b3-eng-sub">Live waiting queue, confirmed replies, attempt traces, and locked items</span>
+              </div>
+              <div class="eng-subtabs" role="tablist" aria-label="DM Engagement Views">
+                <button type="button" role="tab" class="eng-subtab active" id="b3-tab-waiting" data-eng-block="b3" data-eng-tab="waiting" aria-selected="true">
+                  <span>Waiting / Unanswered</span>
+                  <span class="eng-tab-badge" id="b3-cnt-waiting">0</span>
+                </button>
+                <button type="button" role="tab" class="eng-subtab" id="b3-tab-replied" data-eng-block="b3" data-eng-tab="replied" aria-selected="false">
+                  <span>Replied (Confirmed)</span>
+                  <span class="eng-tab-badge" id="b3-cnt-replied">0</span>
+                </button>
+                <button type="button" role="tab" class="eng-subtab" id="b3-tab-effort" data-eng-block="b3" data-eng-tab="effort" aria-selected="false">
+                  <span>Agent Effort Log</span>
+                  <span class="eng-tab-badge" id="b3-cnt-effort">0</span>
+                </button>
+                <button type="button" role="tab" class="eng-subtab" id="b3-tab-locked" data-eng-block="b3" data-eng-tab="locked" aria-selected="false">
+                  <span>Needs Review / Locked ⚠️</span>
+                  <span class="eng-tab-badge eng-tab-badge--warn" id="b3-cnt-locked">0</span>
+                </button>
+              </div>
+            </div>
+            <div class="eng-monitor-body" id="b3-eng-body" aria-live="polite">
+              <div class="eng-empty">Loading per-account DM telemetry...</div>
             </div>
           </section>
 
@@ -1333,6 +1431,36 @@
             </div>
           </section>
 
+          <!-- Per-Account Fleet Scope Bar (Easy Peek) -->
+          <section class="eng-scope-bar eng-scope-bar--peek" id="b4-peek-scope-bar" aria-label="Filter Comments & C2DM by account">
+            <div class="eng-scope-pills" role="group" aria-label="Comments account scope">
+              <button type="button" class="eng-scope-pill active" data-eng-block="b4" data-page-key="all" aria-pressed="true">
+                <span>All Fleet</span>
+                <span class="eng-pill-count" data-eng-wait="all">0</span>
+                <span class="eng-warn-dot" data-eng-warn="all" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b4" data-page-key="sofia" aria-pressed="false">
+                <span class="eng-dot eng-dot--sofia" aria-hidden="true"></span>
+                <span>Sofía</span>
+                <span class="eng-pill-count" data-eng-wait="sofia">0</span>
+                <span class="eng-warn-dot" data-eng-warn="sofia" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b4" data-page-key="carlos" aria-pressed="false">
+                <span class="eng-dot eng-dot--carlos" aria-hidden="true"></span>
+                <span>Carlos</span>
+                <span class="eng-pill-count" data-eng-wait="carlos">0</span>
+                <span class="eng-warn-dot" data-eng-warn="carlos" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b4" data-page-key="lupita" aria-pressed="false">
+                <span class="eng-dot eng-dot--lupita" aria-hidden="true"></span>
+                <span>Doña Lupita</span>
+                <span class="eng-pill-count" data-eng-wait="lupita">0</span>
+                <span class="eng-warn-dot" data-eng-warn="lupita" hidden title="Needs review / locked items"></span>
+              </button>
+            </div>
+            <button type="button" class="btn btn-sm eng-peek-review-btn" id="b4-peek-goto-locked" hidden>Needs Review (<span id="b4-peek-locked-num">0</span>)</button>
+          </section>
+
           <!-- Easy Peek Dual Draft Approval Card (0-Link Public Reply + Private C2DM) -->
           <section class="panel draft-approval-card" id="b4-peek-draft-card" hidden aria-live="polite">
             <div class="panel-head">
@@ -1434,6 +1562,43 @@
 
         <!-- BLOCK 4: FULL CONTROL & QUICK FIX -->
         <div id="panel-b4-control" class="control-wrap" hidden>
+          <!-- Per-Account Scope Bar + Performance Comparison Strip -->
+          <section class="eng-scope-bar" id="b4-scope-bar" aria-label="Filter Comments & C2DM by account">
+            <div class="eng-scope-pills" role="group" aria-label="Comments account filter">
+              <button type="button" class="eng-scope-pill active" data-eng-block="b4" data-page-key="all" aria-pressed="true">
+                <span>All Fleet</span>
+                <span class="eng-pill-count" data-eng-wait="all">0</span>
+                <span class="eng-warn-dot" data-eng-warn="all" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b4" data-page-key="sofia" aria-pressed="false">
+                <span class="eng-dot eng-dot--sofia" aria-hidden="true"></span>
+                <span>Sofía</span>
+                <span class="eng-pill-count" data-eng-wait="sofia">0</span>
+                <span class="eng-warn-dot" data-eng-warn="sofia" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b4" data-page-key="carlos" aria-pressed="false">
+                <span class="eng-dot eng-dot--carlos" aria-hidden="true"></span>
+                <span>Carlos</span>
+                <span class="eng-pill-count" data-eng-wait="carlos">0</span>
+                <span class="eng-warn-dot" data-eng-warn="carlos" hidden title="Needs review / locked items"></span>
+              </button>
+              <button type="button" class="eng-scope-pill" data-eng-block="b4" data-page-key="lupita" aria-pressed="false">
+                <span class="eng-dot eng-dot--lupita" aria-hidden="true"></span>
+                <span>Doña Lupita</span>
+                <span class="eng-pill-count" data-eng-wait="lupita">0</span>
+                <span class="eng-warn-dot" data-eng-warn="lupita" hidden title="Needs review / locked items"></span>
+              </button>
+            </div>
+            <div class="eng-scope-meta">
+              <span class="mono eng-sync-note" id="b4-eng-sync-note">Syncing fleet...</span>
+              <button type="button" class="btn btn-sm" id="b4-eng-refresh">Refresh Monitor</button>
+            </div>
+          </section>
+
+          <section class="eng-perf-strip" id="b4-perf-strip" aria-label="Per-account Comments & C2DM performance comparison">
+            <div class="eng-empty">Loading per-account Comments &amp; C2DM comparison...</div>
+          </section>
+
           <!-- 24/7 Anti-Ban Auto-Comments Control Bar -->
           <section class="panel" aria-labelledby="b4-auto-heading">
             <div class="panel-head">
@@ -1516,6 +1681,37 @@
               <div class="meter-track"><div class="meter-fill" id="b4-v-guard-bar" style="width: 100%"></div></div>
               <div class="vital-sub" id="b4-v-guard-sub">Modal recipient lock + asset_id=1538603465993151</div>
             </article>
+          </section>
+
+          <!-- Deep Per-Account Comments & C2DM Monitor (4 Sub-Tabs) -->
+          <section class="panel eng-monitor-panel" id="b4-eng-monitor" aria-labelledby="b4-eng-heading">
+            <div class="panel-head eng-monitor-head">
+              <div>
+                <h2 id="b4-eng-heading">Per-Account Comments &amp; C2DM Monitor</h2>
+                <span class="panel-sub" id="b4-eng-sub">Live unanswered comments, confirmed replies &amp; C2DMs, effort trace, and locked items</span>
+              </div>
+              <div class="eng-subtabs" role="tablist" aria-label="Comments & C2DM Engagement Views">
+                <button type="button" role="tab" class="eng-subtab active" id="b4-tab-waiting" data-eng-block="b4" data-eng-tab="waiting" aria-selected="true">
+                  <span>Waiting / Unanswered</span>
+                  <span class="eng-tab-badge" id="b4-cnt-waiting">0</span>
+                </button>
+                <button type="button" role="tab" class="eng-subtab" id="b4-tab-replied" data-eng-block="b4" data-eng-tab="replied" aria-selected="false">
+                  <span>Replied (Confirmed)</span>
+                  <span class="eng-tab-badge" id="b4-cnt-replied">0</span>
+                </button>
+                <button type="button" role="tab" class="eng-subtab" id="b4-tab-effort" data-eng-block="b4" data-eng-tab="effort" aria-selected="false">
+                  <span>Agent Effort Log</span>
+                  <span class="eng-tab-badge" id="b4-cnt-effort">0</span>
+                </button>
+                <button type="button" role="tab" class="eng-subtab" id="b4-tab-locked" data-eng-block="b4" data-eng-tab="locked" aria-selected="false">
+                  <span>Needs Review / Locked ⚠️</span>
+                  <span class="eng-tab-badge eng-tab-badge--warn" id="b4-cnt-locked">0</span>
+                </button>
+              </div>
+            </div>
+            <div class="eng-monitor-body" id="b4-eng-body" aria-live="polite">
+              <div class="eng-empty">Loading per-account Comments &amp; C2DM telemetry...</div>
+            </div>
           </section>
 
           <!-- Main Split: Active Reel Comments Queue + Dual Reply Workbench -->

@@ -29,6 +29,9 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "asset_id": "1538603465993151",
         "page_id": "61597150047666",
         "bio_link": "https://linktw.in/lpsneg",
+        "dm_link": "https://linktw.in/lpsneg",
+        "dm_paused": False,
+        "comments_paused": False,
         "language": "es-US",
         "audience": "US Hispanic Women 45+ (warm friend tone)",
         "mode": "exploit",
@@ -59,6 +62,9 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "asset_id": "1503088536215663",
         "page_id": "61597305954368",
         "bio_link": "https://linktwin.co/slgfhg",
+        "dm_link": "https://linktwin.co/slgfhg",
+        "dm_paused": False,
+        "comments_paused": False,
         "language": "es-US",
         "audience": "US Hispanic Men 45+ (Costco/Walmart receipt checker)",
         "mode": "exploit",
@@ -88,6 +94,9 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "asset_id": "",
         "page_id": "",
         "bio_link": "https://linktwin.co/zrpgtq",
+        "dm_link": "https://linktwin.co/dfmzia",
+        "dm_paused": False,
+        "comments_paused": False,
         "language": "es-US",
         "audience": "Viral Crazy Lab — 67yo Unfiltered Abuelita (all wild formats -> graduate winners)",
         "mode": "crazy_lab",
@@ -178,6 +187,22 @@ def _backfill_page_v28(pg: dict[str, Any]) -> bool:
     if pg.get("auto_ramp_enabled") and "warmup_started_at" not in pg:
         pg["warmup_started_at"] = float(
             (dp or {}).get("warmup_started_at") or time.time()
+        )
+        changed = True
+
+    if "dm_paused" not in pg or pg["dm_paused"] is None:
+        pg["dm_paused"] = bool((dp or {}).get("dm_paused", False))
+        changed = True
+    if "comments_paused" not in pg or pg["comments_paused"] is None:
+        pg["comments_paused"] = bool((dp or {}).get("comments_paused", False))
+        changed = True
+    if "dm_link" not in pg or not str(pg.get("dm_link") or "").strip():
+        pg["dm_link"] = str(
+            (dp or {}).get("dm_link")
+            or pg.get("bio_link")
+            or fallback.get("dm_link")
+            or fallback.get("bio_link")
+            or ""
         )
         changed = True
     return changed
@@ -331,12 +356,38 @@ def get_effective_page_limits_by_asset(
     """Resolve effective page limits for a Meta Business Suite asset_id."""
     aid = str(asset_id or "").strip()
     pages = load_pages(pages_file)
-    matched_key = "sofia"
+    matched_key: str | None = None
     if aid:
         for pg in pages:
             if str(pg.get("asset_id") or "").strip() == aid:
                 matched_key = str(pg.get("page_key") or "sofia")
                 break
+    if matched_key is None:
+        return {
+            "page_key": "unknown",
+            "page_name": "Unknown Page",
+            "asset_id": aid,
+            "enabled": False,
+            "mode": "warmup",
+            "daily_reel_cap": 2,
+            "daily_credit_cap": 0,
+            "takes_per_reel": 3,
+            "dm_hr_cap": 6,
+            "dm_day_cap": 35,
+            "c2dm_hr_cap": 3,
+            "c2dm_day_cap": 20,
+            "public_hr_cap": 8,
+            "public_day_cap": 45,
+            "auto_ramp_enabled": True,
+            "ramp_stage": "warmup",
+            "ramp_label": "Unknown (Fail-Closed)",
+            "age_days": 0.0,
+            "views_total": max(0, int(views_total or 0)),
+            "prime_slots_utc": [
+                [16, 0, "11:00 AM EST"],
+                [23, 0, "6:00 PM EST"],
+            ],
+        }
     return get_effective_page_limits(
         matched_key,
         views_total=views_total,
@@ -386,6 +437,8 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
     if target is None:
         return {"ok": False, "error": f"Unknown page_key '{pk}'"}
 
+    was_enabled = bool(target.get("enabled", False))
+
     if "page_name" in updates and str(updates["page_name"]).strip():
         target["page_name"] = str(updates["page_name"]).strip()[:60]
     if "asset_id" in updates:
@@ -396,6 +449,12 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
             target["enabled"] = True
     if "bio_link" in updates and str(updates["bio_link"]).strip():
         target["bio_link"] = str(updates["bio_link"]).strip()[:140]
+    if "dm_link" in updates and str(updates["dm_link"]).strip():
+        target["dm_link"] = str(updates["dm_link"]).strip()[:140]
+    if "dm_paused" in updates and updates["dm_paused"] is not None:
+        target["dm_paused"] = bool(updates["dm_paused"])
+    if "comments_paused" in updates and updates["comments_paused"] is not None:
+        target["comments_paused"] = bool(updates["comments_paused"])
     if "persona_asset" in updates and str(updates["persona_asset"]).strip():
         target["persona_asset"] = str(updates["persona_asset"]).strip()[:80]
     if "mode" in updates and str(updates["mode"]) in ("exploit", "crazy_lab"):
@@ -427,11 +486,68 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
         if ramp_on and not target.get("warmup_started_at"):
             target["warmup_started_at"] = time.time()
 
+    if (
+        target.get("enabled")
+        and not was_enabled
+        and target.get("auto_ramp_enabled")
+        and not target.get("warmup_started_at")
+    ):
+        target["warmup_started_at"] = time.time()
+
     target["limits_v28_migrated"] = True
     target["updated_at"] = time.time()
 
     save_pages(pages, pages_file)
     return {"ok": True, "page": copy.deepcopy(target), "pages": pages}
+
+
+def set_page_block_pause(
+    page_key: str,
+    block: str,
+    paused: bool,
+    pages_file: Path | None = None,
+) -> dict[str, Any]:
+    """Pause or resume DM and/or Comments automation for a single page."""
+    pk = re.sub(r"[^a-z0-9_-]+", "", (page_key or "").strip().lower())[:24]
+    blk = (block or "").strip().lower()
+    if blk not in ("dm", "comments", "both"):
+        return {"ok": False, "error": f"Invalid block '{block}' (expected dm, comments, or both)"}
+    if not pk:
+        return {"ok": False, "error": "page_key is required"}
+    pages = load_pages(pages_file)
+    target = next((pg for pg in pages if pg.get("page_key") == pk), None)
+    if target is None:
+        return {"ok": False, "error": f"Unknown page_key '{pk}'"}
+
+    val = bool(paused)
+    if blk in ("dm", "both"):
+        target["dm_paused"] = val
+    if blk in ("comments", "both"):
+        target["comments_paused"] = val
+    target["updated_at"] = time.time()
+    save_pages(pages, pages_file)
+    return {"ok": True, "page": copy.deepcopy(target), "pages": pages}
+
+
+def is_page_block_paused(
+    page_key: str,
+    block: str,
+    pages_file: Path | None = None,
+) -> bool:
+    """Return True if the specified automation block ('dm', 'comments', or 'both') is paused for page_key."""
+    pk = (page_key or "").strip().lower()
+    blk = (block or "").strip().lower()
+    pages = load_pages(pages_file)
+    pg = next((p for p in pages if str(p.get("page_key") or "").strip().lower() == pk), None)
+    if pg is None:
+        return False
+    if blk == "dm":
+        return bool(pg.get("dm_paused", False))
+    if blk in ("comments", "comment", "c2dm", "public_comment"):
+        return bool(pg.get("comments_paused", False))
+    if blk == "both":
+        return bool(pg.get("dm_paused", False)) and bool(pg.get("comments_paused", False))
+    return False
 
 
 def infer_page_key_from_filename(filename: str) -> str:

@@ -33,7 +33,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import block2_ai
 import block3_closer
@@ -52,7 +52,12 @@ import node_platform
 import pages_registry
 import pc_tunnel_setup
 
-APP_VERSION = "2.8.0-roi-max-engine"
+try:
+    import engagement_ledger  # type: ignore[import-not-found]
+except ImportError:
+    engagement_ledger = None  # type: ignore[assignment]
+
+APP_VERSION = "2.9.0-zero-dup-engagement-control"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -112,6 +117,42 @@ _WATCHDOG_STATE: dict[str, Any] = {
 
 def ensure_data_dir() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _query_param(query: str, key: str, default: str = "") -> str:
+    if not query:
+        return default
+    vals = parse_qs(query, keep_blank_values=False).get(key)
+    return str(vals[0]).strip() if vals else default
+
+
+def _call_with_optional_page_key(fn: Any, page_key: str, *args: Any, **kwargs: Any) -> Any:
+    pk = (page_key or "").strip()
+    if pk:
+        try:
+            sig = inspect.signature(fn)
+            if "page_key" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                kwargs["page_key"] = pk
+        except Exception:
+            pass
+    return fn(*args, **kwargs)
+
+
+def _safe_engagement_overview(
+    page_key: str = "all",
+    channel: str = "all",
+    queue: str = "all",
+    limit: int = 60,
+) -> dict[str, Any]:
+    fn = getattr(engagement_ledger, "get_engagement_overview", None) if engagement_ledger is not None else None
+    if not callable(fn):
+        return {"ok": False, "error": "engagement_ledger unavailable", "items": [], "counts": {}}
+    try:
+        return fn(page_key=page_key, channel=channel, queue=queue, limit=limit)
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:180], "items": [], "counts": {}}
 
 
 def is_allowed_post_origin(origin: str | None, host_header: str | None = None) -> bool:
@@ -1272,7 +1313,8 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/block3/status":
             if not self._require_auth():
                 return
-            self._send_json(HTTPStatus.OK, block3_closer.collect_block3_status())
+            pk = _query_param(query, "page_key", "")
+            self._send_json(HTTPStatus.OK, _call_with_optional_page_key(block3_closer.collect_block3_status, pk))
             return
         if path == "/api/v1/block3/profiles":
             if not self._require_auth():
@@ -1286,7 +1328,8 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/block4/status":
             if not self._require_auth():
                 return
-            self._send_json(HTTPStatus.OK, block4_comments.collect_block4_status())
+            pk = _query_param(query, "page_key", "")
+            self._send_json(HTTPStatus.OK, _call_with_optional_page_key(block4_comments.collect_block4_status, pk))
             return
         if path == "/api/v1/block5/status":
             if not self._require_auth():
@@ -1322,6 +1365,34 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, {"ok": True, "pages": pages_registry.load_pages()})
+            return
+        if path == "/api/v1/engagement/overview":
+            if not self._require_auth():
+                return
+            pk = _query_param(query, "page_key", "all") or "all"
+            ch = _query_param(query, "channel", "all") or "all"
+            qu = _query_param(query, "queue", "all") or "all"
+            lim_raw = _query_param(query, "limit", "60")
+            try:
+                lim = max(1, min(200, int(lim_raw)))
+            except Exception:
+                lim = 60
+            self._send_json(HTTPStatus.OK, _safe_engagement_overview(page_key=pk, channel=ch, queue=qu, limit=lim))
+            return
+        if path == "/api/v1/engagement/item-traces":
+            if not self._require_auth():
+                return
+            raw_id = _query_param(query, "item_id", "")
+            if not raw_id:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "item_id is required"})
+                return
+            parsed_id: Any = int(raw_id) if raw_id.isdigit() else raw_id
+            fn = getattr(engagement_ledger, "get_item_traces", None) if engagement_ledger is not None else None
+            if not callable(fn):
+                self._send_json(HTTPStatus.OK, {"ok": False, "item_id": parsed_id, "traces": [], "error": "engagement_ledger unavailable"})
+                return
+            traces = fn(parsed_id)
+            self._send_json(HTTPStatus.OK, {"ok": True, "item_id": parsed_id, "traces": traces})
             return
         if path == "/api/v1/profiles/overview":
             if not self._require_auth():
@@ -1579,17 +1650,23 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"result": res, "block2": block2_ai.collect_block2_status()})
             return
         if path == "/api/v1/block3/scan-inbox":
+            pk = str(body.get("page_key") or "").strip()
             try:
-                res = block3_closer.scan_brave_inbox(ensure_open=bool(body.get("ensure_open", True)))
+                res = _call_with_optional_page_key(
+                    block3_closer.scan_brave_inbox, pk, ensure_open=bool(body.get("ensure_open", True))
+                )
                 append_event("ok", f"Block 3 scanned Brave Inbox: {res['hot_count']} hot / {res['pending_count']} waiting")
-                self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+                self._send_json(HTTPStatus.OK, {"result": res, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             except block3_closer.CloserSafetyAbort as e:
                 append_event("fault", f"Block 3 safety abort: {e}")
-                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block3": block3_closer.collect_block3_status()})
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             return
         if path == "/api/v1/block3/open-and-draft":
+            pk = str(body.get("page_key") or "").strip()
             try:
-                res = block3_closer.open_and_draft_buyer(
+                res = _call_with_optional_page_key(
+                    block3_closer.open_and_draft_buyer,
+                    pk,
                     buyer=str(body.get("buyer") or ""),
                     preview=str(body.get("preview") or ""),
                 )
@@ -1597,14 +1674,17 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                     append_event("ok", f"Block 3 drafted $0 reply for {res['header_lock_buyer']} (lint={'PASS' if res['lint_ok'] else 'WARN'}, sent=False)")
                 else:
                     append_event("warn", f"Block 3 draft failed: {res.get('error')}")
-                self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+                self._send_json(HTTPStatus.OK, {"result": res, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             except block3_closer.CloserSafetyAbort as e:
                 append_event("fault", f"Block 3 Header-Lock/Safety abort: {e}")
-                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block3": block3_closer.collect_block3_status()})
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             return
         if path == "/api/v1/block3/send-approved":
+            pk = str(body.get("page_key") or "").strip()
             try:
-                res = block3_closer.send_approved_dm(
+                res = _call_with_optional_page_key(
+                    block3_closer.send_approved_dm,
+                    pk,
                     buyer=str(body.get("buyer") or ""),
                     text=str(body.get("text") or ""),
                 )
@@ -1612,19 +1692,20 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                     append_event("ok", f"Block 3 SENT approved DM to {res['buyer']} ({res['latency_ms']} ms)")
                 else:
                     append_event("warn", f"Block 3 send blocked/failed: {res.get('error')}")
-                self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+                self._send_json(HTTPStatus.OK, {"result": res, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             except block3_closer.CloserSafetyAbort as e:
                 append_event("fault", f"Block 3 send aborted by Header-Lock: {e}")
-                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block3": block3_closer.collect_block3_status()})
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             return
         if path == "/api/v1/block3/enrich-profile":
+            pk = str(body.get("page_key") or "").strip()
             try:
-                res = block3_closer.enrich_active_buyer_profile(str(body.get("buyer") or ""))
+                res = _call_with_optional_page_key(block3_closer.enrich_active_buyer_profile, pk, str(body.get("buyer") or ""))
                 if res.get("ok"):
                     append_event("ok", f"Enriched profile for {res['buyer']}: {res['extracted_bio'][:90]}")
-                self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+                self._send_json(HTTPStatus.OK, {"result": res, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             except block3_closer.CloserSafetyAbort as e:
-                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block3": block3_closer.collect_block3_status()})
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             return
         if path == "/api/v1/block3/dna-to-hook":
             res = buyer_memory.generate_flow_hook_from_dna(
@@ -1636,61 +1717,84 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"result": res})
             return
         if path == "/api/v1/block3/auto-sweep":
+            pk = str(body.get("page_key") or "").strip()
             if block3_closer.get_auto_status()["running_sweep"]:
-                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": "Sweep already running"}, "block3": block3_closer.collect_block3_status()})
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": "Sweep already running"}, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
                 return
+            sweep_kwargs: dict[str, Any] = {"on_event": append_event, "force": True}
+            if pk:
+                try:
+                    sig_p = inspect.signature(block3_closer.run_auto_closer_sweep).parameters
+                    if "page_key" in sig_p:
+                        sweep_kwargs["page_key"] = pk
+                    elif "page" in sig_p:
+                        sweep_kwargs["page"] = pages_registry.get_page(pk)
+                except Exception:
+                    pass
             t = threading.Thread(
                 target=block3_closer.run_auto_closer_sweep,
-                kwargs={"on_event": append_event, "force": True},
+                kwargs=sweep_kwargs,
                 daemon=True,
                 name="manual-auto-sweep",
             )
             t.start()
-            append_event("ok", "Triggered 1-shot safe Auto-Closer sweep")
+            append_event("ok", f"Triggered 1-shot safe Auto-Closer sweep{f' ({pk})' if pk else ''}")
             time.sleep(0.15)
-            self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True}, "block3": block3_closer.collect_block3_status()})
+            self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True}, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             return
         if path == "/api/v1/block4/scan-posts":
+            pk = str(body.get("page_key") or "").strip()
             try:
-                res = block4_comments.scan_facebook_comments(post_ref=str(body.get("post_ref") or ""))
+                res = _call_with_optional_page_key(
+                    block4_comments.scan_facebook_comments, pk, post_ref=str(body.get("post_ref") or "")
+                )
                 append_event("ok", f"Block 4 scanned Facebook Comments: {res['posts_count']} posts, {res['hot_count']} hot commenters")
-                self._send_json(HTTPStatus.OK, {"result": res, "block4": block4_comments.collect_block4_status()})
+                self._send_json(HTTPStatus.OK, {"result": res, "block4": _call_with_optional_page_key(block4_comments.collect_block4_status, pk)})
             except block3_closer.CloserSafetyAbort as e:
                 append_event("fault", f"Block 4 safety abort: {e}")
-                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block4": block4_comments.collect_block4_status()})
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block4": _call_with_optional_page_key(block4_comments.collect_block4_status, pk)})
             return
         if path == "/api/v1/block4/draft-comment":
-            res = block4_comments.draft_comment_and_c2dm(
+            pk = str(body.get("page_key") or "").strip()
+            res = _call_with_optional_page_key(
+                block4_comments.draft_comment_and_c2dm,
+                pk,
                 author=str(body.get("author") or ""),
                 comment_text=str(body.get("comment_text") or ""),
             )
             if res.get("ok"):
                 append_event("ok", f"Block 4 drafted 0-link reply + C2DM for {res['author']} ({res['ai_latency_ms']} ms)")
-            self._send_json(HTTPStatus.OK, {"result": res, "block4": block4_comments.collect_block4_status()})
+            self._send_json(HTTPStatus.OK, {"result": res, "block4": _call_with_optional_page_key(block4_comments.collect_block4_status, pk)})
             return
         if path == "/api/v1/block4/send-public-reply":
+            pk = str(body.get("page_key") or "").strip()
             try:
-                res = block4_comments.send_public_comment_reply(
+                res = _call_with_optional_page_key(
+                    block4_comments.send_public_comment_reply,
+                    pk,
                     author=str(body.get("author") or ""),
                     reply_text=str(body.get("reply_text") or ""),
                 )
                 if res.get("sent"):
                     append_event("ok", f"Block 4 POSTED 0-link public comment reply to {res['author']}")
-                self._send_json(HTTPStatus.OK, {"result": res, "block4": block4_comments.collect_block4_status()})
+                self._send_json(HTTPStatus.OK, {"result": res, "block4": _call_with_optional_page_key(block4_comments.collect_block4_status, pk)})
             except block3_closer.CloserSafetyAbort as e:
-                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block4": block4_comments.collect_block4_status()})
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block4": _call_with_optional_page_key(block4_comments.collect_block4_status, pk)})
             return
         if path == "/api/v1/block4/send-c2dm":
+            pk = str(body.get("page_key") or "").strip()
             try:
-                res = block4_comments.send_c2dm_private_reply(
+                res = _call_with_optional_page_key(
+                    block4_comments.send_c2dm_private_reply,
+                    pk,
                     author=str(body.get("author") or ""),
                     dm_text=str(body.get("dm_text") or ""),
                 )
                 if res.get("sent"):
                     append_event("ok", f"Block 4 SENT C2DM private reply to {res['author']} ({res['latency_ms']} ms)")
-                self._send_json(HTTPStatus.OK, {"result": res, "block4": block4_comments.collect_block4_status()})
+                self._send_json(HTTPStatus.OK, {"result": res, "block4": _call_with_optional_page_key(block4_comments.collect_block4_status, pk)})
             except block3_closer.CloserSafetyAbort as e:
-                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block4": block4_comments.collect_block4_status()})
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block4": _call_with_optional_page_key(block4_comments.collect_block4_status, pk)})
             return
         if path == "/api/v1/block4/toggle-pause":
             new_state = block4_comments.set_comments_paused(bool(body.get("paused", True)))
@@ -1703,16 +1807,78 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"config": saved, "block4": block4_comments.collect_block4_status()})
             return
         if path == "/api/v1/block4/auto-sweep-now":
+            pk = str(body.get("page_key") or "").strip()
+            b4_kwargs: dict[str, Any] = {"on_event": append_event, "force": True}
+            if pk:
+                try:
+                    sig_p = inspect.signature(block4_comments.run_auto_comments_sweep).parameters
+                    if "page_key" in sig_p:
+                        b4_kwargs["page_key"] = pk
+                    elif "page" in sig_p:
+                        b4_kwargs["page"] = pages_registry.get_page(pk)
+                except Exception:
+                    pass
             t = threading.Thread(
                 target=block4_comments.run_auto_comments_sweep,
-                kwargs={"on_event": append_event, "force": True},
+                kwargs=b4_kwargs,
                 daemon=True,
                 name="manual-b4-auto-sweep",
             )
             t.start()
-            append_event("ok", "Triggered 1-shot safe Auto-Comments & C2DM sweep")
+            append_event("ok", f"Triggered 1-shot safe Auto-Comments & C2DM sweep{f' ({pk})' if pk else ''}")
             time.sleep(0.15)
-            self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True}, "block4": block4_comments.collect_block4_status()})
+            self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True}, "block4": _call_with_optional_page_key(block4_comments.collect_block4_status, pk)})
+            return
+        if path == "/api/v1/engagement/item-action":
+            item_id = body.get("item_id")
+            action = str(body.get("action") or "").strip()
+            reason = str(body.get("reason") or "").strip()
+            if item_id is None or item_id == "" or not action:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "item_id and action are required"})
+                return
+            fn = getattr(engagement_ledger, "operator_item_action", None) if engagement_ledger is not None else None
+            if not callable(fn):
+                self._send_json(HTTPStatus.OK, {"ok": False, "error": "engagement_ledger unavailable", "overview": _safe_engagement_overview()})
+                return
+            res = fn(item_id, action, reason=reason)
+            append_event(
+                "ok" if (isinstance(res, dict) and res.get("ok", True)) else "warn",
+                f"Engagement operator action '{action}' on item {item_id}" + (f" ({reason})" if reason else ""),
+            )
+            ov = _safe_engagement_overview(
+                page_key=str(body.get("page_key") or "all") or "all",
+                channel=str(body.get("channel") or "all") or "all",
+                queue=str(body.get("queue") or "all") or "all",
+                limit=60,
+            )
+            self._send_json(HTTPStatus.OK, {"ok": True, "result": res, "overview": ov})
+            return
+        if path == "/api/v1/engagement/page-pause":
+            pk = str(body.get("page_key") or "").strip().lower()
+            blk = str(body.get("block") or "").strip().lower()
+            paused = bool(body.get("paused", True))
+            if not pk or blk not in ("dm", "comments", "both"):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "page_key and block ('dm'|'comments'|'both') are required"})
+                return
+            fn = getattr(pages_registry, "set_page_block_pause", None)
+            if callable(fn):
+                res = fn(pk, blk, paused)
+            else:
+                pages = pages_registry.load_pages()
+                updated = None
+                field = "dm_paused" if blk == "dm" else "comments_paused"
+                for pg in pages:
+                    if str(pg.get("page_key") or "").strip().lower() == pk:
+                        pg[field] = paused
+                        updated = pg
+                if updated is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown page_key: {pk}"})
+                    return
+                pages_registry.save_pages(pages)
+                res = {"ok": True, "page_key": pk, "block": blk, "paused": paused}
+            append_event("warn" if paused else "ok", f"Page '{pk}' {blk.upper()} -> {'PAUSED' if paused else 'ACTIVE'}")
+            ov = _safe_engagement_overview()
+            self._send_json(HTTPStatus.OK, {"ok": True, "result": res, "overview": ov, "pages": pages_registry.load_pages()})
             return
         if path == "/api/v1/block5/sync-linktwin":
             res = block5_links.sync_linktwin_live()
@@ -2205,6 +2371,14 @@ def main() -> None:
         apply_wake_lock(True)
     try:
         block12_chronicle.ensure_initial_backfill()
+    except Exception:
+        pass
+    try:
+        _sweep_boot = getattr(engagement_ledger, "sweep_stale_sending_on_boot", None) if engagement_ledger is not None else None
+        if callable(_sweep_boot):
+            swept = _sweep_boot()
+            if swept:
+                append_event("warn", f"Boot sweep locked {swept} stale mid-send item(s) as unconfirmed_locked")
     except Exception:
         pass
     append_event("ok", f"Station Node Control {APP_VERSION} started on :{PORT} (24/7 standalone mode)")

@@ -16,13 +16,16 @@ Hard Safety Invariants:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import random
 import re
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +33,13 @@ import block2_ai
 import block3_closer
 import buyer_memory
 import pages_registry
+
+try:
+    import engagement_ledger  # type: ignore
+except Exception:
+    engagement_ledger = None  # type: ignore
+
+logger = logging.getLogger(__name__)
 
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
 POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
@@ -41,12 +51,152 @@ _CUR_PAGE = threading.local()
 _PAGE_ROTATE_IDX = 0
 
 
+def _normalize_actor(name: str) -> str:
+    fn = getattr(engagement_ledger, "normalize_actor", None)
+    if callable(fn):
+        try:
+            return str(fn(name))
+        except Exception:
+            pass
+    s = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(name or ""))
+    s = "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def _is_page_comments_paused(page_key: str) -> bool:
+    fn = getattr(pages_registry, "is_page_block_paused", None)
+    if callable(fn):
+        try:
+            return bool(fn(page_key, "comments"))
+        except Exception:
+            pass
+    return False
+
+
+def _add_step(steps: list[dict[str, Any]], step: str, ok: bool, start_mono: float, note: str = "") -> None:
+    steps.append({
+        "step": step,
+        "ok": bool(ok),
+        "ms": round((time.monotonic() - start_mono) * 1000, 1),
+        "note": str(note or "")[:200],
+        "ts": round(time.time(), 3),
+    })
+
+
+def _ledger_is_blocked(
+    asset_id: str,
+    channel: str,
+    actor_name: str,
+    *,
+    post_key: str = "",
+    inbound_text: str = "",
+    db_path: Path | None = None,
+) -> tuple[bool, str]:
+    fn = getattr(engagement_ledger, "is_permanently_blocked", None)
+    if not callable(fn):
+        return False, ""
+    try:
+        res = fn(asset_id, channel, actor_name, post_key=post_key, inbound_text=inbound_text, db_path=db_path)
+        if isinstance(res, tuple) and len(res) >= 2:
+            return bool(res[0]), str(res[1] or "")
+        return bool(res), ""
+    except Exception as e:
+        logger.debug("engagement_ledger.is_permanently_blocked error: %s", e)
+        return False, ""
+
+
+def _ledger_begin_send_intent(**kwargs: Any) -> dict[str, Any]:
+    fn = getattr(engagement_ledger, "begin_send_intent", None)
+    if not callable(fn):
+        return {"allowed": True, "reason": "", "item_id": None, "attempt_id": None, "idem_key": ""}
+    res = fn(**kwargs)
+    return dict(res) if isinstance(res, dict) else {"allowed": bool(res), "reason": ""}
+
+
+def _ledger_confirm(item_id: Any, attempt_id: Any, **kwargs: Any) -> None:
+    fn = getattr(engagement_ledger, "finalize_send_confirmed", None)
+    if callable(fn) and item_id is not None:
+        try:
+            fn(item_id, attempt_id, **kwargs)
+        except Exception as e:
+            logger.warning("engagement_ledger.finalize_send_confirmed error: %s", e)
+
+
+def _ledger_unconfirmed_locked(item_id: Any, attempt_id: Any, **kwargs: Any) -> None:
+    fn = getattr(engagement_ledger, "finalize_send_unconfirmed_locked", None)
+    if callable(fn) and item_id is not None:
+        try:
+            fn(item_id, attempt_id, **kwargs)
+        except Exception as e:
+            logger.warning("engagement_ledger.finalize_send_unconfirmed_locked error: %s", e)
+
+
+def _ledger_abort(item_id: Any, attempt_id: Any, **kwargs: Any) -> None:
+    fn = getattr(engagement_ledger, "abort_before_submit", None)
+    if callable(fn) and item_id is not None:
+        try:
+            fn(item_id, attempt_id, **kwargs)
+        except Exception as e:
+            logger.warning("engagement_ledger.abort_before_submit error: %s", e)
+
+
+def _ledger_record_attempt(**kwargs: Any) -> None:
+    fn = getattr(engagement_ledger, "record_attempt_only", None)
+    if callable(fn):
+        try:
+            fn(**kwargs)
+        except Exception as e:
+            logger.debug("engagement_ledger.record_attempt_only error: %s", e)
+
+
+def _ledger_record_scan(
+    page_key: str,
+    asset_id: str,
+    channel: str,
+    items: list[dict[str, Any]],
+    *,
+    post_title: str = "",
+    db_path: Path | None = None,
+) -> None:
+    fn = getattr(engagement_ledger, "record_scan_items", None)
+    if callable(fn):
+        try:
+            fn(page_key, asset_id, channel, items, post_title=post_title, db_path=db_path)
+        except Exception as e:
+            logger.debug("engagement_ledger.record_scan_items error: %s", e)
+
+
 def _get_cur_page() -> dict[str, Any] | None:
     return getattr(_CUR_PAGE, "page", None)
 
 
 def _set_cur_page(page: dict[str, Any] | None) -> None:
     _CUR_PAGE.page = page
+
+
+class _PageContext:
+    """Temporarily bind a specific page dict or page_key on thread-local state and restore on exit."""
+
+    def __init__(self, page_key: str = "", page: dict[str, Any] | None = None):
+        self.page_key = (page_key or "").strip().lower()
+        self.page = page
+        self.prev: dict[str, Any] | None = None
+        self.changed = False
+
+    def __enter__(self) -> dict[str, Any] | None:
+        self.prev = _get_cur_page()
+        if self.page is not None:
+            _set_cur_page(self.page)
+            self.changed = True
+        elif self.page_key:
+            _set_cur_page(pages_registry.get_page(self.page_key))
+            self.changed = True
+        return _get_cur_page()
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        if self.changed:
+            _set_cur_page(self.prev)
+        return False
 
 
 def _cur_aid() -> str:
@@ -57,30 +207,76 @@ def _cur_page() -> str:
     return str((_get_cur_page() or {}).get("page_name") or DEFAULT_PAGE_NAME)
 
 
+def _cur_page_key() -> str:
+    pg = _get_cur_page()
+    if pg and pg.get("page_key"):
+        return str(pg["page_key"]).strip().lower()
+    aid = _cur_aid()
+    try:
+        for p in pages_registry.load_pages():
+            if str(p.get("asset_id") or "").strip() == aid:
+                return str(p.get("page_key") or "sofia").strip().lower()
+    except Exception:
+        pass
+    return "sofia"
+
+
 def _cur_bio() -> str:
     return str((_get_cur_page() or {}).get("bio_link") or BIO_LINK)
+
+
+def _cur_dm_link() -> str:
+    pg = _get_cur_page() or {}
+    return str(pg.get("dm_link") or pg.get("bio_link") or BIO_LINK).strip()
 
 
 def _cur_voice() -> str:
     return str((_get_cur_page() or {}).get("voice_style") or "a warm US Hispanic wellness creator (45+)")
 
+
+def _all_own_page_names_norm() -> set[str]:
+    names = {_normalize_actor(DEFAULT_PAGE_NAME), _normalize_actor(_cur_page())}
+    try:
+        for pg in pages_registry.load_pages():
+            pn = _normalize_actor(str(pg.get("page_name") or ""))
+            if pn:
+                names.add(pn)
+    except Exception:
+        pass
+    names.discard("")
+    return names
+
+
 COMMENT_HOT_RE = re.compile(
-    r"(precio|cu[aá]nto(\s+vale)?|cuestan|comprar|consigo|d[oó]nde\s+lo\s+consigo|"
-    r"me\s+interesa|para\s+qu[eé]\s+sirve|sin\s+tarjeta|gotas|diabetes|env[ií]an|"
+    r"(\?|precio|cu[aá]nto(\s+(?:vale|cuesta))?|cuestan?|vale|comprar|consigo|d[oó]nde\s+lo\s+consigo|"
+    r"me\s+interesa|para\s+qu[eé]\s+sirve|sirve|sin\s+tarjeta|gotas|diabetes|env[ií]an|env[ií]o|"
     r"necesito|quiero|d[oó]nde|amazon|amason|berberina|verberina|gomita|frasco|dosis|"
-    r"una\s+y\s+t[uú]\s+dices|c[oó]mo\s+se\s+toman|az[uú]car|azucar|yes|s[ií]|info|"
-    r"link|enlace|tarjeta|california|texas|florida)",
+    r"una\s+y\s+t[uú]\s+dices|c[oó]mo\s+se\s+toman|az[uú]car|azucar|\byes\b|\bs[ií]\b|\binfo\b|"
+    r"link|enlace|tarjeta|california|texas|florida|m[eé]xico|colombia)",
     re.I,
 )
 COMMENT_LOW_RE = re.compile(r"^(?:[\s,]*(?:gracias|am[eé]n|bendiciones|bonito|hermosa|saludos|ok|👍|❤️|🙏))+[\s!?.]*$", re.I)
 
-_COMMENTS_CACHE: dict[str, Any] = {
-    "last_scan_ts": 0.0,
-    "posts": [],
-    "active_post_title": "",
-    "comments": [],
-    "active_draft": None,
-}
+
+def _empty_page_cache() -> dict[str, Any]:
+    return {
+        "last_scan_ts": 0.0,
+        "posts": [],
+        "active_post_title": "",
+        "comments": [],
+        "active_draft": None,
+    }
+
+
+_COMMENTS_CACHE: dict[str, Any] = _empty_page_cache()
+_COMMENTS_CACHE_BY_PAGE: dict[str, dict[str, Any]] = {"sofia": _COMMENTS_CACHE}
+
+
+def _get_page_cache(page_key: str = "") -> dict[str, Any]:
+    pk = (page_key or _cur_page_key() or "sofia").strip().lower()
+    if pk not in _COMMENTS_CACHE_BY_PAGE:
+        _COMMENTS_CACHE_BY_PAGE[pk] = _empty_page_cache()
+    return _COMMENTS_CACHE_BY_PAGE[pk]
 
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
 AUTO_CFG_FILE = DATA_DIR / "block4_auto.json"
@@ -122,7 +318,7 @@ def load_auto_config() -> dict[str, Any]:
     cfg["paused"] = bool(cfg.get("paused", False))
     cfg["sweep_interval_sec"] = max(240, min(1800, int(cfg.get("sweep_interval_sec", 360))))
     cfg["max_per_sweep"] = max(1, min(3, int(cfg.get("max_per_sweep", 2))))
-    cfg["min_score"] = max(60, min(95, int(cfg.get("min_score", 65))))
+    cfg["min_score"] = max(45, min(95, int(cfg.get("min_score", 65))))
     cfg["send_c2dm"] = bool(cfg.get("send_c2dm", True))
     cfg["max_posts_check"] = max(1, min(5, int(cfg.get("max_posts_check", 4))))
     cfg["circadian_sleep_enabled"] = bool(cfg.get("circadian_sleep_enabled", True))
@@ -138,7 +334,7 @@ def save_auto_config(updates: dict[str, Any]) -> dict[str, Any]:
     if "max_per_sweep" in updates:
         cfg["max_per_sweep"] = max(1, min(2, int(updates["max_per_sweep"])))
     if "min_score" in updates:
-        cfg["min_score"] = max(70, min(95, int(updates["min_score"])))
+        cfg["min_score"] = max(45, min(95, int(updates["min_score"])))
     if "send_c2dm" in updates:
         cfg["send_c2dm"] = bool(updates["send_c2dm"])
     if "max_posts_check" in updates:
@@ -181,12 +377,17 @@ def select_auto_comment_candidates(
         wants_c2dm = bool(send_c2dm and c.get("c2dm_eligible") and c.get("has_c2dm"))
         if not (wants_pub or wants_c2dm):
             continue
-        if c.get("human_muted") or c.get("vip_alert"):
+        if c.get("human_muted"):
             continue
-        akey = (c.get("author") or "").strip().lower()
+        vip_low = str(c.get("vip_alert") or "").strip().lower()
+        if any(k in vip_low for k in ("complaint", "refund", "issue")):
+            continue
+        akey = _normalize_actor(c.get("author") or "")
         if not akey or akey in seen_authors:
             continue
-        if (t_now - float(fails.get(akey, 0.0))) < 1800.0:
+        raw_low = (c.get("author") or "").strip().lower()
+        last_fail = max(float(fails.get(akey, 0.0)), float(fails.get(raw_low, 0.0)))
+        if (t_now - last_fail) < 1800.0:
             continue
         seen_authors.add(akey)
         eligible.append(c)
@@ -215,7 +416,13 @@ def get_auto_status() -> dict[str, Any]:
     }
 
 
-def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False, page: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_auto_comments_sweep(
+    on_event: Any = None,
+    *,
+    force: bool = False,
+    page: dict[str, Any] | None = None,
+    page_key: str = "",
+) -> dict[str, Any]:
     """Run one safe, anti-ban autonomous Comments + C2DM sweep (supports Multi-Page rotation)."""
     def log(lvl: str, msg: str) -> None:
         if callable(on_event):
@@ -228,170 +435,257 @@ def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False, page: 
     if cfg["paused"] and not force:
         _AUTO_STATE["state"] = "paused"
         return {"ok": True, "skipped": True, "reason": "Auto-Comments paused"}
-    if not force and cfg.get("circadian_sleep_enabled", True) and block3_closer.is_us_sleep_window():
-        _AUTO_STATE["state"] = "sleeping_circadian"
-        _AUTO_STATE["last_summary"] = "Sleeping (01:00–07:00 EST anti-ban window)"
-        return {"ok": True, "skipped": True, "reason": "Sleeping (01:00–07:00 EST anti-ban window)"}
 
-    busy, busy_reason = block3_closer._is_phone_busy_with_chrome_or_locked()
-    if busy:
-        _AUTO_STATE["last_summary"] = f"Deferred: {busy_reason}"
-        return {"ok": True, "skipped": True, "reason": busy_reason}
+    with _PageContext(page_key=page_key, page=page):
+        pk = _cur_page_key()
+        if not force and _is_page_comments_paused(pk):
+            return {"ok": True, "skipped": True, "reason": f"Comments paused for page '{pk}'", "page_key": pk}
 
-    if block3_closer.get_auto_status().get("running_sweep"):
-        _AUTO_STATE["last_summary"] = "Deferred: Block 3 DM sweep active"
-        return {"ok": True, "skipped": True, "reason": "Block 3 DM sweep active"}
+        if not force and cfg.get("circadian_sleep_enabled", True) and block3_closer.is_us_sleep_window():
+            _AUTO_STATE["state"] = "sleeping_circadian"
+            _AUTO_STATE["last_summary"] = "Sleeping (01:00–07:00 EST anti-ban window)"
+            return {"ok": True, "skipped": True, "reason": "Sleeping (01:00–07:00 EST anti-ban window)"}
 
-    if not _AUTO_SWEEP_LOCK.acquire(blocking=False):
-        return {"ok": True, "skipped": True, "reason": "Auto-Comments sweep already running"}
+        busy, busy_reason = block3_closer._is_phone_busy_with_chrome_or_locked()
+        if busy:
+            _AUTO_STATE["last_summary"] = f"Deferred: {busy_reason}"
+            return {"ok": True, "skipped": True, "reason": busy_reason}
 
-    pub_sent: list[str] = []
-    c2dm_sent: list[str] = []
-    _set_cur_page(page)
-    try:
-        _AUTO_STATE["running_sweep"] = True
-        _AUTO_STATE["state"] = "scanning"
-        _AUTO_STATE["current_author"] = ""
-        _AUTO_STATE["active_page_name"] = _cur_page()
-        _AUTO_STATE["last_error"] = ""
-        _AUTO_STATE["sweeps_total"] += 1
+        if block3_closer.get_auto_status().get("running_sweep"):
+            _AUTO_STATE["last_summary"] = "Deferred: Block 3 DM sweep active"
+            return {"ok": True, "skipped": True, "reason": "Block 3 DM sweep active"}
 
-        rates = get_comment_rates()
-        if not rates["public_comment"]["allowed"] and not rates["c2dm"]["allowed"]:
-            _AUTO_STATE["last_summary"] = "Resting: Hourly/daily comment & C2DM caps reached"
-            return {"ok": True, "skipped": True, "reason": "Caps reached"}
+        if not _AUTO_SWEEP_LOCK.acquire(blocking=False):
+            return {"ok": True, "skipped": True, "reason": "Auto-Comments sweep already running"}
 
-        scan = scan_facebook_comments()
-        comments = scan.get("comments") or []
-        posts = scan.get("posts") or []
+        pub_sent: list[str] = []
+        c2dm_sent: list[str] = []
+        sweep_id = f"b4_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+        try:
+            _AUTO_STATE["running_sweep"] = True
+            _AUTO_STATE["state"] = "scanning"
+            _AUTO_STATE["current_author"] = ""
+            _AUTO_STATE["active_page_name"] = _cur_page()
+            _AUTO_STATE["active_page_key"] = pk
+            _AUTO_STATE["last_error"] = ""
+            _AUTO_STATE["sweeps_total"] += 1
 
-        def enrich_flags(clist: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            out = []
-            for cm in clist:
-                prof = buyer_memory.get_buyer_profile(cm["author"]) if cm.get("author") else None
-                item = dict(cm)
-                if prof:
-                    item["human_muted"] = bool(prof.get("human_muted"))
-                    item["vip_alert"] = prof.get("vip_alert") or ""
-                out.append(item)
-            return out
+            rates = get_comment_rates()
+            if not rates["public_comment"]["allowed"] and not rates["c2dm"]["allowed"]:
+                _AUTO_STATE["last_summary"] = "Resting: Hourly/daily comment & C2DM caps reached"
+                return {"ok": True, "skipped": True, "reason": "Caps reached", "page_key": pk}
 
-        candidates = select_auto_comment_candidates(
-            enrich_flags(comments),
-            min_score=cfg["min_score"],
-            max_per_sweep=cfg["max_per_sweep"],
-            send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"],
-            recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
-        )
+            scan = scan_facebook_comments()
+            comments = scan.get("comments") or []
+            posts = scan.get("posts") or []
+            active_post_title = str(scan.get("active_post_title") or "")
 
-        # If current Reel has 0 unhandled hot commenters, inspect next top Reels (up to max_posts_check)
-        # Do NOT skip top posts solely because has_new==False (viral Reels often have remaining unhandled commenters)
-        if not candidates and len(posts) > 1 and cfg["max_posts_check"] > 1:
-            active_t = (scan.get("active_post_title") or "").strip().lower()
-            ordered_posts = sorted(posts, key=lambda p: 0 if p.get("has_new") else 1)
-            checked = 1
-            for p in ordered_posts:
-                if checked >= cfg["max_posts_check"]:
-                    break
-                if active_t and active_t[:25] in (p.get("title") or "").lower():
+            def enrich_flags(clist: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                out = []
+                for cm in clist:
+                    prof = buyer_memory.get_buyer_profile(cm["author"]) if cm.get("author") else None
+                    item = dict(cm)
+                    if prof:
+                        item["human_muted"] = bool(prof.get("human_muted"))
+                        item["vip_alert"] = prof.get("vip_alert") or ""
+                    out.append(item)
+                return out
+
+            candidates = select_auto_comment_candidates(
+                enrich_flags(comments),
+                min_score=cfg["min_score"],
+                max_per_sweep=cfg["max_per_sweep"],
+                send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"],
+                recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
+            )
+
+            # If current Reel has 0 unhandled hot commenters, inspect next top Reels (up to max_posts_check)
+            # Do NOT skip top posts solely because has_new==False (viral Reels often have remaining unhandled commenters)
+            if not candidates and len(posts) > 1 and cfg["max_posts_check"] > 1:
+                active_t = active_post_title.strip().lower()
+                ordered_posts = sorted(posts, key=lambda p: 0 if p.get("has_new") else 1)
+                checked = 1
+                for p in ordered_posts:
+                    if checked >= cfg["max_posts_check"]:
+                        break
+                    if active_t and active_t[:25] in (p.get("title") or "").lower():
+                        continue
+                    checked += 1
+                    scan2 = scan_facebook_comments(post_ref=p["ref"])
+                    active_post_title = str(scan2.get("active_post_title") or active_post_title)
+                    candidates = select_auto_comment_candidates(
+                        enrich_flags(scan2.get("comments") or []),
+                        min_score=cfg["min_score"],
+                        max_per_sweep=cfg["max_per_sweep"],
+                        send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"],
+                        recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
+                    )
+                    if candidates:
+                        break
+
+            if not candidates:
+                _AUTO_STATE["last_summary"] = f"Checked Reels ({len(posts)} posts) — 0 new hot commenters >= {cfg['min_score']}"
+                return {"ok": True, "public_sent": [], "c2dm_sent": [], "page_key": pk}
+
+            trigger_mode = "manual" if force else "auto"
+            for idx, cand in enumerate(candidates):
+                author = cand["author"]
+                akey = _normalize_actor(author)
+                _AUTO_STATE["state"] = "drafting"
+                _AUTO_STATE["current_author"] = author
+                if idx > 0:
+                    time.sleep(random.uniform(14.0, 24.0))
+
+                d_t0 = time.monotonic()
+                draft_steps: list[dict[str, Any]] = []
+                draft = draft_comment_and_c2dm(author, cand["text"])
+                _add_step(draft_steps, "draft_dual", bool(draft.get("ok")), d_t0, str(draft.get("error") or f"lat={draft.get('ai_latency_ms', 0)}ms"))
+                if not draft.get("ok"):
+                    _AUTO_STATE["recent_fail_authors"][akey] = time.time()
+                    _ledger_record_attempt(
+                        page_key=pk,
+                        asset_id=_cur_aid(),
+                        channel="public_comment",
+                        actor_name=author,
+                        post_title=active_post_title,
+                        inbound_text=str(cand.get("text") or ""),
+                        score=int(cand.get("score") or 0),
+                        tier=str(cand.get("tier") or ""),
+                        outcome="draft_failed",
+                        reason=str(draft.get("error") or "Draft failed"),
+                        sweep_id=sweep_id,
+                        trigger=trigger_mode,
+                        steps=draft_steps,
+                        total_ms=round((time.monotonic() - d_t0) * 1000, 1),
+                    )
+                    log("warn", f"Auto-Comments draft failed for {author}: {draft.get('error')}")
                     continue
-                checked += 1
-                scan2 = scan_facebook_comments(post_ref=p["ref"])
-                candidates = select_auto_comment_candidates(
-                    enrich_flags(scan2.get("comments") or []),
-                    min_score=cfg["min_score"],
-                    max_per_sweep=cfg["max_per_sweep"],
-                    send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"],
-                    recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
-                )
-                if candidates:
-                    break
 
-        if not candidates:
-            _AUTO_STATE["last_summary"] = f"Checked Reels ({len(posts)} posts) — 0 new hot commenters >= {cfg['min_score']}"
-            return {"ok": True, "public_sent": [], "c2dm_sent": []}
+                did_pub = False
+                did_c2dm = False
+                rates_now = get_comment_rates()
 
-        for idx, cand in enumerate(candidates):
-            author = cand["author"]
-            _AUTO_STATE["state"] = "drafting"
-            _AUTO_STATE["current_author"] = author
-            if idx > 0:
-                time.sleep(random.uniform(14.0, 24.0))
+                # 1. Public 0-Link Reply
+                if cand.get("needs_reply") and rates_now["public_comment"]["allowed"] and draft.get("public_lint_ok"):
+                    _AUTO_STATE["state"] = "posting_public"
+                    p_res = send_public_comment_reply(
+                        author,
+                        draft["public_reply"],
+                        inbound_text=str(cand.get("text") or ""),
+                        post_title=active_post_title,
+                        score=int(cand.get("score") or 0),
+                        tier=str(cand.get("tier") or ""),
+                        sweep_id=sweep_id,
+                        trigger=trigger_mode,
+                    )
+                    if p_res.get("sent"):
+                        did_pub = True
+                        pub_sent.append(author)
+                        _AUTO_STATE["auto_public_total"] += 1
+                        log("ok", f"Auto-Comments POSTED 0-link reply to {author} ({p_res.get('latency_ms')}ms)")
+                    else:
+                        if p_res.get("unconfirmed_locked"):
+                            log("warn", f"Auto-Comments public reply AMBIGUOUS — permanently locked for {author}: {p_res.get('error')}")
+                        else:
+                            log("warn", f"Auto-Comments public reply skipped for {author}: {p_res.get('error')}")
+                elif cand.get("needs_reply") and not draft.get("public_lint_ok"):
+                    _ledger_record_attempt(
+                        page_key=pk,
+                        asset_id=_cur_aid(),
+                        channel="public_comment",
+                        actor_name=author,
+                        post_title=active_post_title,
+                        inbound_text=str(cand.get("text") or ""),
+                        score=int(cand.get("score") or 0),
+                        tier=str(cand.get("tier") or ""),
+                        outcome="lint_blocked",
+                        reason="; ".join(draft.get("public_lint_issues") or ["Public lint failed"]),
+                        sweep_id=sweep_id,
+                        trigger=trigger_mode,
+                        steps=draft_steps,
+                        total_ms=round((time.monotonic() - d_t0) * 1000, 1),
+                    )
 
-            draft = draft_comment_and_c2dm(author, cand["text"])
-            if not draft.get("ok"):
-                _AUTO_STATE["recent_fail_authors"][author.lower()] = time.time()
-                log("warn", f"Auto-Comments draft failed for {author}: {draft.get('error')}")
-                continue
+                # 2. Human anti-ban pause (10-18s) before opening Header-Locked C2DM modal
+                wants_c2 = bool(cfg["send_c2dm"] and cand.get("c2dm_eligible") and cand.get("has_c2dm") and rates_now["c2dm"]["allowed"] and draft.get("c2dm_lint_ok"))
+                if wants_c2:
+                    if did_pub:
+                        _AUTO_STATE["state"] = "anti_ban_pause"
+                        time.sleep(random.uniform(10.0, 18.0))
+                    _AUTO_STATE["state"] = "sending_c2dm"
+                    c_res = send_c2dm_private_reply(
+                        author,
+                        draft["c2dm_reply"],
+                        inbound_text=str(cand.get("text") or ""),
+                        post_title=active_post_title,
+                        score=int(cand.get("score") or 0),
+                        tier=str(cand.get("tier") or ""),
+                        sweep_id=sweep_id,
+                        trigger=trigger_mode,
+                    )
+                    if c_res.get("sent"):
+                        did_c2dm = True
+                        c2dm_sent.append(author)
+                        _AUTO_STATE["auto_c2dm_total"] += 1
+                        log("ok", f"Auto-Comments SENT Header-Locked C2DM to {author} ({c_res.get('latency_ms')}ms)")
+                    else:
+                        err_s = str(c_res.get("error") or "")
+                        if "no 'send message' button" in err_s.lower():
+                            # Self-healing skip cache: stop retrying commenters who lack C2DM button for 12h
+                            _AUTO_STATE["recent_fail_authors"][akey] = time.time() + 43200.0
+                        if c_res.get("unconfirmed_locked"):
+                            log("warn", f"Auto-Comments C2DM AMBIGUOUS — permanently locked for {author}: {err_s}")
+                        else:
+                            log("warn", f"Auto-Comments C2DM skipped for {author}: {err_s}")
+                elif cfg["send_c2dm"] and cand.get("c2dm_eligible") and cand.get("has_c2dm") and not draft.get("c2dm_lint_ok"):
+                    _ledger_record_attempt(
+                        page_key=pk,
+                        asset_id=_cur_aid(),
+                        channel="c2dm",
+                        actor_name=author,
+                        post_title=active_post_title,
+                        inbound_text=str(cand.get("text") or ""),
+                        score=int(cand.get("score") or 0),
+                        tier=str(cand.get("tier") or ""),
+                        outcome="lint_blocked",
+                        reason="; ".join(draft.get("c2dm_lint_issues") or ["C2DM lint failed"]),
+                        sweep_id=sweep_id,
+                        trigger=trigger_mode,
+                        steps=draft_steps,
+                        total_ms=round((time.monotonic() - d_t0) * 1000, 1),
+                    )
 
-            did_pub = False
-            did_c2dm = False
-            rates_now = get_comment_rates()
+                if not did_pub and not did_c2dm:
+                    _AUTO_STATE["recent_fail_authors"][akey] = time.time()
 
-            # 1. Public 0-Link Reply
-            if cand.get("needs_reply") and rates_now["public_comment"]["allowed"] and draft.get("public_lint_ok"):
-                _AUTO_STATE["state"] = "posting_public"
-                p_res = send_public_comment_reply(author, draft["public_reply"])
-                if p_res.get("sent"):
-                    did_pub = True
-                    pub_sent.append(author)
-                    _AUTO_STATE["auto_public_total"] += 1
-                    log("ok", f"Auto-Comments POSTED 0-link reply to {author} ({p_res.get('latency_ms')}ms)")
-                else:
-                    log("warn", f"Auto-Comments public reply skipped for {author}: {p_res.get('error')}")
-
-            # 2. Human anti-ban pause (10-18s) before opening Header-Locked C2DM modal
-            wants_c2 = bool(cfg["send_c2dm"] and cand.get("c2dm_eligible") and cand.get("has_c2dm") and rates_now["c2dm"]["allowed"] and draft.get("c2dm_lint_ok"))
-            if wants_c2:
-                if did_pub:
-                    _AUTO_STATE["state"] = "anti_ban_pause"
-                    time.sleep(random.uniform(10.0, 18.0))
-                _AUTO_STATE["state"] = "sending_c2dm"
-                c_res = send_c2dm_private_reply(author, draft["c2dm_reply"])
-                if c_res.get("sent"):
-                    did_c2dm = True
-                    c2dm_sent.append(author)
-                    _AUTO_STATE["auto_c2dm_total"] += 1
-                    log("ok", f"Auto-Comments SENT Header-Locked C2DM to {author} ({c_res.get('latency_ms')}ms)")
-                else:
-                    err_s = str(c_res.get("error") or "")
-                    if "no 'send message' button" in err_s.lower():
-                        # Self-healing skip cache: stop retrying commenters who lack C2DM button for 12h
-                        _AUTO_STATE["recent_fail_authors"][author.lower()] = time.time() + 43200.0
-                    log("warn", f"Auto-Comments C2DM skipped for {author}: {err_s}")
-
-            if not did_pub and not did_c2dm:
-                _AUTO_STATE["recent_fail_authors"][author.lower()] = time.time()
-
-        _AUTO_STATE["last_summary"] = (
-            f"Handled {', '.join(dict.fromkeys(pub_sent + c2dm_sent))} (pub:{len(pub_sent)} · c2dm:{len(c2dm_sent)})"
-            if (pub_sent or c2dm_sent)
-            else "Checked comments — 0 delivered this cycle"
-        )
-        return {"ok": True, "public_sent": pub_sent, "c2dm_sent": c2dm_sent}
-    except block3_closer.CloserSafetyAbort as e:
-        msg = str(e)
-        _AUTO_STATE["last_error"] = msg
-        if any(k in msg.lower() for k in ("checkpoint", "captcha", "login", "asset_id")):
-            set_comments_paused(True)
-            _AUTO_STATE["last_summary"] = f"AUTO-PAUSED (Safety): {msg}"
-            log("fault", f"Auto-Comments AUTO-PAUSED on safety guard: {msg}")
-        else:
-            _AUTO_STATE["last_summary"] = f"Deferred: {msg}"
-            log("warn", f"Auto-Comments deferred: {msg}")
-        return {"ok": False, "error": msg}
-    except Exception as e:
-        _AUTO_STATE["last_error"] = str(e)[:180]
-        _AUTO_STATE["last_summary"] = f"Sweep error: {str(e)[:100]}"
-        log("warn", f"Auto-Comments error: {str(e)[:140]}")
-        return {"ok": False, "error": str(e)[:180]}
-    finally:
-        _set_cur_page(None)
-        _AUTO_STATE["running_sweep"] = False
-        _AUTO_STATE["current_author"] = ""
-        _AUTO_STATE["last_sweep_ts"] = time.time()
-        _AUTO_STATE["state"] = "paused" if is_comments_paused() else "idle"
-        _AUTO_SWEEP_LOCK.release()
+            _AUTO_STATE["last_summary"] = (
+                f"Handled {', '.join(dict.fromkeys(pub_sent + c2dm_sent))} (pub:{len(pub_sent)} · c2dm:{len(c2dm_sent)})"
+                if (pub_sent or c2dm_sent)
+                else "Checked comments — 0 delivered this cycle"
+            )
+            return {"ok": True, "public_sent": pub_sent, "c2dm_sent": c2dm_sent, "page_key": pk}
+        except block3_closer.CloserSafetyAbort as e:
+            msg = str(e)
+            _AUTO_STATE["last_error"] = msg
+            if any(k in msg.lower() for k in ("checkpoint", "captcha", "login", "asset_id")):
+                set_comments_paused(True)
+                _AUTO_STATE["last_summary"] = f"AUTO-PAUSED (Safety): {msg}"
+                log("fault", f"Auto-Comments AUTO-PAUSED on safety guard: {msg}")
+            else:
+                _AUTO_STATE["last_summary"] = f"Deferred: {msg}"
+                log("warn", f"Auto-Comments deferred: {msg}")
+            return {"ok": False, "error": msg}
+        except Exception as e:
+            _AUTO_STATE["last_error"] = str(e)[:180]
+            _AUTO_STATE["last_summary"] = f"Sweep error: {str(e)[:100]}"
+            log("warn", f"Auto-Comments error: {str(e)[:140]}")
+            return {"ok": False, "error": str(e)[:180]}
+        finally:
+            _AUTO_STATE["running_sweep"] = False
+            _AUTO_STATE["current_author"] = ""
+            _AUTO_STATE["last_sweep_ts"] = time.time()
+            _AUTO_STATE["state"] = "paused" if is_comments_paused() else "idle"
+            _AUTO_SWEEP_LOCK.release()
 
 
 def auto_comments_daemon_loop(on_event: Any = None) -> None:
@@ -403,7 +697,9 @@ def auto_comments_daemon_loop(on_event: Any = None) -> None:
     while True:
         try:
             cfg = load_auto_config()
-            interval = cfg["sweep_interval_sec"] + random.randint(0, 45)
+            base_interval = cfg["sweep_interval_sec"]
+            jitter = max(5, int(round(base_interval * 0.15)))
+            interval = max(120, base_interval + random.randint(-jitter, jitter))
             if not cfg["paused"]:
                 if cfg.get("circadian_sleep_enabled", True) and block3_closer.is_us_sleep_window():
                     _AUTO_STATE["state"] = "sleeping_circadian"
@@ -411,11 +707,17 @@ def auto_comments_daemon_loop(on_event: Any = None) -> None:
                     _AUTO_STATE["next_sweep_ts"] = 0.0
                     time.sleep(30.0)
                     continue
-                active_pages = pages_registry.get_active_pages()
+                active_pages = [
+                    p
+                    for p in pages_registry.get_active_pages()
+                    if not _is_page_comments_paused(str(p.get("page_key") or ""))
+                ]
                 if active_pages:
                     pg = active_pages[_PAGE_ROTATE_IDX % len(active_pages)]
                     _PAGE_ROTATE_IDX += 1
-                    run_auto_comments_sweep(on_event=on_event, force=False, page=pg)
+                    res = run_auto_comments_sweep(on_event=on_event, force=False, page=pg)
+                    if len(active_pages) > 1 and not res.get("skipped"):
+                        time.sleep(random.uniform(15.0, 25.0))
             _AUTO_STATE["next_sweep_ts"] = time.time() + interval
             waited = 0
             while waited < interval:
@@ -491,8 +793,8 @@ def get_comment_rates(
                 "SELECT ts, kind, buyer_name, reply_text, asset_id FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') AND asset_id=? ORDER BY ts DESC LIMIT 12",
                 (aid,),
             ).fetchall()
-        recent_c2dm = {r[1].strip().lower() for r in dedup_rows if r[0] == "c2dm" and r[1]}
-        recent_pub = {r[1].strip().lower() for r in dedup_rows if r[0] == "public_comment" and r[1]}
+        recent_c2dm = {_normalize_actor(r[1]) for r in dedup_rows if r[0] == "c2dm" and r[1]}
+        recent_pub = {_normalize_actor(r[1]) for r in dedup_rows if r[0] == "public_comment" and r[1]}
     finally:
         conn.close()
 
@@ -569,10 +871,11 @@ UI_CHROME_AUTHOR_DENYLIST = (
 def score_comment(author: str, text: str, *, already_c2dm: bool = False, already_replied: bool = False) -> dict[str, Any]:
     t = (text or "").strip()
     a_low = (author or "").strip().lower()
+    a_norm = _normalize_actor(author)
     if not a_low or any(bad in a_low for bad in UI_CHROME_AUTHOR_DENYLIST):
         return {"score": 0, "tier": "page", "c2dm_eligible": False, "needs_reply": False, "reason": "Meta UI chrome ignored"}
-    if a_low == _cur_page().lower():
-        return {"score": 0, "tier": "page", "c2dm_eligible": False, "needs_reply": False, "reason": f"{_cur_page()}'s own comment"}
+    if a_norm in _all_own_page_names_norm():
+        return {"score": 0, "tier": "page", "c2dm_eligible": False, "needs_reply": False, "reason": f"{author.strip()}'s own comment"}
     if already_c2dm and already_replied:
         return {"score": 10, "tier": "handled", "c2dm_eligible": False, "needs_reply": False, "reason": "Public + C2DM already sent"}
     if COMMENT_LOW_RE.match(t):
@@ -581,12 +884,13 @@ def score_comment(author: str, text: str, *, already_c2dm: bool = False, already
     hits = COMMENT_HOT_RE.findall(t)
     if hits:
         score = min(98, 82 + len(hits) * 6)
+        first_hit = hits[0][0] if isinstance(hits[0], tuple) else hits[0]
         return {
             "score": score,
             "tier": "hot",
             "c2dm_eligible": not already_c2dm,
             "needs_reply": not already_replied,
-            "reason": f"Buying/product intent ({hits[0]})",
+            "reason": f"Buying/product intent ({first_hit or 'question'})",
         }
     if len(t) >= 6:
         return {
@@ -599,16 +903,28 @@ def score_comment(author: str, text: str, *, already_c2dm: bool = False, already
     return {"score": 40, "tier": "low", "c2dm_eligible": False, "needs_reply": False, "reason": "Short / low signal"}
 
 
+_PUBLIC_OBFUSCATED_URL_RE = re.compile(
+    r"(https?://|www\.|linktw\s*\.\s*in|linktwin\s*\.\s*co|linktr\s*\.\s*ee|"
+    r"amzn\s*\.\s*to|bit\s*\.\s*ly|tinyurl\s*\.\s*com|amazon\.[a-z]{2,}|\[\.\]|\(\.\)|"
+    r"\b[a-z0-9-]+\s*\.\s*(com|net|org|co|in|io|ly|to|me|shop|store|bio|link|app|ee)\b)",
+    re.I,
+)
+_PUBLIC_DM_BAIT_RE = re.compile(
+    r"\b(comment\s+(?:link|info|price|yes|me)|comenta\s+(?:precio|link|info|yo|aqu[ií])|"
+    r"escribe\s+(?:precio|link|info|yo)|dm\s+me|manda\s+mensaje|te\s+mando\s+el\s+enlace)\b",
+    re.I,
+)
+
+
 def lint_public_comment_reply(text: str) -> tuple[bool, list[str]]:
-    """Enforce strict 0-URL & short public comment compliance (Meta anti-spam + 150% Bio rule)."""
+    """Enforce strict 0-URL, no-DM-bait & short public comment compliance (Meta anti-spam + 150% Bio rule)."""
     clean = block2_ai.sanitize_plain_text(text)
     ok, issues = block2_ai.lint_sofia_text(clean, require_amazon=False, forbid_urls=True)
-    if re.search(
-        r"(https?://|www\.|linktw\.in|amzn\.to|bit\.ly|tinyurl\.com|amazon\.[a-z]{2,}|\b[a-z0-9-]+\.(com|net|org|co|in|io|ly|to|me|shop|store)(?:/|\b))",
-        clean,
-        re.I,
-    ):
+    issues = list(issues)
+    if _PUBLIC_OBFUSCATED_URL_RE.search(clean):
         issues.append("Domain/link pattern blocked in public comments (0 links rule)")
+    if _PUBLIC_DM_BAIT_RE.search(clean) or block2_ai.FORBIDDEN_DM_CTA_RE.search(clean):
+        issues.append("DM-bait CTA phrase blocked in public comments")
     if len(clean) > 160:
         issues.append(f"Public comment too long ({len(clean)} chars > 160)")
     return len(issues) == 0, issues
@@ -635,83 +951,176 @@ def parse_comment_posts(snap: dict[str, Any]) -> list[dict[str, Any]]:
                     elif not day:
                         day = lbl
             if title and ref:
+                snip_norm = _normalize_actor(snippet)
+                own_norms = _all_own_page_names_norm()
                 posts.append({
                     "ref": ref,
                     "title": title[:110],
                     "snippet": snippet[:120],
                     "day": day,
-                    "has_new": not snippet.startswith(_cur_page()),
+                    "has_new": not any(snip_norm.startswith(pn) for pn in own_norms),
                 })
         i += 1
     return posts
+
+
+_COMMENT_TIMESTAMP_RE = re.compile(
+    r"^(?:\d+\s*[smhdw]|\d+\s*(?:min|mins|hr|hrs|h|d|sem|s)\.?|hace\s+\d+(?:\s+\w+)?\.?|just\s+now|ahora|ayer|yesterday)$",
+    re.I,
+)
+_COMMENT_IGNORE_BADGE_RE = re.compile(
+    r"^(?:author|autor|creator|creador|follow|seguir|following|siguiendo|top\s+fan|fan\s+destacado|"
+    r"\d+\s+repl(?:y|ies)|\d+\s+resp(?:uesta|uestas)?|like|me\s+gusta|react|reaccionar|"
+    r"reply|responder|send\s+message|enviar\s+mensaje|hide|ocultar|see\s+translation|"
+    r"ver\s+traducci[oó]n|newest\ufeff?|view\s+more\s+comments|ver\s+m[aá]s\s+comentarios|"
+    r"play|settings|captions|see\s+more|ver\s+m[aá]s)$",
+    re.I,
+)
 
 
 def parse_post_comments(
     snap: dict[str, Any],
     recent_c2dm_24h: set[str] | None = None,
     recent_pub_24h: set[str] | None = None,
+    *,
+    asset_id: str = "",
+    post_title: str = "",
+    db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Parse individual buyer comments + exact Reply & Send message refs in the right comment pane."""
     els = snap.get("elements") or []
-    c2dm_set = recent_c2dm_24h or set()
-    pub_set = recent_pub_24h or set()
+    c2dm_set = {_normalize_actor(x) for x in (recent_c2dm_24h or set()) if x}
+    pub_set = {_normalize_actor(x) for x in (recent_pub_24h or set()) if x}
+    own_pages = _all_own_page_names_norm()
+    aid = str(asset_id or _cur_aid())
 
-    # Locate each comment block anchored around its "Reply" + "Send message" action buttons (x >= 440)
-    comments: list[dict[str, Any]] = []
+    # Locate each comment block anchored around its "Reply"/"Responder" action button (x >= 440)
+    raw_blocks: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
     for i, el in enumerate(els):
         b = el.get("bounds") or [0, 0, 0, 0]
-        if el.get("role") == "button" and el.get("label") == "Reply" and b[0] >= 440:
-            # Find sibling Send message button right after Reply
+        el_lbl_low = (el.get("label") or "").strip().lower()
+        if el.get("role") == "button" and el_lbl_low in ("reply", "responder") and b[0] >= 440:
+            # Find sibling Send message / Enviar mensaje button right after Reply
             send_msg_ref = ""
+            end_idx = i
             for k in range(i + 1, min(i + 4, len(els))):
-                if els[k].get("role") == "button" and els[k].get("label") == "Send message":
+                klbl = (els[k].get("label") or "").strip().lower()
+                if els[k].get("role") == "button" and klbl in ("send message", "enviar mensaje"):
                     send_msg_ref = f"@{els[k]['ref']}"
+                    end_idx = k
                     break
 
-            # Walk backward 1..7 elements to find author button, age button, and comment text
-            author, age, text = "", "", ""
-            for k in range(i - 1, max(-1, i - 8), -1):
+            # Walk backward 1..12 elements to find author button, age, and multi-line comment text
+            author, age = "", ""
+            text_parts: list[str] = []
+            start_idx = i
+            for k in range(i - 1, max(-1, i - 13), -1):
                 prev = els[k]
                 pb = prev.get("bounds") or [0, 0, 0, 0]
-                plbl = (prev.get("label") or "").strip()
+                plbl = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", (prev.get("label") or "")).strip()
                 if pb[0] < 440 or not plbl:
                     continue
-                if plbl in ("Like", "React", "Reply", "Send message", "Hide", "See translation"):
+                plbl_low = plbl.lower()
+                # Stop if we walked back into the previous comment's action bar
+                if prev.get("role") == "button" and plbl_low in ("reply", "responder", "send message", "enviar mensaje"):
+                    break
+                if _COMMENT_IGNORE_BADGE_RE.match(plbl) or any(bad in plbl_low for bad in UI_CHROME_AUTHOR_DENYLIST):
                     continue
-                if prev.get("role") == "text" and not text:
-                    text = plbl
-                elif prev.get("role") == "button":
-                    if re.match(r"^\d+[smhdw]$", plbl) and not age:
+                if _COMMENT_TIMESTAMP_RE.match(plbl):
+                    if not age:
                         age = plbl
-                    elif (
-                        not author
-                        and plbl not in ("Newest\ufeff", "View more comments", "Play", "Settings", "Captions")
-                        and not any(bad in plbl.lower() for bad in ("view information about", "identity badge", "top fan", "most relevant", "all comments", "hide or report"))
-                    ):
-                        author = plbl
-                        break
+                    continue
+                if prev.get("role") == "text":
+                    text_parts.append(plbl)
+                    start_idx = k
+                elif prev.get("role") == "button":
+                    author = plbl
+                    start_idx = k
+                    break
 
+            text = " ".join(reversed(text_parts)).strip()
             if author and text:
-                dedupe = f"{author.lower()}|{text.lower()[:40]}"
+                dedupe = f"{_normalize_actor(author)}|{text.lower()[:40]}"
                 if dedupe in seen_keys:
                     continue
                 seen_keys.add(dedupe)
-                scored = score_comment(
-                    author,
-                    text,
-                    already_c2dm=(author.lower() in c2dm_set),
-                    already_replied=(author.lower() in pub_set),
-                )
-                comments.append({
+                raw_blocks.append({
                     "author": author,
+                    "author_norm": _normalize_actor(author),
                     "age": age,
                     "text": text,
                     "reply_ref": f"@{el['ref']}",
                     "c2dm_ref": send_msg_ref,
                     "has_c2dm": bool(send_msg_ref),
-                    **scored,
+                    "start_idx": start_idx,
+                    "end_idx": end_idx,
                 })
+
+    comments: list[dict[str, Any]] = []
+    for idx, blk in enumerate(raw_blocks):
+        author = blk["author"]
+        a_norm = blk["author_norm"]
+        text = blk["text"]
+        is_own = a_norm in own_pages
+
+        # DOM inline page-reply check:
+        # 1) Immediately following parsed comment block belongs to ANY of our pages
+        # 2) Any DOM element between this block's end and the next non-page block's start belongs to our page or says "<OurPage> replied/respondió"
+        dom_inline_replied = False
+        if not is_own:
+            if idx + 1 < len(raw_blocks) and raw_blocks[idx + 1]["author_norm"] in own_pages:
+                dom_inline_replied = True
+            else:
+                next_non_own_start = len(els)
+                for nxt in raw_blocks[idx + 1 :]:
+                    if nxt["author_norm"] not in own_pages:
+                        next_non_own_start = nxt["start_idx"]
+                        break
+                for el_after in els[blk["end_idx"] + 1 : next_non_own_start]:
+                    ab = el_after.get("bounds") or [0, 0, 0, 0]
+                    if ab[0] < 440:
+                        continue
+                    lbl_norm = _normalize_actor(el_after.get("label") or "")
+                    if not lbl_norm:
+                        continue
+                    if lbl_norm in own_pages or (
+                        any(pn in lbl_norm for pn in own_pages)
+                        and ("replied" in lbl_norm or "respondio" in lbl_norm)
+                    ):
+                        dom_inline_replied = True
+                        break
+
+        already_c2dm = (a_norm in c2dm_set) or (author.lower() in c2dm_set)
+        already_replied = dom_inline_replied or (a_norm in pub_set) or (author.lower() in pub_set)
+
+        if not is_own:
+            if not already_replied:
+                blk_pub, _ = _ledger_is_blocked(aid, "public_comment", author, post_key=post_title, inbound_text=text, db_path=db_path)
+                if blk_pub:
+                    already_replied = True
+            if not already_c2dm:
+                blk_c2, _ = _ledger_is_blocked(aid, "c2dm", author, post_key=post_title, inbound_text=text, db_path=db_path)
+                if blk_c2:
+                    already_c2dm = True
+
+        scored = score_comment(
+            author,
+            text,
+            already_c2dm=already_c2dm,
+            already_replied=already_replied,
+        )
+        comments.append({
+            "author": author,
+            "age": blk["age"],
+            "text": text,
+            "reply_ref": blk["reply_ref"],
+            "c2dm_ref": blk["c2dm_ref"],
+            "has_c2dm": blk["has_c2dm"],
+            "already_replied": already_replied,
+            "already_c2dm": already_c2dm,
+            **scored,
+        })
 
     comments.sort(key=lambda c: (0 if c["c2dm_eligible"] else (1 if c["needs_reply"] else 2), -c["score"]))
     return comments
@@ -728,88 +1137,115 @@ def _snap_comments_page(navigate: bool = False) -> dict[str, Any]:
     return data if (ok and isinstance(data, dict)) else {"ok": False, "error": str(data)}
 
 
-def scan_facebook_comments(post_ref: str = "") -> dict[str, Any]:
+def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path | None = None) -> dict[str, Any]:
     """Scan Facebook Reels posts & comments directly in Brave (read-only, acquires _BRAVE_LOCK)."""
-    aid = _cur_aid()
-    with block3_closer._BRAVE_LOCK:
-        snap = _snap_comments_page(navigate=False)
-        url = block3_closer.extract_url_bar(snap) if snap.get("ok") else ""
-        m_open = any("Reply in Messenger" in (e.get("label") or "") for e in (snap.get("elements") or []))
-        on_fb_comments = (
-            snap.get("ok")
-            and not m_open
-            and (snap.get("package") or "").lower() == BRAVE_PKG
-            and "inbox/facebook" in url
-            and block3_closer.url_matches_asset_id(url, aid)
-        )
-        if not on_fb_comments:
-            snap = _snap_comments_page(navigate=True)
-            for _ in range(5):
-                if parse_comment_posts(snap):
+    with _PageContext(page_key=page_key):
+        aid = _cur_aid()
+        pk = _cur_page_key()
+        cache = _get_page_cache(pk)
+        with block3_closer._BRAVE_LOCK:
+            snap = _snap_comments_page(navigate=False)
+            url = block3_closer.extract_url_bar(snap) if snap.get("ok") else ""
+            m_open = any("Reply in Messenger" in (e.get("label") or "") for e in (snap.get("elements") or []))
+            on_fb_comments = (
+                snap.get("ok")
+                and not m_open
+                and (snap.get("package") or "").lower() == BRAVE_PKG
+                and "inbox/facebook" in url
+                and block3_closer.url_matches_asset_id(url, aid)
+            )
+            if not on_fb_comments:
+                snap = _snap_comments_page(navigate=True)
+                for _ in range(5):
+                    if parse_comment_posts(snap):
+                        time.sleep(1.5)
+                        snap = _snap_comments_page(navigate=False)
+                        break
                     time.sleep(1.5)
                     snap = _snap_comments_page(navigate=False)
-                    break
-                time.sleep(1.5)
-                snap = _snap_comments_page(navigate=False)
 
-        block3_closer.assert_brave_valid(snap)
-        verified_aid = block3_closer.verify_asset_id(snap, aid)
-
-        posts = parse_comment_posts(snap)
-        rates = get_comment_rates()
-
-        # Open target post (or first post with new comments) if comments pane isn't showing comments yet
-        comments = parse_post_comments(snap, rates["recent_c2dm_24h"], rates["recent_pub_24h"])
-        chosen_post_title = _COMMENTS_CACHE.get("active_post_title") or ""
-        tap_ref = post_ref
-        if not tap_ref and not comments and posts:
-            first_new = next((p for p in posts if p["has_new"]), posts[0])
-            tap_ref = first_new["ref"]
-            chosen_post_title = first_new["title"]
-        elif tap_ref:
-            m = next((p for p in posts if p["ref"] == tap_ref), None)
-            if m:
-                chosen_post_title = m["title"]
-
-        if tap_ref:
-            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": tap_ref}, timeout=8.0)
-            time.sleep(2.4)
-            snap = _snap_comments_page(navigate=False)
             block3_closer.assert_brave_valid(snap)
-            comments = parse_post_comments(snap, rates["recent_c2dm_24h"], rates["recent_pub_24h"])
-            if not posts:
-                posts = parse_comment_posts(snap)
+            verified_aid = block3_closer.verify_asset_id(snap, aid)
 
-        # Ingest commenters into shared Buyer Memory & Clientele DNA (0 LLM tokens!)
-        for c in comments:
-            if c["tier"] != "page":
-                prof = buyer_memory.ingest_buyer_touchpoint(c["author"], inbound_messages=[c["text"]])
-                c["persona_badge"] = prof.get("persona_badge", "Curious")
-                c["city_state"] = prof.get("city_state", "")
+            posts = parse_comment_posts(snap)
+            rates = get_comment_rates(db_path=db_path)
 
-        _COMMENTS_CACHE["last_scan_ts"] = time.time()
-        _COMMENTS_CACHE["posts"] = posts
-        _COMMENTS_CACHE["active_post_title"] = chosen_post_title
-        _COMMENTS_CACHE["comments"] = comments
+            chosen_post_title = str(cache.get("active_post_title") or "")
+            # Open target post (or first post with new comments) if comments pane isn't showing comments yet
+            comments = parse_post_comments(
+                snap,
+                rates["recent_c2dm_24h"],
+                rates["recent_pub_24h"],
+                asset_id=verified_aid,
+                post_title=chosen_post_title,
+                db_path=db_path,
+            )
+            tap_ref = post_ref
+            if not tap_ref and not comments and posts:
+                first_new = next((p for p in posts if p["has_new"]), posts[0])
+                tap_ref = first_new["ref"]
+                chosen_post_title = first_new["title"]
+            elif tap_ref:
+                m = next((p for p in posts if p["ref"] == tap_ref), None)
+                if m:
+                    chosen_post_title = m["title"]
 
-        hot_cnt = sum(1 for c in comments if c["tier"] == "hot")
-        c2dm_ready = sum(1 for c in comments if c["c2dm_eligible"] and c["has_c2dm"])
-        return {
-            "ok": True,
-            "asset_id_verified": verified_aid,
-            "posts_count": len(posts),
-            "active_post_title": chosen_post_title,
-            "comments_count": len(comments),
-            "hot_count": hot_cnt,
-            "c2dm_eligible_count": c2dm_ready,
-            "posts": posts,
-            "comments": comments,
-        }
+            if tap_ref:
+                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": tap_ref}, timeout=8.0)
+                time.sleep(2.4)
+                snap = _snap_comments_page(navigate=False)
+                block3_closer.assert_brave_valid(snap)
+                comments = parse_post_comments(
+                    snap,
+                    rates["recent_c2dm_24h"],
+                    rates["recent_pub_24h"],
+                    asset_id=verified_aid,
+                    post_title=chosen_post_title,
+                    db_path=db_path,
+                )
+                if not posts:
+                    posts = parse_comment_posts(snap)
+
+            # Ingest commenters into shared Buyer Memory & Clientele DNA (0 LLM tokens!)
+            for c in comments:
+                if c["tier"] != "page":
+                    prof = buyer_memory.ingest_buyer_touchpoint(c["author"], inbound_messages=[c["text"]])
+                    c["persona_badge"] = prof.get("persona_badge", "Curious")
+                    c["city_state"] = prof.get("city_state", "")
+
+            # Persist scanned comments into Engagement Ledger
+            non_page_items = [c for c in comments if c.get("tier") != "page"]
+            if non_page_items:
+                _ledger_record_scan(pk, verified_aid, "public_comment", non_page_items, post_title=chosen_post_title, db_path=db_path)
+                c2dm_items = [c for c in non_page_items if c.get("has_c2dm")]
+                if c2dm_items:
+                    _ledger_record_scan(pk, verified_aid, "c2dm", c2dm_items, post_title=chosen_post_title, db_path=db_path)
+
+            cache["last_scan_ts"] = time.time()
+            cache["posts"] = posts
+            cache["active_post_title"] = chosen_post_title
+            cache["comments"] = comments
+
+            hot_cnt = sum(1 for c in comments if c["tier"] == "hot")
+            c2dm_ready = sum(1 for c in comments if c["c2dm_eligible"] and c["has_c2dm"])
+            return {
+                "ok": True,
+                "page_key": pk,
+                "page_name": _cur_page(),
+                "asset_id_verified": verified_aid,
+                "posts_count": len(posts),
+                "active_post_title": chosen_post_title,
+                "comments_count": len(comments),
+                "hot_count": hot_cnt,
+                "c2dm_eligible_count": c2dm_ready,
+                "posts": posts,
+                "comments": comments,
+            }
 
 
 def _lint_c2dm_with_bio(text: str) -> tuple[bool, list[str]]:
     ok, issues = block2_ai.lint_sofia_text(text, require_amazon=True, forbid_urls=False)
-    bio = _cur_bio()
+    bio = _cur_dm_link()
     bio_slug = bio.lower().split("://", 1)[-1].rstrip("/")
     if bio_slug and bio_slug not in (text or "").lower():
         issues = list(issues) + [f"Missing required bio link ({bio})"]
@@ -820,65 +1256,111 @@ def _lint_c2dm_with_bio(text: str) -> tuple[bool, list[str]]:
 def parse_dual_draft_output(raw_text: str) -> tuple[str, str]:
     """Parse combined single-call Pocket AI output ('PUBLIC: ...' / 'C2DM: ...') into (public_reply, c2dm_reply)."""
     txt = (raw_text or "").strip()
-    m_pub = re.search(r"PUBLIC\s*:\s*(.+?)(?=\n\s*C2DM\s*:|\Z)", txt, re.I | re.S)
-    m_c2 = re.search(r"C2DM\s*:\s*(.+)$", txt, re.I | re.S)
+    m_pub = re.search(
+        r"(?:\*{1,2}\s*)?P[UÚ]BLIC[OA]?\s*(?:\*{1,2})?\s*:\s*(?:\*{1,2}\s*)?(.+?)(?=\n\s*(?:\*{1,2}\s*)?C2DM\s*(?:\*{1,2})?\s*:|\Z)",
+        txt,
+        re.I | re.S,
+    )
+    m_c2 = re.search(
+        r"(?:\*{1,2}\s*)?C2DM\s*(?:\*{1,2})?\s*:\s*(?:\*{1,2}\s*)?(.+)$",
+        txt,
+        re.I | re.S,
+    )
     pub = block2_ai.sanitize_plain_text(m_pub.group(1)) if m_pub else ""
     c2 = block2_ai.sanitize_plain_text(m_c2.group(1)) if m_c2 else ""
+    pub = re.sub(r"^\*+\s*|\s*\*+$", "", pub).strip()
+    c2 = re.sub(r"^\*+\s*|\s*\*+$", "", c2).strip()
     return pub, c2
 
 
-def draft_comment_and_c2dm(author: str, comment_text: str) -> dict[str, Any]:
+def _fit_public_comment(text: str, max_chars: int = 160) -> str:
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    if len(clean) <= max_chars:
+        return clean
+    cut = clean[:max_chars]
+    last_sent = max(cut.rfind("."), cut.rfind("!"), cut.rfind("?"))
+    if last_sent >= int(max_chars * 0.55):
+        return cut[: last_sent + 1].strip()
+    last_sp = cut.rfind(" ")
+    trimmed = cut[:last_sp] if last_sp >= int(max_chars * 0.5) else cut[:-1]
+    return trimmed.rstrip(" ,;:-") + "!"
+
+
+def _recover_c2dm_reply(text: str, dm_link: str, max_chars: int = 410) -> str:
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    url = (dm_link or "").strip()
+    if url:
+        # Strip any wrong shortlinks from other pages before fitting exact dm_link
+        url_slug = url.lower().split("://", 1)[-1].rstrip("/")
+        clean = re.sub(
+            r"https?://(?:linktw\.in|linktwin\.co)/[A-Za-z0-9_-]+",
+            lambda m: m.group(0) if url_slug in m.group(0).lower() else "",
+            clean,
+            flags=re.I,
+        ).strip()
+    return block3_closer.fit_reply_within_limit(clean, url, max_chars=max_chars)
+
+
+def draft_comment_and_c2dm(author: str, comment_text: str, *, page_key: str = "") -> dict[str, Any]:
     """Generate BOTH a 0-link public comment reply AND a compliant C2DM private reply in ONE $0 Pocket AI call (sent=False)."""
     author = author.strip()
     comment_text = comment_text.strip()
     if not author or not comment_text:
         return {"ok": False, "error": "author and comment_text are required"}
 
-    prof = buyer_memory.ingest_buyer_touchpoint(author, inbound_messages=[comment_text])
-    mem_block = buyer_memory.format_memory_and_persona_for_prompt(author)
+    with _PageContext(page_key=page_key):
+        pk = _cur_page_key()
+        dm_link = _cur_dm_link()
+        persona_cue = {"sofia": "Amiga", "carlos": "Compa", "lupita": "Mija/Hijo"}.get(pk, "Amiga")
+        prof = buyer_memory.ingest_buyer_touchpoint(author, inbound_messages=[comment_text])
+        mem_block = buyer_memory.format_memory_and_persona_for_prompt(author)
 
-    dual_prompt = (
-        f"You are {_cur_page()} ({_cur_voice()}).\n"
-        f"{mem_block}\n"
-        f"Commenter: {author}\n"
-        f"Their Facebook Reel comment: \"{comment_text}\"\n\n"
-        "Generate TWO coordinated Spanish replies in this EXACT two-line format:\n"
-        "PUBLIC: <ONE warm short sentence <= 115 chars replying publicly on the Reel. ZERO URLs, ZERO links, ZERO domains! Answer briefly (2 sugar-free berberine + Ceylon cinnamon gummies with dinner, Amazon EE. UU.) and invite them to check Messenger or bio link.>\n"
-        f"C2DM: <2-3 warm friendly US Spanish sentences <= 320 chars for private Messenger. Mention daily sugar-free berberine + Ceylon cinnamon wellness supplement (2 gummies with dinner), sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, English listing 'Rootation Berberine Gummies', no phone sales). Include raw URL cleanly (no Markdown): {_cur_bio()}>\n\n"
-        "STRICT SAFETY RULES FOR BOTH: NEVER use medical words (medicina, medicamento, cura, curan, sana, diabetes, insulina). Output ONLY the PUBLIC: and C2DM: lines."
-    )
+        dual_prompt = (
+            f"You are {_cur_page()} ({_cur_voice()}; natural greeting cue '{persona_cue}').\n"
+            f"{mem_block}\n"
+            f"Commenter: {author}\n"
+            f"Their Facebook Reel comment: \"{comment_text}\"\n\n"
+            "Generate TWO coordinated Spanish replies in this EXACT two-line plain-text format (NO markdown):\n"
+            "PUBLIC: <ONE warm short sentence <= 115 chars replying publicly on the Reel. ZERO URLs, ZERO links, ZERO domains, ZERO 'comenta precio/link'! Answer briefly (2 sugar-free berberine + Ceylon cinnamon gummies with dinner, Amazon EE. UU.) and invite them to check Messenger or bio link.>\n"
+            f"C2DM: <2-3 warm friendly US Spanish sentences <= 320 chars for private Messenger in your '{persona_cue}' voice. Mention daily sugar-free berberine + Ceylon cinnamon wellness supplement (2 gummies with dinner), sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, English listing 'Rootation Berberine Gummies', no phone sales). Include raw URL cleanly (no Markdown): {dm_link}>\n\n"
+            "STRICT SAFETY RULES FOR BOTH: NEVER use medical words (medicina, medicamento, cura, curan, sana, diabetes, prediabetes, diabético, diabética, insulina, metformina, ozempic, enfermedad, presión arterial, hipertensión, colesterol, glucosa, azúcar en la sangre, remedio, adelgazar). Output ONLY the PUBLIC: and C2DM: lines."
+        )
 
-    ok, code, ms, data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": dual_prompt, "max_tokens": 240}, timeout=45.0)
-    if not ok or not isinstance(data, dict) or not data.get("ok"):
-        time.sleep(1.5)
-        ok, code, ms, data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": dual_prompt, "max_tokens": 240}, timeout=45.0)
-    if not ok or not isinstance(data, dict) or not data.get("ok"):
-        return {"ok": False, "error": f"Pocket AI failed on dual draft (HTTP {code}): {data}"}
+        ok, code, ms, data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": dual_prompt, "max_tokens": 340}, timeout=45.0)
+        if not ok or not isinstance(data, dict) or not data.get("ok"):
+            time.sleep(1.5)
+            ok, code, ms, data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": dual_prompt, "max_tokens": 340}, timeout=45.0)
+        if not ok or not isinstance(data, dict) or not data.get("ok"):
+            return {"ok": False, "error": f"Pocket AI failed on dual draft (HTTP {code}): {data}"}
 
-    pub_text, dm_text = parse_dual_draft_output(str(data.get("text") or ""))
-    if not pub_text or not dm_text:
-        return {"ok": False, "error": "Pocket AI did not return both PUBLIC: and C2DM: lines"}
+        pub_text, dm_text = parse_dual_draft_output(str(data.get("text") or ""))
+        if not pub_text or not dm_text:
+            return {"ok": False, "error": "Pocket AI did not return both PUBLIC: and C2DM: lines"}
 
-    pub_lint_ok, pub_issues = lint_public_comment_reply(pub_text)
-    dm_lint_ok, dm_issues = _lint_c2dm_with_bio(dm_text)
+        pub_text = _fit_public_comment(pub_text, max_chars=160)
+        dm_text = _recover_c2dm_reply(dm_text, dm_link, max_chars=410)
 
-    packet = {
-        "ok": True,
-        "author": author,
-        "comment_text": comment_text,
-        "persona_badge": prof.get("persona_badge", "Curious"),
-        "public_reply": pub_text,
-        "public_lint_ok": pub_lint_ok,
-        "public_lint_issues": pub_issues,
-        "c2dm_reply": dm_text,
-        "c2dm_lint_ok": dm_lint_ok,
-        "c2dm_lint_issues": dm_issues,
-        "ai_latency_ms": int(data.get("latency_ms") or ms),
-        "public_sent": False,
-        "c2dm_sent": False,
-    }
-    _COMMENTS_CACHE["active_draft"] = packet
-    return packet
+        pub_lint_ok, pub_issues = lint_public_comment_reply(pub_text)
+        dm_lint_ok, dm_issues = _lint_c2dm_with_bio(dm_text)
+
+        packet = {
+            "ok": True,
+            "page_key": pk,
+            "author": author,
+            "comment_text": comment_text,
+            "persona_badge": prof.get("persona_badge", "Curious"),
+            "public_reply": pub_text,
+            "public_lint_ok": pub_lint_ok,
+            "public_lint_issues": pub_issues,
+            "c2dm_reply": dm_text,
+            "c2dm_lint_ok": dm_lint_ok,
+            "c2dm_lint_issues": dm_issues,
+            "ai_latency_ms": int(data.get("latency_ms") or ms),
+            "public_sent": False,
+            "c2dm_sent": False,
+        }
+        _get_page_cache(pk)["active_draft"] = packet
+        return packet
 
 
 def _ensure_commenter_visible(author: str) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
@@ -920,7 +1402,7 @@ def _ensure_commenter_visible(author: str) -> tuple[dict[str, Any], str, dict[st
         return snap, verified_aid, target
 
     posts = parse_comment_posts(snap)
-    active_title = (_COMMENTS_CACHE.get("active_post_title") or "").strip().lower()
+    active_title = str(_get_page_cache().get("active_post_title") or "").strip().lower()
     first_tok = author.strip().lower().split()[0] if author.strip() else ""
     cand_post = (
         next((p for p in posts if first_tok and first_tok in (p.get("snippet") or "").lower()), None)
@@ -933,238 +1415,696 @@ def _ensure_commenter_visible(author: str) -> tuple[dict[str, Any], str, dict[st
         snap = _snap_comments_page(navigate=False)
         block3_closer.assert_brave_valid(snap)
         comments = parse_post_comments(snap)
-        target = next((c for c in comments if c["author"].lower() == author.strip().lower()), None)
+        target = next((c for c in comments if _normalize_actor(c["author"]) == _normalize_actor(author)), None)
     return snap, verified_aid, target
 
 
+_TOP_LEVEL_COMMENT_MARKERS = (
+    "write a comment",
+    "write a public comment",
+    "escribe un comentario",
+    "comment as ",
+    "comentar como ",
+)
+
+
 def find_inline_reply_input(snap: dict[str, Any], author: str, reply_bounds: list[int] | None = None) -> str | None:
-    """Locate the inline reply box opened by Meta Business Suite after tapping Reply (label switches to author's @mention)."""
+    """Locate the inline reply box opened by Meta Business Suite after tapping Reply (rejecting top-level post box)."""
     els = snap.get("elements") or []
-    a_low = author.strip().lower()
-    a_first = a_low.split()[0] if a_low else ""
+    a_norm = _normalize_actor(author)
+    a_first = a_norm.split()[0] if a_norm else ""
     ry = (reply_bounds or [0, 0, 0, 0])[1]
 
-    # 1. Exact match: indented input (x >= 520) whose label contains author name or 'Reply as'
+    def _mentions_target(lbl_norm: str) -> bool:
+        if a_norm and a_norm in lbl_norm:
+            return True
+        if a_first and len(a_first) >= 2 and re.search(rf"\b{re.escape(a_first)}\b", lbl_norm):
+            return True
+        return False
+
+    # 1. Exact match: indented input (x >= 500) explicitly referencing the target commenter's name
     for e in els:
         if e.get("role") != "input" or e.get("resource_id") == "url_bar":
             continue
         b = e.get("bounds") or [0, 0, 0, 0]
-        lbl = (e.get("label") or "").strip().lower()
-        if b[0] >= 520 and (a_low in lbl or (a_first and a_first in lbl) or "reply as" in lbl):
+        lbl_norm = _normalize_actor(e.get("label") or "")
+        if b[0] >= 500 and _mentions_target(lbl_norm):
             return f"@{e['ref']}"
 
-    # 2. Geometric fallback: indented input directly below the tapped Reply button
+    # 2. Geometric fallback: indented input (x >= 520) directly below the freshly-located Reply button
+    #    NEVER match top-level "Write a comment" / "Comment as <Page>" boxes; only allow "Reply as <Page>"
+    #    when it sits immediately below the freshly-located post-tap Reply button.
     if ry > 0:
         for e in els:
             if e.get("role") != "input" or e.get("resource_id") == "url_bar":
                 continue
             b = e.get("bounds") or [0, 0, 0, 0]
+            lbl_low = (e.get("label") or "").strip().lower()
+            if any(m in lbl_low for m in _TOP_LEVEL_COMMENT_MARKERS) and not _mentions_target(_normalize_actor(lbl_low)):
+                continue
             if b[0] >= 520 and 0 <= (b[1] - ry) <= 180:
                 return f"@{e['ref']}"
     return None
 
 
-def send_public_comment_reply(author: str, reply_text: str) -> dict[str, Any]:
-    """Post a zero-URL verified public reply to the target commenter inside Brave."""
+def _refresh_reply_bounds_in_snap(snap: dict[str, Any], author: str, fallback_bounds: list[int] | None) -> list[int] | None:
+    """Re-find the target commenter's Reply button (or author element) in snap2 so scrolled coordinates stay exact."""
+    els = snap.get("elements") or []
+    a_norm = _normalize_actor(author)
+    comments2 = parse_post_comments(snap)
+    target2 = next((c for c in comments2 if _normalize_actor(c["author"]) == a_norm), None)
+    if target2:
+        el2 = next((e for e in els if f"@{e.get('ref')}" == target2["reply_ref"]), None)
+        if el2 and el2.get("bounds"):
+            return list(el2["bounds"])
+    # If Reply button disappeared once inline box opened, locate commenter's author button in snap2
+    for e in els:
+        b = e.get("bounds") or [0, 0, 0, 0]
+        if e.get("role") == "button" and b[0] >= 440 and _normalize_actor(e.get("label") or "") == a_norm:
+            return list(b)
+    return fallback_bounds
+
+
+def _input_has_pasted_text(snap: dict[str, Any], reply_input: str, clean: str) -> bool:
+    probe12 = clean[:12].strip().lower()
+    first_tok = clean.split()[0].lower() if clean.split() else ""
+    for e in (snap.get("elements") or []):
+        if e.get("role") != "input" or e.get("resource_id") == "url_bar":
+            continue
+        b = e.get("bounds") or [0, 0, 0, 0]
+        if f"@{e.get('ref')}" == reply_input or b[0] >= 500:
+            lbl = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(e.get("label") or e.get("text") or "")).strip().lower()
+            if not lbl:
+                continue
+            if (probe12 and probe12 in lbl) or (first_tok and len(first_tok) >= 3 and first_tok in lbl):
+                return True
+    return False
+
+
+def send_public_comment_reply(
+    author: str,
+    reply_text: str,
+    *,
+    page_key: str = "",
+    inbound_text: str = "",
+    post_title: str = "",
+    score: int = 0,
+    tier: str = "",
+    sweep_id: str = "",
+    trigger: str = "manual",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Post a zero-URL verified public reply to the target commenter inside Brave (Write-Ahead Locked)."""
     clean = block2_ai.sanitize_plain_text(reply_text)
     lint_ok, issues = lint_public_comment_reply(clean)
     if not lint_ok:
         return {"ok": False, "sent": False, "error": "0-Link Public Comment Linter blocked: " + "; ".join(issues)}
 
-    rates = get_comment_rates()
-    if not rates["public_comment"]["allowed"]:
-        return {"ok": False, "sent": False, "error": "Public comment hourly/daily cap reached"}
+    with _PageContext(page_key=page_key):
+        pk = _cur_page_key()
+        aid = _cur_aid()
+        cache = _get_page_cache(pk)
+        active_post_title = post_title or str(cache.get("active_post_title") or "")
 
-    with block3_closer._BRAVE_LOCK:
-        snap, verified_aid, target = _ensure_commenter_visible(author)
-        if not target:
-            return {"ok": False, "sent": False, "error": f"Commenter '{author}' not visible on active Reel — re-scan post first"}
+        rates = get_comment_rates(db_path=db_path)
+        if not rates["public_comment"]["allowed"]:
+            return {"ok": False, "sent": False, "error": "Public comment hourly/daily cap reached"}
 
-        reply_el = next((e for e in (snap.get("elements") or []) if f"@{e.get('ref')}" == target["reply_ref"]), None)
-        reply_bounds = (reply_el or {}).get("bounds")
+        blocked, blk_reason = _ledger_is_blocked(aid, "public_comment", author, post_key=active_post_title, inbound_text=inbound_text, db_path=db_path)
+        if blocked:
+            return {"ok": False, "sent": False, "blocked_duplicate": True, "error": blk_reason or f"Already sent public reply to '{author}'"}
 
-        # Tap commenter's Reply button to open/focus their inline reply box
-        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": target["reply_ref"]}, timeout=8.0)
-        time.sleep(1.2)
-        snap2 = _snap_comments_page(navigate=False)
-        reply_input = find_inline_reply_input(snap2, author, reply_bounds)
-        if not reply_input:
-            return {"ok": False, "sent": False, "error": f"Could not locate inline reply input for '{author}'"}
-
-        t0 = time.monotonic()
-        ok, code, _, data = _http_json(
-            "POST",
-            f"{PHONE_STATION_URL}/act",
-            {"action": "type", "target": reply_input, "value": " " + clean, "submit": True, "include_snapshot": False},
-            timeout=12.0,
-        )
-        posted = False
-        probe = clean[:18].lower()
-        for attempt in range(3):
-            time.sleep(1.5)
-            post_snap = _snap_comments_page(navigate=False)
-            els_after = post_snap.get("elements") or []
-            if any(probe in (e.get("label") or "").lower() for e in els_after if e.get("role") != "input"):
-                posted = True
-                break
-            # If text is still sitting in the reply box on attempt 0, tap an explicit Comment/Send button near the input
-            if attempt == 0:
-                submit_btn = next(
-                    (
-                        f"@{e['ref']}"
-                        for e in els_after
-                        if e.get("role") == "button"
-                        and (e.get("bounds") or [0])[0] >= 520
-                        and (e.get("label") or "").strip().lower() in ("comment", "send", "post")
-                        and (not reply_bounds or 0 <= ((e.get("bounds") or [0, 0])[1] - reply_bounds[1]) <= 200)
-                    ),
-                    None,
+        with block3_closer._BRAVE_LOCK:
+            t0 = time.monotonic()
+            steps: list[dict[str, Any]] = []
+            snap, verified_aid, target = _ensure_commenter_visible(author)
+            _add_step(steps, "locate_commenter", bool(target), t0, author if target else "not visible")
+            if not target:
+                _ledger_record_attempt(
+                    page_key=pk,
+                    asset_id=verified_aid,
+                    channel="public_comment",
+                    actor_name=author.strip(),
+                    post_title=active_post_title,
+                    inbound_text=inbound_text,
+                    score=score,
+                    tier=tier,
+                    outcome="aborted_pre_submit",
+                    reason=f"Commenter '{author}' not visible on active Reel",
+                    sweep_id=sweep_id,
+                    trigger=trigger,
+                    steps=steps,
+                    total_ms=round((time.monotonic() - t0) * 1000, 1),
+                    db_path=db_path,
                 )
-                if submit_btn:
-                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": submit_btn, "include_snapshot": False}, timeout=8.0)
+                return {"ok": False, "sent": False, "error": f"Commenter '{author}' not visible on active Reel — re-scan post first"}
 
-        sent_ok = bool(ok and isinstance(data, dict) and data.get("ok") and posted)
-        ms = round((time.monotonic() - t0) * 1000, 1)
-
-        if sent_ok:
-            conn = block3_closer.init_db()
-            try:
-                conn.execute(
-                    "INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)",
-                    (time.time(), "public_comment", verified_aid, author.strip(), clean),
+            if target.get("already_replied"):
+                _add_step(steps, "dom_replied_check", False, t0, "already_replied=True")
+                _ledger_record_attempt(
+                    page_key=pk,
+                    asset_id=verified_aid,
+                    channel="public_comment",
+                    actor_name=author.strip(),
+                    post_title=active_post_title,
+                    inbound_text=inbound_text or str(target.get("text") or ""),
+                    score=int(score or target.get("score") or 0),
+                    tier=tier or str(target.get("tier") or ""),
+                    outcome="blocked_duplicate",
+                    reason="Already replied in DOM or ledger",
+                    sweep_id=sweep_id,
+                    trigger=trigger,
+                    steps=steps,
+                    total_ms=round((time.monotonic() - t0) * 1000, 1),
+                    db_path=db_path,
                 )
-                conn.commit()
-            finally:
-                conn.close()
-            if _COMMENTS_CACHE.get("active_draft") and _COMMENTS_CACHE["active_draft"].get("author", "").lower() == author.strip().lower():
-                _COMMENTS_CACHE["active_draft"]["public_sent"] = True
+                return {"ok": False, "sent": False, "blocked_duplicate": True, "error": f"Already replied to '{author}' (DOM/ledger)"}
 
-        return {"ok": sent_ok, "sent": sent_ok, "author": author, "latency_ms": ms, "error": "" if sent_ok else "Could not confirm public comment posted"}
+            reply_el = next((e for e in (snap.get("elements") or []) if f"@{e.get('ref')}" == target["reply_ref"]), None)
+            reply_bounds = (reply_el or {}).get("bounds")
 
+            # Tap commenter's Reply button to open/focus their inline reply box
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": target["reply_ref"]}, timeout=8.0)
+            time.sleep(1.2)
+            snap2 = _snap_comments_page(navigate=False)
+            block3_closer.assert_brave_valid(snap2)
+            reply_bounds2 = _refresh_reply_bounds_in_snap(snap2, author, reply_bounds)
+            reply_input = find_inline_reply_input(snap2, author, reply_bounds2)
+            _add_step(steps, "open_inline_reply_box", bool(reply_input), t0, str(reply_input or "not found"))
+            if not reply_input:
+                _ledger_record_attempt(
+                    page_key=pk,
+                    asset_id=verified_aid,
+                    channel="public_comment",
+                    actor_name=author.strip(),
+                    post_title=active_post_title,
+                    inbound_text=inbound_text or str(target.get("text") or ""),
+                    score=int(score or target.get("score") or 0),
+                    tier=tier or str(target.get("tier") or ""),
+                    outcome="aborted_pre_submit",
+                    reason=f"Could not locate inline reply input for '{author}'",
+                    sweep_id=sweep_id,
+                    trigger=trigger,
+                    steps=steps,
+                    total_ms=round((time.monotonic() - t0) * 1000, 1),
+                    db_path=db_path,
+                )
+                return {"ok": False, "sent": False, "error": f"Could not locate inline reply input for '{author}'"}
 
-def send_c2dm_private_reply(author: str, dm_text: str) -> dict[str, Any]:
-    """Send a Header-Locked C2DM private reply via Meta Business Suite's 'Reply in Messenger' modal (<=6/hr)."""
-    clean = block2_ai.sanitize_plain_text(dm_text)
-    lint_ok, issues = _lint_c2dm_with_bio(clean)
-    if not lint_ok:
-        return {"ok": False, "sent": False, "error": "C2DM Compliance Linter blocked: " + "; ".join(issues)}
-
-    rates = get_comment_rates()
-    if not rates["c2dm"]["allowed"]:
-        return {"ok": False, "sent": False, "error": f"C2DM cap reached ({rates['c2dm']['hr_count']}/6 hr, {rates['c2dm']['day_count']}/60 day)"}
-
-    with block3_closer._BRAVE_LOCK:
-        snap, verified_aid, target = _ensure_commenter_visible(author)
-        if not target or not target.get("c2dm_ref"):
-            return {"ok": False, "sent": False, "error": f"No 'Send message' button found for '{author}' on current post"}
-
-        t0 = time.monotonic()
-        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": target["c2dm_ref"]}, timeout=8.0)
-        time.sleep(1.5)
-        modal_snap = _snap_comments_page(navigate=False)
-        block3_closer.assert_brave_valid(modal_snap)
-        m_els = modal_snap.get("elements") or []
-
-        # C2DM HEADER-LOCK: Verify modal explicitly says "Reply in Messenger" AND displays target author's name
-        # scoped inside the modal header/top-half bounds rather than matching anywhere on the background page.
-        modal_hdr = next((e for e in m_els if "Reply in Messenger" in (e.get("label") or "")), None)
-        has_modal = modal_hdr is not None
-        input_el = next((e for e in m_els if e.get("role") == "input" and e.get("resource_id") != "url_bar"), None)
-        send_el = next(
-            (e for e in m_els if e.get("role") == "button" and (e.get("label") or "").strip() == "Send Message"),
-            None,
-        ) or next(
-            (e for e in m_els if e.get("role") == "button" and (e.get("label") or "").strip().lower() == "send message"),
-            None,
-        )
-        input_ref = f"@{input_el['ref']}" if input_el else None
-        send_ref = f"@{send_el['ref']}" if send_el else None
-
-        author_low = author.strip().lower()
-        hdr_b = (modal_hdr or {}).get("bounds") or []
-        bot_b = ((send_el or input_el) or {}).get("bounds") or []
-
-        def _in_modal_header(el: dict[str, Any]) -> bool:
-            if el.get("role") != "text":
-                return False
-            if author_low not in (el.get("label") or "").lower():
-                return False
-            eb = el.get("bounds") or []
-            if len(hdr_b) >= 4 and len(eb) >= 4:
-                y_top = max(0, hdr_b[1] - 40)
-                if len(bot_b) >= 4 and bot_b[3] > hdr_b[1]:
-                    y_mid = y_top + (bot_b[3] + 40 - y_top) * 0.6
-                    y_max = max(y_mid, (input_el or send_el or {}).get("bounds", [0, y_mid])[1])
-                else:
-                    y_max = hdr_b[3] + 320
-                if not (y_top <= eb[1] <= y_max):
-                    return False
-                x_left = min(hdr_b[0], bot_b[0] if len(bot_b) >= 4 else hdr_b[0]) - 80
-                x_right = max(hdr_b[2], bot_b[2] if len(bot_b) >= 4 else hdr_b[2]) + 160
-                if eb[2] < x_left or eb[0] > x_right:
-                    return False
-            return True
-
-        name_match = any(_in_modal_header(e) for e in m_els)
-        if not has_modal or not name_match:
-            return {"ok": False, "sent": False, "error": f"C2DM HEADER-LOCK ABORT: Modal did not confirm recipient '{author}'"}
-
-        if not input_ref or not send_ref:
-            return {"ok": False, "sent": False, "error": "C2DM modal input or 'Send Message' button not found"}
-
-        # Paste via v0.5.6-brave-paste, then tap 'Send Message'
-        p_ok, _, _, p_data = _http_json(
-            "POST",
-            f"{PHONE_STATION_URL}/act",
-            {"action": "type", "target": input_ref, "value": clean, "submit": False, "include_snapshot": False},
-            timeout=12.0,
-        )
-        if not (p_ok and isinstance(p_data, dict) and p_data.get("ok")):
-            return {"ok": False, "sent": False, "error": "Failed pasting C2DM into modal"}
-
-        time.sleep(0.6)
-        s_ok, _, _, s_data = _http_json(
-            "POST",
-            f"{PHONE_STATION_URL}/act",
-            {"action": "tap", "target": send_ref, "include_snapshot": False},
-            timeout=10.0,
-        )
-        modal_closed = False
-        for _ in range(5):
-            time.sleep(1.5)
-            after_snap = _snap_comments_page(navigate=False)
-            if not after_snap.get("ok"):
-                continue
-            block3_closer.assert_brave_valid(after_snap)
-            els_after = after_snap.get("elements") or []
-            if not els_after:
-                continue
-            has_modal_after = any(
-                "Reply in Messenger" in (e.get("label") or "")
-                or (e.get("role") == "button" and (e.get("label") or "").strip() == "Send Message")
-                for e in els_after
+            # Acquire Write-Ahead Lock INSIDE _BRAVE_LOCK immediately before typing/tapping Submit!
+            inb_final = inbound_text or str(target.get("text") or "")
+            intent = _ledger_begin_send_intent(
+                page_key=pk,
+                asset_id=verified_aid,
+                channel="public_comment",
+                actor_name=author.strip(),
+                post_title=active_post_title,
+                inbound_text=inb_final,
+                draft_text=clean,
+                score=int(score or target.get("score") or 0),
+                tier=tier or str(target.get("tier") or ""),
+                sweep_id=sweep_id,
+                trigger=trigger,
+                steps=steps,
+                db_path=db_path,
             )
-            if not has_modal_after:
-                modal_closed = True
-                break
-        sent_ok = bool(s_ok and isinstance(s_data, dict) and s_data.get("ok") and modal_closed)
-        ms = round((time.monotonic() - t0) * 1000, 1)
+            if not intent.get("allowed", True):
+                _add_step(steps, "write_ahead_lock", False, t0, str(intent.get("reason") or "blocked"))
+                return {
+                    "ok": False,
+                    "sent": False,
+                    "blocked_duplicate": True,
+                    "error": str(intent.get("reason") or "Duplicate send blocked by engagement ledger"),
+                }
+            item_id = intent.get("item_id")
+            attempt_id = intent.get("attempt_id")
+            _add_step(steps, "write_ahead_lock", True, t0, f"idem={intent.get('idem_key', '')}")
 
-        if sent_ok:
-            conn = block3_closer.init_db()
+            # Step 1: Paste with submit=False FIRST!
+            p_ok, p_code, _, p_data = _http_json(
+                "POST",
+                f"{PHONE_STATION_URL}/act",
+                {"action": "type", "target": reply_input, "value": " " + clean, "submit": False, "include_snapshot": False},
+                timeout=12.0,
+            )
+            _add_step(steps, "paste_reply", bool(p_ok and isinstance(p_data, dict) and p_data.get("ok")), t0, f"HTTP {p_code}")
+            if not (p_ok and isinstance(p_data, dict) and p_data.get("ok")):
+                ms = round((time.monotonic() - t0) * 1000, 1)
+                _ledger_abort(item_id, attempt_id, reason=f"Paste failed HTTP {p_code}", mark_skipped=False, steps=steps, total_ms=ms, db_path=db_path)
+                return {"ok": False, "sent": False, "author": author, "latency_ms": ms, "error": f"Failed typing public comment (HTTP {p_code})"}
+
+            # Step 2: Confirm input received text (not just placeholder!) before submitting
+            time.sleep(0.6)
             try:
-                conn.execute(
-                    "INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)",
-                    (time.time(), "c2dm", verified_aid, author.strip(), clean),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-            buyer_memory.ingest_buyer_touchpoint(author.strip(), outbound_messages=[clean])
-            if _COMMENTS_CACHE.get("active_draft") and _COMMENTS_CACHE["active_draft"].get("author", "").lower() == author.strip().lower():
-                _COMMENTS_CACHE["active_draft"]["c2dm_sent"] = True
+                mid_snap = _snap_comments_page(navigate=False)
+                block3_closer.assert_brave_valid(mid_snap)
+            except Exception as exc:
+                ms = round((time.monotonic() - t0) * 1000, 1)
+                _add_step(steps, "confirm_input_text", False, t0, f"pre-submit guard: {str(exc)[:120]}")
+                _ledger_abort(item_id, attempt_id, reason=f"Pre-submit check failed: {str(exc)[:140]}", mark_skipped=False, steps=steps, total_ms=ms, db_path=db_path)
+                raise
+            mid_els = mid_snap.get("elements") or []
+            has_text = _input_has_pasted_text(mid_snap, reply_input, clean)
+            submit_btn = next(
+                (
+                    f"@{e['ref']}"
+                    for e in mid_els
+                    if e.get("role") == "button"
+                    and (e.get("bounds") or [0])[0] >= 440
+                    and (e.get("label") or "").strip().lower() in ("comment", "send", "post", "comentar", "enviar", "publicar")
+                    and (not reply_bounds2 or -40 <= ((e.get("bounds") or [0, 0])[1] - reply_bounds2[1]) <= 240)
+                ),
+                None,
+            )
+            _add_step(steps, "confirm_input_text", bool(has_text), t0, f"submit_btn={submit_btn or 'none'}")
+            if not has_text:
+                ms = round((time.monotonic() - t0) * 1000, 1)
+                _ledger_abort(item_id, attempt_id, reason="Input did not receive text (placeholder only)", mark_skipped=False, steps=steps, total_ms=ms, db_path=db_path)
+                return {"ok": False, "sent": False, "author": author, "latency_ms": ms, "error": "Input did not receive text before submit — aborted cleanly"}
 
-        return {"ok": sent_ok, "sent": sent_ok, "author": author, "latency_ms": ms, "error": "" if sent_ok else "Could not confirm C2DM modal closed / sent"}
+            # Step 3: Submit EXACTLY ONCE (tap explicit submit button OR send single Enter submit if none exists)
+            if submit_btn:
+                s_ok, s_code, _, s_data = _http_json(
+                    "POST",
+                    f"{PHONE_STATION_URL}/act",
+                    {"action": "tap", "target": submit_btn, "include_snapshot": False},
+                    timeout=10.0,
+                )
+                _add_step(steps, "submit_tap_once", bool(s_ok and isinstance(s_data, dict) and s_data.get("ok")), t0, f"btn={submit_btn} HTTP {s_code}")
+            else:
+                s_ok, s_code, _, s_data = _http_json(
+                    "POST",
+                    f"{PHONE_STATION_URL}/act",
+                    {"action": "type", "target": reply_input, "value": "", "submit": True, "include_snapshot": False},
+                    timeout=10.0,
+                )
+                _add_step(steps, "submit_enter_once", bool(s_ok and isinstance(s_data, dict) and s_data.get("ok")), t0, f"HTTP {s_code}")
+
+            submit_call_ok = bool(s_ok and isinstance(s_data, dict) and s_data.get("ok"))
+
+            # Step 4: Post-send verification (5 x 1.5s = 7.5s max)
+            posted = False
+            probe = clean[:18].lower()
+            probe12 = clean[:12].strip().lower()
+            try:
+                for poll_i in range(5):
+                    time.sleep(1.5)
+                    post_snap = _snap_comments_page(navigate=False)
+                    if not post_snap.get("ok"):
+                        continue
+                    block3_closer.assert_brave_valid(post_snap)
+                    els_after = post_snap.get("elements") or []
+                    if not els_after:
+                        continue
+                    probe_visible = any(
+                        probe in (e.get("label") or "").lower() and (e.get("bounds") or [0])[0] >= 440
+                        for e in els_after
+                        if e.get("role") != "input"
+                    )
+                    same_inp = next((e for e in els_after if f"@{e.get('ref')}" == reply_input), None)
+                    any_right_inp_has_text = any(
+                        probe12 in re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(e.get("label") or e.get("text") or "")).lower()
+                        for e in els_after
+                        if e.get("role") == "input" and e.get("resource_id") != "url_bar" and (e.get("bounds") or [0])[0] >= 440
+                    )
+                    input_cleared_or_gone = (
+                        not any_right_inp_has_text
+                        and (
+                            same_inp is None
+                            or probe12 not in re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(same_inp.get("label") or same_inp.get("text") or "")).lower()
+                        )
+                    )
+                    if probe_visible or input_cleared_or_gone:
+                        posted = True
+                        _add_step(steps, "verify_post_send", True, t0, f"poll={poll_i+1} dom={probe_visible} cleared={input_cleared_or_gone}")
+                        break
+            except Exception as exc:
+                ms = round((time.monotonic() - t0) * 1000, 1)
+                _add_step(steps, "verify_post_send", False, t0, f"exception: {str(exc)[:120]}")
+                _ledger_unconfirmed_locked(item_id, attempt_id, outbound_text=clean, reason=f"Post-send verification error: {str(exc)[:140]}", steps=steps, total_ms=ms, db_path=db_path)
+                logger.warning("Block 4 public comment unconfirmed_locked for %s after submit error: %s", author, exc)
+                raise
+
+            sent_ok = bool(submit_call_ok and posted)
+            ms = round((time.monotonic() - t0) * 1000, 1)
+
+            if sent_ok:
+                _ledger_confirm(item_id, attempt_id, outbound_text=clean, steps=steps, total_ms=ms, db_path=db_path)
+                conn = block3_closer.init_db(db_path)
+                try:
+                    conn.execute(
+                        "INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)",
+                        (time.time(), "public_comment", verified_aid, author.strip(), clean),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                if cache.get("active_draft") and _normalize_actor(cache["active_draft"].get("author", "")) == _normalize_actor(author):
+                    cache["active_draft"]["public_sent"] = True
+                return {"ok": True, "sent": True, "author": author, "latency_ms": ms, "steps": steps, "error": ""}
+
+            _add_step(steps, "verify_post_send", False, t0, "ambiguous after 5x1.5s")
+            _ledger_unconfirmed_locked(
+                item_id,
+                attempt_id,
+                outbound_text=clean,
+                reason="Ambiguous post-send after 5x1.5s verification polls",
+                steps=steps,
+                total_ms=ms,
+                db_path=db_path,
+            )
+            logger.warning("Block 4 public comment ambiguous after submit for %s — locked permanently (unconfirmed_locked)", author)
+            return {
+                "ok": False,
+                "sent": False,
+                "unconfirmed_locked": True,
+                "author": author,
+                "latency_ms": ms,
+                "steps": steps,
+                "error": "Could not confirm public comment posted — locked permanently to prevent duplicate",
+            }
+
+
+def send_c2dm_private_reply(
+    author: str,
+    dm_text: str,
+    *,
+    page_key: str = "",
+    inbound_text: str = "",
+    post_title: str = "",
+    score: int = 0,
+    tier: str = "",
+    sweep_id: str = "",
+    trigger: str = "manual",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Send a Header-Locked C2DM private reply via Meta Business Suite's 'Reply in Messenger' modal (Write-Ahead Locked)."""
+    with _PageContext(page_key=page_key):
+        pk = _cur_page_key()
+        aid = _cur_aid()
+        cache = _get_page_cache(pk)
+        active_post_title = post_title or str(cache.get("active_post_title") or "")
+
+        clean = block2_ai.sanitize_plain_text(dm_text)
+        lint_ok, issues = _lint_c2dm_with_bio(clean)
+        if not lint_ok:
+            return {"ok": False, "sent": False, "error": "C2DM Compliance Linter blocked: " + "; ".join(issues)}
+
+        rates = get_comment_rates(db_path=db_path)
+        if not rates["c2dm"]["allowed"]:
+            return {"ok": False, "sent": False, "error": f"C2DM cap reached ({rates['c2dm']['hr_count']}/{rates['c2dm'].get('max_hr', 6)} hr, {rates['c2dm']['day_count']}/{rates['c2dm'].get('max_day', 60)} day)"}
+
+        blocked, blk_reason = _ledger_is_blocked(aid, "c2dm", author, post_key=active_post_title, inbound_text=inbound_text, db_path=db_path)
+        if blocked:
+            return {"ok": False, "sent": False, "blocked_duplicate": True, "error": blk_reason or f"C2DM already sent/locked for '{author}'"}
+
+        with block3_closer._BRAVE_LOCK:
+            t0 = time.monotonic()
+            steps: list[dict[str, Any]] = []
+            snap, verified_aid, target = _ensure_commenter_visible(author)
+            _add_step(steps, "locate_commenter", bool(target), t0, author if target else "not visible")
+            if not target or not target.get("c2dm_ref"):
+                ms = round((time.monotonic() - t0) * 1000, 1)
+                reason = "No 'Send message' button on post" if target else f"Commenter '{author}' not visible on current post"
+                if target and not target.get("c2dm_ref"):
+                    intent = _ledger_begin_send_intent(
+                        page_key=pk,
+                        asset_id=verified_aid,
+                        channel="c2dm",
+                        actor_name=author.strip(),
+                        post_title=active_post_title,
+                        inbound_text=inbound_text or str(target.get("text") or ""),
+                        draft_text=clean,
+                        score=int(score or target.get("score") or 0),
+                        tier=tier or str(target.get("tier") or ""),
+                        sweep_id=sweep_id,
+                        trigger=trigger,
+                        steps=steps,
+                        db_path=db_path,
+                    )
+                    if intent.get("allowed", True) and intent.get("item_id") is not None:
+                        _ledger_abort(intent.get("item_id"), intent.get("attempt_id"), reason=reason, mark_skipped=True, steps=steps, total_ms=ms, db_path=db_path)
+                    else:
+                        _ledger_record_attempt(
+                            page_key=pk,
+                            asset_id=verified_aid,
+                            channel="c2dm",
+                            actor_name=author.strip(),
+                            post_title=active_post_title,
+                            inbound_text=inbound_text or str(target.get("text") or ""),
+                            score=int(score or target.get("score") or 0),
+                            tier=tier or str(target.get("tier") or ""),
+                            outcome="skipped_permanent",
+                            reason=reason,
+                            sweep_id=sweep_id,
+                            trigger=trigger,
+                            steps=steps,
+                            total_ms=ms,
+                            db_path=db_path,
+                        )
+                else:
+                    _ledger_record_attempt(
+                        page_key=pk,
+                        asset_id=verified_aid,
+                        channel="c2dm",
+                        actor_name=author.strip(),
+                        post_title=active_post_title,
+                        inbound_text=inbound_text,
+                        score=score,
+                        tier=tier,
+                        outcome="aborted_pre_submit",
+                        reason=reason,
+                        sweep_id=sweep_id,
+                        trigger=trigger,
+                        steps=steps,
+                        total_ms=ms,
+                        db_path=db_path,
+                    )
+                return {"ok": False, "sent": False, "error": f"No 'Send message' button found for '{author}' on current post"}
+
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": target["c2dm_ref"]}, timeout=8.0)
+            time.sleep(1.5)
+            modal_snap = _snap_comments_page(navigate=False)
+            block3_closer.assert_brave_valid(modal_snap)
+            m_els = modal_snap.get("elements") or []
+
+            # C2DM HEADER-LOCK: Verify modal explicitly says "Reply in Messenger" AND displays target author's name
+            # scoped inside the modal header/top-half bounds rather than matching anywhere on the background page.
+            modal_hdr = next((e for e in m_els if "Reply in Messenger" in (e.get("label") or "")), None)
+            has_modal = modal_hdr is not None
+            send_el = next(
+                (e for e in m_els if e.get("role") == "button" and (e.get("label") or "").strip() == "Send Message"),
+                None,
+            ) or next(
+                (e for e in m_els if e.get("role") == "button" and (e.get("label") or "").strip().lower() in ("send message", "enviar mensaje")),
+                None,
+            )
+
+            hdr_b = (modal_hdr or {}).get("bounds") or []
+            send_b = (send_el or {}).get("bounds") or []
+
+            def _in_modal_input(el: dict[str, Any]) -> bool:
+                if el.get("role") != "input" or el.get("resource_id") == "url_bar":
+                    return False
+                eb = el.get("bounds") or []
+                if len(eb) >= 4:
+                    if eb[0] < 200:
+                        return False
+                    if len(hdr_b) >= 4 and eb[1] < hdr_b[1]:
+                        return False
+                    if len(send_b) >= 4 and eb[3] > send_b[3]:
+                        return False
+                return True
+
+            input_el = next((e for e in m_els if _in_modal_input(e)), None)
+            input_ref = f"@{input_el['ref']}" if input_el else None
+            send_ref = f"@{send_el['ref']}" if send_el else None
+
+            author_low = author.strip().lower()
+            bot_b = ((send_el or input_el) or {}).get("bounds") or []
+
+            def _in_modal_header(el: dict[str, Any]) -> bool:
+                if el.get("role") != "text":
+                    return False
+                if author_low not in (el.get("label") or "").lower():
+                    return False
+                eb = el.get("bounds") or []
+                if len(hdr_b) >= 4 and len(eb) >= 4:
+                    y_top = max(0, hdr_b[1] - 40)
+                    if len(bot_b) >= 4 and bot_b[3] > hdr_b[1]:
+                        y_mid = y_top + (bot_b[3] + 40 - y_top) * 0.6
+                        y_max = max(y_mid, (input_el or send_el or {}).get("bounds", [0, y_mid])[1])
+                    else:
+                        y_max = hdr_b[3] + 320
+                    if not (y_top <= eb[1] <= y_max):
+                        return False
+                    x_left = min(hdr_b[0], bot_b[0] if len(bot_b) >= 4 else hdr_b[0]) - 80
+                    x_right = max(hdr_b[2], bot_b[2] if len(bot_b) >= 4 else hdr_b[2]) + 160
+                    if eb[2] < x_left or eb[0] > x_right:
+                        return False
+                return True
+
+            name_match = any(_in_modal_header(e) for e in m_els)
+            _add_step(steps, "header_lock_check", bool(has_modal and name_match), t0, f"modal={has_modal} match={name_match}")
+            if not has_modal or not name_match:
+                ms = round((time.monotonic() - t0) * 1000, 1)
+                _ledger_record_attempt(
+                    page_key=pk,
+                    asset_id=verified_aid,
+                    channel="c2dm",
+                    actor_name=author.strip(),
+                    post_title=active_post_title,
+                    inbound_text=inbound_text or str(target.get("text") or ""),
+                    score=int(score or target.get("score") or 0),
+                    tier=tier or str(target.get("tier") or ""),
+                    outcome="aborted_pre_submit",
+                    reason=f"C2DM HEADER-LOCK ABORT for '{author}'",
+                    sweep_id=sweep_id,
+                    trigger=trigger,
+                    steps=steps,
+                    total_ms=ms,
+                    db_path=db_path,
+                )
+                return {"ok": False, "sent": False, "error": f"C2DM HEADER-LOCK ABORT: Modal did not confirm recipient '{author}'"}
+
+            if not input_ref or not send_ref:
+                ms = round((time.monotonic() - t0) * 1000, 1)
+                _ledger_record_attempt(
+                    page_key=pk,
+                    asset_id=verified_aid,
+                    channel="c2dm",
+                    actor_name=author.strip(),
+                    post_title=active_post_title,
+                    inbound_text=inbound_text or str(target.get("text") or ""),
+                    score=int(score or target.get("score") or 0),
+                    tier=tier or str(target.get("tier") or ""),
+                    outcome="aborted_pre_submit",
+                    reason="C2DM modal input or Send Message button not found",
+                    sweep_id=sweep_id,
+                    trigger=trigger,
+                    steps=steps,
+                    total_ms=ms,
+                    db_path=db_path,
+                )
+                return {"ok": False, "sent": False, "error": "C2DM modal input or 'Send Message' button not found"}
+
+            # Acquire Write-Ahead Lock before pasting/sending inside modal
+            inb_final = inbound_text or str(target.get("text") or "")
+            intent = _ledger_begin_send_intent(
+                page_key=pk,
+                asset_id=verified_aid,
+                channel="c2dm",
+                actor_name=author.strip(),
+                post_title=active_post_title,
+                inbound_text=inb_final,
+                draft_text=clean,
+                score=int(score or target.get("score") or 0),
+                tier=tier or str(target.get("tier") or ""),
+                sweep_id=sweep_id,
+                trigger=trigger,
+                steps=steps,
+                db_path=db_path,
+            )
+            if not intent.get("allowed", True):
+                _add_step(steps, "write_ahead_lock", False, t0, str(intent.get("reason") or "blocked"))
+                return {
+                    "ok": False,
+                    "sent": False,
+                    "blocked_duplicate": True,
+                    "error": str(intent.get("reason") or "Duplicate C2DM blocked by engagement ledger"),
+                }
+            item_id = intent.get("item_id")
+            attempt_id = intent.get("attempt_id")
+            _add_step(steps, "write_ahead_lock", True, t0, f"idem={intent.get('idem_key', '')}")
+
+            # Paste with submit=False, then tap 'Send Message' once
+            p_ok, p_code, _, p_data = _http_json(
+                "POST",
+                f"{PHONE_STATION_URL}/act",
+                {"action": "type", "target": input_ref, "value": clean, "submit": False, "include_snapshot": False},
+                timeout=12.0,
+            )
+            _add_step(steps, "paste_c2dm", bool(p_ok and isinstance(p_data, dict) and p_data.get("ok")), t0, f"HTTP {p_code}")
+            if not (p_ok and isinstance(p_data, dict) and p_data.get("ok")):
+                ms = round((time.monotonic() - t0) * 1000, 1)
+                _ledger_abort(item_id, attempt_id, reason="Failed pasting C2DM into modal", mark_skipped=False, steps=steps, total_ms=ms, db_path=db_path)
+                return {"ok": False, "sent": False, "error": "Failed pasting C2DM into modal"}
+
+            time.sleep(0.6)
+            s_ok, s_code, _, s_data = _http_json(
+                "POST",
+                f"{PHONE_STATION_URL}/act",
+                {"action": "tap", "target": send_ref, "include_snapshot": False},
+                timeout=10.0,
+            )
+            _add_step(steps, "tap_send_message", bool(s_ok and isinstance(s_data, dict) and s_data.get("ok")), t0, f"HTTP {s_code}")
+
+            modal_closed = False
+            try:
+                for poll_i in range(5):
+                    time.sleep(1.5)
+                    after_snap = _snap_comments_page(navigate=False)
+                    if not after_snap.get("ok"):
+                        continue
+                    block3_closer.assert_brave_valid(after_snap)
+                    els_after = after_snap.get("elements") or []
+                    if not els_after:
+                        continue
+                    has_modal_after = any(
+                        "Reply in Messenger" in (e.get("label") or "")
+                        or (e.get("role") == "button" and (e.get("label") or "").strip().lower() in ("send message", "enviar mensaje"))
+                        for e in els_after
+                    )
+                    if not has_modal_after:
+                        modal_closed = True
+                        _add_step(steps, "verify_modal_closed", True, t0, f"poll={poll_i+1}")
+                        break
+            except Exception as exc:
+                ms = round((time.monotonic() - t0) * 1000, 1)
+                _add_step(steps, "verify_modal_closed", False, t0, f"exception: {str(exc)[:120]}")
+                _ledger_unconfirmed_locked(item_id, attempt_id, outbound_text=clean, reason=f"C2DM post-send error: {str(exc)[:140]}", steps=steps, total_ms=ms, db_path=db_path)
+                logger.warning("Block 4 C2DM unconfirmed_locked for %s after submit error: %s", author, exc)
+                raise
+
+            sent_ok = bool(s_ok and isinstance(s_data, dict) and s_data.get("ok") and modal_closed)
+            ms = round((time.monotonic() - t0) * 1000, 1)
+
+            if sent_ok:
+                _ledger_confirm(item_id, attempt_id, outbound_text=clean, steps=steps, total_ms=ms, db_path=db_path)
+                conn = block3_closer.init_db(db_path)
+                try:
+                    conn.execute(
+                        "INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)",
+                        (time.time(), "c2dm", verified_aid, author.strip(), clean),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                buyer_memory.ingest_buyer_touchpoint(author.strip(), outbound_messages=[clean])
+                if cache.get("active_draft") and _normalize_actor(cache["active_draft"].get("author", "")) == _normalize_actor(author):
+                    cache["active_draft"]["c2dm_sent"] = True
+                return {"ok": True, "sent": True, "author": author, "latency_ms": ms, "steps": steps, "error": ""}
+
+            _add_step(steps, "verify_modal_closed", False, t0, "modal did not close")
+            _ledger_unconfirmed_locked(
+                item_id,
+                attempt_id,
+                outbound_text=clean,
+                reason="Could not confirm C2DM modal closed after Send Message tap",
+                steps=steps,
+                total_ms=ms,
+                db_path=db_path,
+            )
+            logger.warning("Block 4 C2DM ambiguous after submit for %s — locked permanently (unconfirmed_locked)", author)
+            return {
+                "ok": False,
+                "sent": False,
+                "unconfirmed_locked": True,
+                "author": author,
+                "latency_ms": ms,
+                "steps": steps,
+                "error": "Could not confirm C2DM modal closed / sent — locked permanently",
+            }
 
 
 def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], comments: list[dict[str, Any]], last_scan_ts: float, auto: dict[str, Any]) -> dict[str, Any]:
@@ -1209,8 +2149,8 @@ def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], c
         explain = auto["last_error"]
     elif not c2["allowed"]:
         level, badge = "warn", "C2DM hourly cap reached"
-        verdict = "C2DM limit reached (6/hr) — resting cleanly until next hour."
-        explain = "Holding private Comment-to-DM replies to protect Sofía's account health."
+        verdict = f"C2DM limit reached ({c2['max_hr']}/hr) — resting cleanly until next hour."
+        explain = f"Holding private Comment-to-DM replies to protect {_cur_page()}'s account health."
     elif not paused:
         level, badge = "ok", "24/7 Anti-Ban Auto ON"
         verdict = f"Auto-Comments is running safely (max {cfg['max_per_sweep']} hot commenter / {cfg['sweep_interval_sec']//60}m)."
@@ -1230,32 +2170,37 @@ def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], c
         "verdict": verdict,
         "explain": explain,
         "cards": {"comments": c_comm, "c2dm": c_c2dm, "public": c_pub, "sync": c_sync},
-        "footer": f"Auto {'ON' if not paused else 'PAUSED'} · C2DM {c2['hr_count']}/6 hr · Public {pb['hr_count']}/15 hr · 0-Link Guard",
+        "footer": f"Auto {'ON' if not paused else 'PAUSED'} · C2DM {c2['hr_count']}/{c2['max_hr']} hr · Public {pb['hr_count']}/{pb['max_hr']} hr · 0-Link Guard",
     }
 
 
-def collect_block4_status() -> dict[str, Any]:
-    rates = get_comment_rates()
-    fleet_rates = get_comment_rates(all_pages=True)
-    rates["c2dm"]["fleet_day_count"] = fleet_rates["c2dm"]["day_count"]
-    rates["public_comment"]["fleet_day_count"] = fleet_rates["public_comment"]["day_count"]
-    rates["recent_actions"] = fleet_rates["recent_actions"]
-    posts = list(_COMMENTS_CACHE.get("posts") or [])
-    comments = list(_COMMENTS_CACHE.get("comments") or [])
-    last_scan_ts = float(_COMMENTS_CACHE.get("last_scan_ts") or 0.0)
-    auto = get_auto_status()
-    humanized = build_block4_humanized(rates, posts, comments, last_scan_ts, auto)
-    return {
-        "ok": True,
-        "block": 4,
-        "timestamp": time.time(),
-        "paused": auto["paused"],
-        "auto_comments": auto,
-        "rates": {k: v for k, v in rates.items() if not k.endswith("_24h")},
-        "last_scan_ts": last_scan_ts,
-        "active_post_title": _COMMENTS_CACHE.get("active_post_title") or "",
-        "posts": posts,
-        "comments": comments,
-        "active_draft": _COMMENTS_CACHE.get("active_draft"),
-        "humanized": humanized,
-    }
+def collect_block4_status(page_key: str = "") -> dict[str, Any]:
+    with _PageContext(page_key=page_key):
+        pk = _cur_page_key()
+        cache = _get_page_cache(pk)
+        rates = get_comment_rates()
+        fleet_rates = get_comment_rates(all_pages=True)
+        rates["c2dm"]["fleet_day_count"] = fleet_rates["c2dm"]["day_count"]
+        rates["public_comment"]["fleet_day_count"] = fleet_rates["public_comment"]["day_count"]
+        rates["recent_actions"] = fleet_rates["recent_actions"]
+        posts = list(cache.get("posts") or [])
+        comments = list(cache.get("comments") or [])
+        last_scan_ts = float(cache.get("last_scan_ts") or 0.0)
+        auto = get_auto_status()
+        humanized = build_block4_humanized(rates, posts, comments, last_scan_ts, auto)
+        return {
+            "ok": True,
+            "block": 4,
+            "page_key": pk,
+            "page_name": _cur_page(),
+            "timestamp": time.time(),
+            "paused": auto["paused"],
+            "auto_comments": auto,
+            "rates": {k: v for k, v in rates.items() if not k.endswith("_24h")},
+            "last_scan_ts": last_scan_ts,
+            "active_post_title": cache.get("active_post_title") or "",
+            "posts": posts,
+            "comments": comments,
+            "active_draft": cache.get("active_draft"),
+            "humanized": humanized,
+        }

@@ -56,6 +56,690 @@
     maya: { key: 'maya', label: 'Maya', fullName: 'Maya', accent: 'maya' },
   };
 
+  // ---- WORKSTREAM D: DEEP PER-ACCOUNT ENGAGEMENT MONITOR STATE & RENDERING ----
+  const ENG_ACCOUNT_ORDER = ['sofia', 'carlos', 'lupita'];
+  const ENG_ACCOUNT_META = {
+    sofia: { key: 'sofia', short: 'Sofía', fullName: 'Sofía Bienestar' },
+    carlos: { key: 'carlos', short: 'Carlos', fullName: 'Carlos Rutina Real' },
+    lupita: { key: 'lupita', short: 'Doña Lupita', fullName: 'Doña Lupita Sin Filtro' },
+  };
+  const engState = {
+    b3: { pageKey: 'all', subtab: 'waiting', overview: null, loading: false, error: '', inFlight: false },
+    b4: { pageKey: 'all', subtab: 'waiting', overview: null, loading: false, error: '', inFlight: false },
+  };
+  let activeB3DraftPageKey = '';
+  let activeB4DraftPageKey = '';
+
+  try {
+    for (const blk of ['b3', 'b4']) {
+      const spk = localStorage.getItem(`snc_${blk}_eng_page`);
+      if (spk && ['all', 'sofia', 'carlos', 'lupita'].includes(spk)) engState[blk].pageKey = spk;
+      const stb = localStorage.getItem(`snc_${blk}_eng_tab`);
+      if (stb && ['waiting', 'replied', 'effort', 'locked'].includes(stb)) engState[blk].subtab = stb;
+    }
+  } catch (_) {}
+
+  function getEngPageKey(blockKey) {
+    return engState[blockKey]?.pageKey || 'all';
+  }
+
+  function engChannelsForBlock(blockKey) {
+    return blockKey === 'b3' ? ['direct_dm'] : ['public_comment', 'c2dm'];
+  }
+
+  function engAccountFullName(pageKey, perAccountList = []) {
+    const k = String(pageKey || '').toLowerCase();
+    const hit = (perAccountList || []).find((a) => String(a.page_key || '').toLowerCase() === k);
+    if (hit?.page_name) return hit.page_name;
+    return ENG_ACCOUNT_META[k]?.fullName || pageKey || 'Unknown';
+  }
+
+  function engAccountShort(pageKey) {
+    const k = String(pageKey || '').toLowerCase();
+    return ENG_ACCOUNT_META[k]?.short || pageKey || 'Fleet';
+  }
+
+  function createEngAccountBadge(pageKey, labelOverride = '') {
+    const k = ENG_ACCOUNT_META[String(pageKey || '').toLowerCase()] ? String(pageKey).toLowerCase() : 'sofia';
+    return safeEl(
+      'span',
+      { className: `eng-acct-badge eng-acct-badge--${k}` },
+      safeEl('span', { className: `eng-dot eng-dot--${k}`, 'aria-hidden': 'true' }),
+      labelOverride || engAccountShort(k)
+    );
+  }
+
+  function formatEngTime(ts) {
+    const raw = Number(ts);
+    if (!Number.isFinite(raw) || raw <= 0) return '—';
+    const ms = raw > 1e12 ? raw : raw * 1000;
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '—';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    const ago = diffSec < 60 ? `${diffSec}s ago` : diffSec < 3600 ? `${Math.floor(diffSec / 60)}m ago` : diffSec < 86400 ? `${Math.floor(diffSec / 3600)}h ago` : `${Math.floor(diffSec / 86400)}d ago`;
+    const clock = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return `${ago} · ${clock}`;
+  }
+
+  function engChannelLabel(channel, confirmed = false) {
+    if (channel === 'direct_dm') return confirmed ? 'DM ✅' : 'DM';
+    if (channel === 'public_comment') return confirmed ? 'Public ✅' : 'Public';
+    if (channel === 'c2dm') return confirmed ? 'C2DM ✅' : 'C2DM';
+    return String(channel || 'Channel');
+  }
+
+  function engOutcomeChipClass(outcome) {
+    const s = String(outcome || '').toLowerCase();
+    if (s === 'replied' || s === 'sent' || s === 'ok') return 'ok';
+    if (s.includes('locked') || s.includes('warn') || s === 'skipped' || s === 'waiting') return 'warn';
+    if (s.includes('fail') || s.includes('error') || s.includes('blocked')) return 'fault';
+    return '';
+  }
+
+  function renderEngStepsChain(steps = []) {
+    if (!Array.isArray(steps) || !steps.length) return null;
+    const row = safeEl('div', { className: 'eng-steps-row' });
+    const notes = [];
+    steps.forEach((st, idx) => {
+      if (idx > 0) row.appendChild(safeEl('span', { className: 'eng-step-arrow', textContent: '→', 'aria-hidden': 'true' }));
+      const name = String(st.step || 'step').toUpperCase();
+      const ok = Boolean(st.ok);
+      const msTxt = st.ms != null ? ` ${Math.round(Number(st.ms))}ms` : '';
+      row.appendChild(
+        safeEl(
+          'span',
+          {
+            className: `eng-step-pill ${ok ? 'ok' : 'fail'}`,
+            title: st.note ? `${name}: ${st.note}` : name,
+            textContent: `${name} ${ok ? '✓' : '✕'}${msTxt}`,
+          }
+        )
+      );
+      if (st.note) notes.push(`${name}: ${st.note}`);
+    });
+    const wrap = safeEl('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } }, row);
+    if (notes.length) {
+      wrap.appendChild(safeEl('div', { className: 'eng-trace-notes', textContent: notes.join(' · ') }));
+    }
+    return wrap;
+  }
+
+  async function refreshEngagementOverview(blockKey, silent = true) {
+    const st = engState[blockKey];
+    if (!st || st.inFlight) return;
+    st.inFlight = true;
+    if (!st.overview) {
+      st.loading = true;
+      renderEngagementMonitor(blockKey);
+    }
+    const pk = st.pageKey || 'all';
+    const chParam = blockKey === 'b3' ? 'direct_dm' : 'all';
+    try {
+      const data = await api(
+        'GET',
+        `api/v1/engagement/overview?page_key=${encodeURIComponent(pk)}&channel=${encodeURIComponent(chParam)}&queue=all&limit=60`
+      );
+      st.overview = data;
+      st.error = '';
+      st.loading = false;
+      renderEngagementMonitor(blockKey);
+    } catch (err) {
+      st.loading = false;
+      if (err.message !== 'AUTH_REQUIRED') {
+        st.error = err.message || 'Unavailable';
+        renderEngagementMonitor(blockKey);
+        if (!silent) notify(`Monitor refresh error: ${err.message}`);
+      }
+    } finally {
+      st.inFlight = false;
+    }
+  }
+
+  async function toggleEngagementPagePause(blockKey, pageKey, nextPaused, btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    const blockParam = blockKey === 'b3' ? 'dm' : 'comments';
+    try {
+      await api('POST', 'api/v1/engagement/page-pause', {
+        page_key: pageKey,
+        block: blockParam,
+        paused: Boolean(nextPaused),
+      });
+      notify(`${engAccountShort(pageKey)} ${blockKey === 'b3' ? 'DMs' : 'Comments'} ${nextPaused ? 'PAUSED' : 'ACTIVE'}`);
+      await refreshEngagementOverview(blockKey, true);
+      if (blockKey === 'b3') refreshBlock3(true);
+      else refreshBlock4(true);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Page pause failed: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  async function runEngagementItemAction(blockKey, itemId, action, reason, btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    try {
+      await api('POST', 'api/v1/engagement/item-action', {
+        item_id: Number(itemId),
+        action,
+        reason: reason || '',
+      });
+      const labels = {
+        lock_never: 'Item skipped permanently',
+        unlock: 'Item unlocked for retry',
+        mark_confirmed: 'Item marked confirmed ✅',
+      };
+      notify(labels[action] || 'Item updated');
+      await refreshEngagementOverview(blockKey, true);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Action failed: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  function setEngagementPageKey(blockKey, pageKey) {
+    const clean = ['all', 'sofia', 'carlos', 'lupita'].includes(pageKey) ? pageKey : 'all';
+    engState[blockKey].pageKey = clean;
+    try { localStorage.setItem(`snc_${blockKey}_eng_page`, clean); } catch (_) {}
+    renderEngagementMonitor(blockKey);
+    if (blockKey === 'b3') refreshBlock3(true);
+    else refreshBlock4(true);
+  }
+
+  function setEngagementSubtab(blockKey, subtab) {
+    const clean = ['waiting', 'replied', 'effort', 'locked'].includes(subtab) ? subtab : 'waiting';
+    engState[blockKey].subtab = clean;
+    try { localStorage.setItem(`snc_${blockKey}_eng_tab`, clean); } catch (_) {}
+    renderEngagementMonitor(blockKey);
+  }
+
+  function renderEngagementMonitor(blockKey) {
+    const st = engState[blockKey];
+    if (!st) return;
+    const ov = st.overview || null;
+    const perAccountRaw = Array.isArray(ov?.per_account) ? ov.per_account : [];
+    const perAccountMap = new Map();
+    for (const acc of perAccountRaw) {
+      const k = String(acc.page_key || '').toLowerCase();
+      if (k) perAccountMap.set(k, acc);
+    }
+    const orderedAccounts = [];
+    for (const k of ENG_ACCOUNT_ORDER) {
+      if (perAccountMap.has(k)) orderedAccounts.push(perAccountMap.get(k));
+    }
+    for (const acc of perAccountRaw) {
+      const k = String(acc.page_key || '').toLowerCase();
+      if (!ENG_ACCOUNT_ORDER.includes(k)) orderedAccounts.push(acc);
+    }
+
+    // 1. Sync Scope Bar Pills (both Peek & Full Control)
+    const waitByAcct = { all: 0, sofia: 0, carlos: 0, lupita: 0 };
+    const lockedByAcct = { all: 0, sofia: 0, carlos: 0, lupita: 0 };
+    for (const acc of orderedAccounts) {
+      const k = String(acc.page_key || '').toLowerCase();
+      const w = Number(blockKey === 'b3' ? acc.waiting_dm : acc.waiting_comment) || 0;
+      const lk = Number(acc.locked_review_count) || 0;
+      if (Object.hasOwn(waitByAcct, k)) waitByAcct[k] = w;
+      if (Object.hasOwn(lockedByAcct, k)) lockedByAcct[k] = lk;
+      waitByAcct.all += w;
+      lockedByAcct.all += lk;
+    }
+
+    for (const barId of [`${blockKey}-peek-scope-bar`, `${blockKey}-scope-bar`]) {
+      const bar = document.getElementById(barId);
+      if (!bar) continue;
+      bar.querySelectorAll('.eng-scope-pill[data-page-key]').forEach((btn) => {
+        const pk = btn.dataset.pageKey;
+        const active = pk === st.pageKey;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', String(active));
+        const cntEl = btn.querySelector('[data-eng-wait]');
+        if (cntEl && Object.hasOwn(waitByAcct, pk)) cntEl.textContent = String(waitByAcct[pk]);
+        const warnEl = btn.querySelector('[data-eng-warn]');
+        if (warnEl && Object.hasOwn(lockedByAcct, pk)) warnEl.hidden = !(lockedByAcct[pk] > 0);
+      });
+    }
+
+    const peekReviewBtn = document.getElementById(`${blockKey}-peek-goto-locked`);
+    const peekLockedNum = document.getElementById(`${blockKey}-peek-locked-num`);
+    const activeLocked = st.pageKey === 'all' ? lockedByAcct.all : (lockedByAcct[st.pageKey] || 0);
+    if (peekReviewBtn && peekLockedNum) {
+      peekLockedNum.textContent = String(activeLocked);
+      peekReviewBtn.hidden = !(activeLocked > 0);
+    }
+
+    const syncNote = document.getElementById(`${blockKey}-eng-sync-note`);
+    if (syncNote) {
+      if (st.error) syncNote.textContent = `Scope: ${engAccountShort(st.pageKey)} · Retry pending (${st.error})`;
+      else if (st.loading) syncNote.textContent = `Loading ${engAccountShort(st.pageKey)}...`;
+      else syncNote.textContent = `Scope: ${st.pageKey === 'all' ? 'All Fleet' : engAccountShort(st.pageKey)} · ${orderedAccounts.length} accounts`;
+    }
+
+    // 2. Per-Account Performance Strip
+    const strip = document.getElementById(`${blockKey}-perf-strip`);
+    if (strip) {
+      strip.innerHTML = '';
+      if (!orderedAccounts.length) {
+        strip.appendChild(
+          safeEl('div', {
+            className: 'eng-empty',
+            textContent: st.loading
+              ? 'Loading per-account performance comparison...'
+              : st.error
+              ? `Could not load per-account comparison (${st.error}).`
+              : 'No account telemetry reported yet.',
+          })
+        );
+      } else {
+        for (const acc of orderedAccounts) {
+          const k = String(acc.page_key || '').toLowerCase();
+          const isSelected = st.pageKey === k;
+          const isDimmed = st.pageKey !== 'all' && !isSelected;
+          const isPaused = blockKey === 'b3' ? Boolean(acc.dm_paused) : Boolean(acc.comments_paused);
+          const pausedLabel = blockKey === 'b3'
+            ? (isPaused ? 'Resume DM' : 'Pause DM')
+            : (isPaused ? 'Resume Comments' : 'Pause Comments');
+
+          const statusChip = acc.enabled === false
+            ? safeEl('span', { className: 'state-chip fault', textContent: 'Disabled' })
+            : isPaused
+            ? safeEl('span', { className: 'state-chip warn', textContent: 'Paused' })
+            : safeEl('span', { className: 'state-chip ok', textContent: 'Active' });
+
+          const card = safeEl(
+            'article',
+            {
+              className: `eng-acct-card eng-acct-card--${k}${isSelected ? ' is-selected' : ''}${isDimmed ? ' is-dimmed' : ''}`,
+            },
+            safeEl(
+              'div',
+              { className: 'eng-acct-head' },
+              safeEl(
+                'button',
+                {
+                  type: 'button',
+                  className: 'eng-acct-id-btn',
+                  dataset: { engSelectPage: k, engBlock: blockKey },
+                  title: `Filter ${blockKey.toUpperCase()} to ${acc.page_name || engAccountFullName(k)}`,
+                },
+                safeEl('span', { className: `eng-dot eng-dot--${k}`, 'aria-hidden': 'true' }),
+                safeEl('span', { textContent: acc.page_name || engAccountFullName(k) })
+              ),
+              safeEl('button', {
+                type: 'button',
+                className: `btn btn-sm eng-acct-pause-btn${isPaused ? ' is-paused' : ''}`,
+                dataset: { engPausePage: k, engPauseNext: isPaused ? '0' : '1', engBlock: blockKey },
+                textContent: pausedLabel,
+              })
+            ),
+            safeEl(
+              'div',
+              { className: 'eng-acct-sub' },
+              statusChip,
+              safeEl('span', { className: 'mono', textContent: `${acc.attempts_24h ?? 0} attempts/24h` })
+            )
+          );
+
+          const metricsGrid = safeEl('div', { className: 'eng-acct-metrics' });
+          const addMetric = (label, value, cls = '', titleText = '') => {
+            metricsGrid.appendChild(
+              safeEl(
+                'div',
+                { className: 'eng-metric-cell', title: titleText || undefined },
+                safeEl('span', { className: 'eng-metric-label', textContent: label }),
+                safeEl('span', { className: `eng-metric-val ${cls}`.trim(), textContent: value })
+              )
+            );
+          };
+
+          const replied24h = blockKey === 'b3'
+            ? Number(acc.replied_dm_24h ?? acc.replied_total ?? 0)
+            : Number((acc.replied_comment_24h ?? 0) + (acc.replied_c2dm_24h ?? 0));
+          const waitingCnt = Number(blockKey === 'b3' ? acc.waiting_dm : acc.waiting_comment) || 0;
+          const skippedCnt = Number(acc.skipped_count) || 0;
+          const lockedCnt = Number(acc.locked_review_count) || 0;
+          const respPct = acc.response_rate_pct != null ? `${Number(acc.response_rate_pct).toFixed(1)}%` : '—';
+          const avgMs = acc.avg_latency_ms ? `${Math.round(Number(acc.avg_latency_ms))} ms` : '—';
+
+          addMetric(
+            'Replied (24h)',
+            String(replied24h),
+            replied24h > 0 ? 'is-ok' : '',
+            blockKey === 'b4' ? `${acc.replied_comment_24h ?? 0} Public · ${acc.replied_c2dm_24h ?? 0} C2DM` : ''
+          );
+          addMetric('Waiting', String(waitingCnt), waitingCnt > 0 ? 'is-warn' : '');
+          addMetric('Skipped', String(skippedCnt));
+          addMetric('Locked ⚠️', String(lockedCnt), lockedCnt > 0 ? 'is-fault' : '');
+          addMetric('Resp %', respPct);
+          if (blockKey === 'b4') {
+            const c2Pct = acc.c2dm_conv_pct != null ? `${Number(acc.c2dm_conv_pct).toFixed(1)}%` : '—';
+            addMetric('C2DM Conv %', c2Pct);
+          }
+          addMetric('Avg ms', avgMs);
+
+          card.appendChild(metricsGrid);
+          strip.appendChild(card);
+        }
+      }
+    }
+
+    // 3. Filter Items & Effort Log for this block + active account pill
+    const validChannels = engChannelsForBlock(blockKey);
+    const matchesScope = (row) => {
+      if (!row) return false;
+      if (row.channel && !validChannels.includes(row.channel)) return false;
+      if (st.pageKey !== 'all' && String(row.page_key || '').toLowerCase() !== st.pageKey) return false;
+      return true;
+    };
+
+    const allItems = (ov?.items || []).filter(matchesScope);
+    const waitingItems = allItems
+      .filter((it) => it.status === 'waiting')
+      .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || (Number(b.updated_ts) || 0) - (Number(a.updated_ts) || 0));
+    const repliedItems = allItems
+      .filter((it) => it.status === 'replied')
+      .sort((a, b) => (Number(b.updated_ts) || 0) - (Number(a.updated_ts) || 0));
+    const lockedItems = allItems
+      .filter((it) => it.status === 'unconfirmed_locked' || it.status === 'locked_never' || it.status === 'failed_before_send')
+      .sort((a, b) => (Number(b.updated_ts) || 0) - (Number(a.updated_ts) || 0));
+    const effortItems = (ov?.effort_log || [])
+      .filter(matchesScope)
+      .sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0));
+
+    // Update 4 Sub-Tabs state & badges
+    const tabCounts = {
+      waiting: waitingItems.length,
+      replied: repliedItems.length,
+      effort: effortItems.length,
+      locked: lockedItems.length,
+    };
+    for (const tabKey of ['waiting', 'replied', 'effort', 'locked']) {
+      const tabBtn = document.getElementById(`${blockKey}-tab-${tabKey}`);
+      const cntEl = document.getElementById(`${blockKey}-cnt-${tabKey}`);
+      const isAct = st.subtab === tabKey;
+      if (tabBtn) {
+        tabBtn.classList.toggle('active', isAct);
+        tabBtn.setAttribute('aria-selected', String(isAct));
+      }
+      if (cntEl) {
+        cntEl.textContent = String(tabCounts[tabKey]);
+        if (tabKey === 'locked') cntEl.classList.toggle('has-alerts', lockedItems.length > 0);
+      }
+    }
+
+    // 4. Render Active Sub-Tab Body
+    const body = document.getElementById(`${blockKey}-eng-body`);
+    if (!body) return;
+    body.innerHTML = '';
+
+    if (!ov && st.loading) {
+      body.appendChild(safeEl('div', { className: 'eng-empty', textContent: 'Loading live engagement telemetry...' }));
+      return;
+    }
+    if (!ov && st.error) {
+      body.appendChild(safeEl('div', { className: 'eng-empty', textContent: `Overview unavailable (${st.error}). Will retry on next refresh.` }));
+      return;
+    }
+
+    if (st.subtab === 'waiting') {
+      if (!waitingItems.length) {
+        body.appendChild(safeEl('div', { className: 'eng-empty', textContent: `No waiting / unanswered items${st.pageKey !== 'all' ? ` for ${engAccountShort(st.pageKey)}` : ''}.` }));
+        return;
+      }
+      const list = safeEl('div', { className: 'eng-cards-list' });
+      for (const it of waitingItems) {
+        const tierLvl = it.tier === 'hot' ? 'warn' : 'ok';
+        const card = safeEl(
+          'article',
+          { className: 'eng-item-card' },
+          safeEl(
+            'div',
+            { className: 'eng-item-top' },
+            safeEl(
+              'div',
+              { className: 'eng-item-meta-left' },
+              createEngAccountBadge(it.page_key),
+              safeEl('span', { className: 'eng-actor-name', textContent: it.actor_name || 'Unknown' }),
+              safeEl('span', { className: 'state-chip', textContent: engChannelLabel(it.channel, false) }),
+              safeEl('span', { className: `state-chip ${tierLvl}`, textContent: `${String(it.tier || 'lead').toUpperCase()} ${it.score ?? 0}` })
+            ),
+            safeEl(
+              'div',
+              { className: 'eng-item-meta-right' },
+              safeEl('span', { className: 'mono eng-sync-note', textContent: formatEngTime(it.updated_ts) })
+            )
+          ),
+          blockKey === 'b4' && it.post_title
+            ? safeEl('div', { className: 'eng-post-title', textContent: `Post: ${it.post_title}` })
+            : null,
+          safeEl(
+            'div',
+            { className: 'eng-quote-box' },
+            safeEl('span', { className: 'eng-quote-label', textContent: 'Inbound message' }),
+            it.inbound_text || '(empty message)'
+          ),
+          safeEl(
+            'div',
+            { className: 'eng-item-actions' },
+            safeEl('span', { className: 'eng-item-reason', textContent: `Waiting reason: ${it.reason || 'Awaiting reply'}` }),
+            safeEl(
+              'div',
+              { className: 'eng-btn-row' },
+              safeEl('button', {
+                type: 'button',
+                className: 'btn btn-sm btn-primary',
+                dataset: {
+                  engReply: '1',
+                  engBlock: blockKey,
+                  pageKey: it.page_key || 'sofia',
+                  actor: it.actor_name || '',
+                  text: it.inbound_text || '',
+                },
+                textContent: 'Reply Now',
+              }),
+              safeEl('button', {
+                type: 'button',
+                className: 'btn btn-sm',
+                dataset: {
+                  engItemAction: 'lock_never',
+                  engBlock: blockKey,
+                  itemId: String(it.id),
+                },
+                textContent: 'Skip Forever',
+              })
+            )
+          )
+        );
+        list.appendChild(card);
+      }
+      body.appendChild(list);
+      return;
+    }
+
+    if (st.subtab === 'replied') {
+      if (!repliedItems.length) {
+        body.appendChild(safeEl('div', { className: 'eng-empty', textContent: `No confirmed replies yet${st.pageKey !== 'all' ? ` for ${engAccountShort(st.pageKey)}` : ''}.` }));
+        return;
+      }
+      // Group clearly by account
+      const grouped = new Map();
+      for (const k of ENG_ACCOUNT_ORDER) grouped.set(k, []);
+      for (const it of repliedItems) {
+        const k = String(it.page_key || 'sofia').toLowerCase();
+        if (!grouped.has(k)) grouped.set(k, []);
+        grouped.get(k).push(it);
+      }
+      for (const [k, itemsInGroup] of grouped.entries()) {
+        if (!itemsInGroup.length) continue;
+        const groupWrap = safeEl(
+          'div',
+          { className: 'eng-acct-group' },
+          safeEl(
+            'div',
+            { className: 'eng-acct-group-head' },
+            safeEl('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } }, createEngAccountBadge(k, engAccountFullName(k, orderedAccounts))),
+            safeEl('span', { className: 'mono', textContent: `${itemsInGroup.length} confirmed` })
+          )
+        );
+        const list = safeEl('div', { className: 'eng-cards-list' });
+        for (const it of itemsInGroup) {
+          const latencyMs = it.latest_trace?.total_ms;
+          const card = safeEl(
+            'article',
+            { className: 'eng-item-card' },
+            safeEl(
+              'div',
+              { className: 'eng-item-top' },
+              safeEl(
+                'div',
+                { className: 'eng-item-meta-left' },
+                createEngAccountBadge(it.page_key),
+                safeEl('span', { className: 'eng-actor-name', textContent: it.actor_name || 'Customer' }),
+                safeEl('span', { className: 'state-chip ok', textContent: engChannelLabel(it.channel, true) }),
+                latencyMs ? safeEl('span', { className: 'state-chip', textContent: `${Math.round(Number(latencyMs))} ms` }) : null
+              ),
+              safeEl('span', { className: 'mono eng-sync-note', textContent: formatEngTime(it.updated_ts) })
+            ),
+            it.post_title ? safeEl('div', { className: 'eng-post-title', textContent: `Post: ${it.post_title}` }) : null,
+            safeEl(
+              'div',
+              { className: 'eng-quote-pair' },
+              safeEl(
+                'div',
+                { className: 'eng-quote-box' },
+                safeEl('span', { className: 'eng-quote-label', textContent: 'Customer' }),
+                `"${it.inbound_text || '—'}"`
+              ),
+              safeEl(
+                'div',
+                { className: 'eng-quote-box eng-quote-box--reply' },
+                safeEl('span', { className: 'eng-quote-label', textContent: 'Reply Sent' }),
+                `"${it.outbound_text || it.reason || 'Confirmed sent'}"`
+              )
+            )
+          );
+          list.appendChild(card);
+        }
+        groupWrap.appendChild(list);
+        body.appendChild(groupWrap);
+      }
+      return;
+    }
+
+    if (st.subtab === 'effort') {
+      if (!effortItems.length) {
+        body.appendChild(safeEl('div', { className: 'eng-empty', textContent: `No agent attempt traces logged yet${st.pageKey !== 'all' ? ` for ${engAccountShort(st.pageKey)}` : ''}.` }));
+        return;
+      }
+      const list = safeEl('div', { className: 'eng-cards-list' });
+      for (const ev of effortItems) {
+        const outcomeLvl = engOutcomeChipClass(ev.outcome);
+        const card = safeEl(
+          'article',
+          { className: 'eng-item-card' },
+          safeEl(
+            'div',
+            { className: 'eng-item-top' },
+            safeEl(
+              'div',
+              { className: 'eng-item-meta-left' },
+              createEngAccountBadge(ev.page_key),
+              safeEl('span', { className: 'eng-actor-name', textContent: ev.actor_name || 'System Sweep' }),
+              safeEl('span', { className: 'state-chip', textContent: engChannelLabel(ev.channel, false) }),
+              ev.trigger ? safeEl('span', { className: 'state-chip', textContent: String(ev.trigger).toUpperCase() }) : null,
+              safeEl('span', { className: `state-chip ${outcomeLvl}`.trim(), textContent: String(ev.outcome || 'unknown') }),
+              ev.error_code ? safeEl('span', { className: 'state-chip fault', textContent: ev.error_code }) : null
+            ),
+            safeEl(
+              'div',
+              { className: 'eng-item-meta-right' },
+              ev.total_ms != null ? safeEl('span', { className: 'mono state-chip', textContent: `${Math.round(Number(ev.total_ms))} ms` }) : null,
+              safeEl('span', { className: 'mono eng-sync-note', textContent: formatEngTime(ev.created_at) })
+            )
+          ),
+          ev.post_title ? safeEl('div', { className: 'eng-post-title', textContent: `Post: ${ev.post_title}` }) : null,
+          renderEngStepsChain(ev.steps)
+        );
+        list.appendChild(card);
+      }
+      body.appendChild(list);
+      return;
+    }
+
+    if (st.subtab === 'locked') {
+      if (!lockedItems.length) {
+        body.appendChild(safeEl('div', { className: 'eng-empty', textContent: 'All clear — no unconfirmed, locked, or failed items needing review.' }));
+        return;
+      }
+      const list = safeEl('div', { className: 'eng-cards-list' });
+      for (const it of lockedItems) {
+        const isFault = it.status === 'locked_never' || it.status === 'failed_before_send';
+        const statusChipCls = isFault ? 'fault' : 'warn';
+        const card = safeEl(
+          'article',
+          { className: `eng-item-card ${isFault ? 'eng-item-card--fault' : 'eng-item-card--locked'}` },
+          safeEl(
+            'div',
+            { className: 'eng-item-top' },
+            safeEl(
+              'div',
+              { className: 'eng-item-meta-left' },
+              createEngAccountBadge(it.page_key),
+              safeEl('span', { className: 'eng-actor-name', textContent: it.actor_name || 'Unknown' }),
+              safeEl('span', { className: 'state-chip', textContent: engChannelLabel(it.channel, false) }),
+              safeEl('span', { className: `state-chip ${statusChipCls}`, textContent: String(it.status || 'locked').toUpperCase() }),
+              it.attempt_count ? safeEl('span', { className: 'mono state-chip', textContent: `${it.attempt_count}x attempts` }) : null
+            ),
+            safeEl('span', { className: 'mono eng-sync-note', textContent: formatEngTime(it.updated_ts) })
+          ),
+          it.post_title ? safeEl('div', { className: 'eng-post-title', textContent: `Post: ${it.post_title}` }) : null,
+          safeEl(
+            'div',
+            { className: 'eng-quote-pair' },
+            safeEl(
+              'div',
+              { className: 'eng-quote-box' },
+              safeEl('span', { className: 'eng-quote-label', textContent: 'Inbound' }),
+              it.inbound_text || '—'
+            ),
+            it.outbound_text
+              ? safeEl(
+                  'div',
+                  { className: 'eng-quote-box' },
+                  safeEl('span', { className: 'eng-quote-label', textContent: 'Pending / Attempted Reply' }),
+                  it.outbound_text
+                )
+              : null
+          ),
+          it.latest_trace?.steps?.length ? renderEngStepsChain(it.latest_trace.steps) : null,
+          safeEl(
+            'div',
+            { className: 'eng-item-actions' },
+            safeEl('span', { className: 'eng-item-reason', textContent: `Reason: ${it.reason || 'Locked for operator review'}` }),
+            safeEl(
+              'div',
+              { className: 'eng-btn-row' },
+              safeEl('button', {
+                type: 'button',
+                className: 'btn btn-sm btn-primary',
+                dataset: { engItemAction: 'mark_confirmed', engBlock: blockKey, itemId: String(it.id) },
+                textContent: 'Mark Confirmed ✅',
+              }),
+              safeEl('button', {
+                type: 'button',
+                className: 'btn btn-sm',
+                dataset: { engItemAction: 'unlock', engBlock: blockKey, itemId: String(it.id) },
+                textContent: 'Unlock & Retry 🔓',
+              })
+            )
+          )
+        );
+        list.appendChild(card);
+      }
+      body.appendChild(list);
+    }
+  }
+
   function safeEl(tag, attrs = {}, ...children) {
     const node = document.createElement(tag);
     if (attrs) {
@@ -1189,21 +1873,30 @@
   }
 
   async function refreshBlock3(silent = true) {
-    try {
-      const b3 = await api('GET', 'api/v1/block3/status');
-      renderBlock3(b3);
+    const pk = getEngPageKey('b3');
+    const url = pk !== 'all' ? `api/v1/block3/status?page_key=${encodeURIComponent(pk)}` : 'api/v1/block3/status';
+    const [b3Res] = await Promise.allSettled([
+      api('GET', url),
+      refreshEngagementOverview('b3', silent),
+    ]);
+    if (b3Res.status === 'fulfilled') {
+      renderBlock3(b3Res.value);
       if (!silent) notify('DM Closer status refreshed');
-    } catch (err) {
-      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 3 error: ${err.message}`);
+    } else if (b3Res.reason?.message !== 'AUTH_REQUIRED' && !silent) {
+      notify(`Block 3 error: ${b3Res.reason?.message || 'Error'}`);
     }
   }
 
   async function runBlock3Scan(btnEl) {
     if (btnEl) btnEl.disabled = true;
+    const pk = getEngPageKey('b3');
     try {
-      notify('Scanning Sofía Inbox in Brave...');
-      const res = await api('POST', 'api/v1/block3/scan-inbox', { ensure_open: true });
+      notify(`Scanning ${pk === 'all' ? 'Inbox' : engAccountShort(pk) + ' Inbox'} in Brave...`);
+      const payload = { ensure_open: true };
+      if (pk !== 'all') payload.page_key = pk;
+      const res = await api('POST', 'api/v1/block3/scan-inbox', payload);
       renderBlock3(res.block3);
+      refreshEngagementOverview('b3', true);
       if (res.result.ok) {
         notify(`Found ${res.result.hot_count} hot / ${res.result.pending_count} waiting buyers`);
       } else {
@@ -1216,13 +1909,18 @@
     }
   }
 
-  async function runBlock3Draft(buyer, preview, btnEl) {
+  async function runBlock3Draft(buyer, preview, btnEl, itemPageKey = '') {
     if (btnEl) btnEl.disabled = true;
+    const pk = itemPageKey && itemPageKey !== 'all' ? itemPageKey : getEngPageKey('b3');
     try {
       notify(`Opening ${buyer} in Brave & drafting $0 reply...`);
-      const res = await api('POST', 'api/v1/block3/open-and-draft', { buyer, preview });
+      const payload = { buyer, preview };
+      if (pk !== 'all') payload.page_key = pk;
+      const res = await api('POST', 'api/v1/block3/open-and-draft', payload);
       renderBlock3(res.block3);
+      refreshEngagementOverview('b3', true);
       if (res.result.ok) {
+        activeB3DraftPageKey = res.result.page_key || res.block3?.active_draft?.page_key || (pk !== 'all' ? pk : '');
         document.getElementById('b3-peek-draft-text').value = res.result.draft_text;
         document.getElementById('b3-ctrl-draft-text').value = res.result.draft_text;
         notify(`Header-Lock OK (${res.result.header_lock_buyer}) — review draft before sending`);
@@ -1241,14 +1939,18 @@
       notify('Missing buyer or reply text');
       return;
     }
+    const pk = latestBlock3?.active_draft?.page_key || activeB3DraftPageKey || getEngPageKey('b3');
     openConfirm(
       `Send real Messenger DM to ${buyer}?`,
       `Will verify Header-Lock (${buyer}) in Brave and send: "${text.trim().slice(0, 180)}${text.length > 180 ? '...' : ''}"`,
       'Send DM now',
       async () => {
         try {
-          const res = await api('POST', 'api/v1/block3/send-approved', { buyer, text: text.trim() });
+          const payload = { buyer, text: text.trim() };
+          if (pk && pk !== 'all') payload.page_key = pk;
+          const res = await api('POST', 'api/v1/block3/send-approved', payload);
           renderBlock3(res.block3);
+          refreshEngagementOverview('b3', true);
           if (res.result.sent) {
             notify(`Sent DM to ${res.result.buyer} (${res.result.latency_ms} ms)`);
           } else {
@@ -1465,14 +2167,16 @@
   });
 
   document.getElementById('b3-btn-auto-sweep')?.addEventListener('click', () => {
+    const pk = getEngPageKey('b3');
     openConfirm(
       'Run 1 safe autonomous sweep now?',
-      'Will scan Sofía Inbox and auto-reply to up to ' + (latestBlock3?.auto_closer?.config?.max_per_sweep || 2) + ' Hot Leads using Header-Lock + $0 AI + verified delivery.',
+      `Will scan ${pk === 'all' ? 'Fleet' : engAccountShort(pk)} Inbox and auto-reply to up to ` + (latestBlock3?.auto_closer?.config?.max_per_sweep || 2) + ' Hot Leads using Header-Lock + $0 AI + verified delivery.',
       'Run sweep now',
       async () => {
         try {
-          const res = await api('POST', 'api/v1/block3/auto-sweep');
+          const res = await api('POST', 'api/v1/block3/auto-sweep', pk !== 'all' ? { page_key: pk } : undefined);
           renderBlock3(res.block3);
+          refreshEngagementOverview('b3', true);
           notify(res.result.ok ? 'Autonomous sweep started on S20 FE!' : res.result.error);
         } catch (err) {
           notify(`Sweep error: ${err.message}`);
@@ -2228,21 +2932,30 @@
   }
 
   async function refreshBlock4(silent = true) {
-    try {
-      const b4 = await api('GET', 'api/v1/block4/status');
-      renderBlock4(b4);
+    const pk = getEngPageKey('b4');
+    const url = pk !== 'all' ? `api/v1/block4/status?page_key=${encodeURIComponent(pk)}` : 'api/v1/block4/status';
+    const [b4Res] = await Promise.allSettled([
+      api('GET', url),
+      refreshEngagementOverview('b4', silent),
+    ]);
+    if (b4Res.status === 'fulfilled') {
+      renderBlock4(b4Res.value);
       if (!silent) notify('Comments & C2DM status refreshed');
-    } catch (err) {
-      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 4 error: ${err.message}`);
+    } else if (b4Res.reason?.message !== 'AUTH_REQUIRED' && !silent) {
+      notify(`Block 4 error: ${b4Res.reason?.message || 'Error'}`);
     }
   }
 
   async function runBlock4Scan(postRef, btnEl) {
     if (btnEl) btnEl.disabled = true;
+    const pk = getEngPageKey('b4');
     try {
-      notify(postRef ? 'Opening Reel post in Brave...' : 'Scanning Facebook Comments in Brave...');
-      const res = await api('POST', 'api/v1/block4/scan-posts', { post_ref: postRef || '' });
+      notify(postRef ? 'Opening Reel post in Brave...' : `Scanning ${pk === 'all' ? 'Facebook' : engAccountShort(pk)} Comments in Brave...`);
+      const payload = { post_ref: postRef || '' };
+      if (pk !== 'all') payload.page_key = pk;
+      const res = await api('POST', 'api/v1/block4/scan-posts', payload);
       renderBlock4(res.block4);
+      refreshEngagementOverview('b4', true);
       if (res.result.ok) {
         notify(`Scanned ${res.result.posts_count} Reels · ${res.result.hot_count} hot / ${res.result.comments_count} comments`);
       } else {
@@ -2255,13 +2968,18 @@
     }
   }
 
-  async function runBlock4Draft(author, text, btnEl) {
+  async function runBlock4Draft(author, text, btnEl, itemPageKey = '') {
     if (btnEl) btnEl.disabled = true;
+    const pk = itemPageKey && itemPageKey !== 'all' ? itemPageKey : getEngPageKey('b4');
     try {
       notify(`Drafting 0-link public reply + C2DM for ${author} ($0)...`);
-      const res = await api('POST', 'api/v1/block4/draft-comment', { author, comment_text: text });
+      const payload = { author, comment_text: text };
+      if (pk !== 'all') payload.page_key = pk;
+      const res = await api('POST', 'api/v1/block4/draft-comment', payload);
       renderBlock4(res.block4);
+      refreshEngagementOverview('b4', true);
       if (res.result.ok) {
+        activeB4DraftPageKey = res.result.page_key || res.block4?.active_draft?.page_key || (pk !== 'all' ? pk : '');
         document.getElementById('b4-peek-pub-text').value = res.result.public_reply;
         document.getElementById('b4-peek-c2dm-text').value = res.result.c2dm_reply;
         document.getElementById('b4-ctrl-pub-text').value = res.result.public_reply;
@@ -2285,14 +3003,18 @@
       notify('Blocked: Public comments must contain ZERO URLs or links');
       return;
     }
+    const pk = latestBlock4?.active_draft?.page_key || activeB4DraftPageKey || getEngPageKey('b4');
     openConfirm(
       `Post public comment reply to ${author}?`,
       `0-Link Guard verified. Will post publicly on Facebook Reel: "${clean.slice(0, 160)}"`,
       'Post Public Reply',
       async () => {
         try {
-          const res = await api('POST', 'api/v1/block4/send-public-reply', { author, reply_text: clean });
+          const payload = { author, reply_text: clean };
+          if (pk && pk !== 'all') payload.page_key = pk;
+          const res = await api('POST', 'api/v1/block4/send-public-reply', payload);
           renderBlock4(res.block4);
+          refreshEngagementOverview('b4', true);
           if (res.result.sent) {
             notify(`Public reply posted to ${author} (${res.result.latency_ms}ms)`);
           } else {
@@ -2308,14 +3030,18 @@
   function confirmAndSendC2DM(author, text) {
     const clean = (text || '').trim();
     if (!author || !clean) { notify('Missing commenter or C2DM text'); return; }
+    const pk = latestBlock4?.active_draft?.page_key || activeB4DraftPageKey || getEngPageKey('b4');
     openConfirm(
       `Send private C2DM to ${author}?`,
       `Will open "Reply in Messenger", verify Header-Lock (${author}), and send: "${clean.slice(0, 180)}${clean.length > 180 ? '...' : ''}"`,
       'Send C2DM now',
       async () => {
         try {
-          const res = await api('POST', 'api/v1/block4/send-c2dm', { author, dm_text: clean });
+          const payload = { author, dm_text: clean };
+          if (pk && pk !== 'all') payload.page_key = pk;
+          const res = await api('POST', 'api/v1/block4/send-c2dm', payload);
           renderBlock4(res.block4);
+          refreshEngagementOverview('b4', true);
           if (res.result.sent) {
             notify(`Header-Locked C2DM sent to ${author} (${res.result.latency_ms}ms)`);
           } else {
@@ -2361,14 +3087,82 @@
   document.getElementById('b4-cfg-max')?.addEventListener('change', saveBlock4AutoConfig);
   document.getElementById('b4-cfg-mode')?.addEventListener('change', saveBlock4AutoConfig);
   document.getElementById('b4-btn-auto-sweep')?.addEventListener('click', async (e) => {
-    e.currentTarget.disabled = true;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const pk = getEngPageKey('b4');
     try {
-      const res = await api('POST', 'api/v1/block4/auto-sweep-now', {});
+      const res = await api('POST', 'api/v1/block4/auto-sweep-now', pk !== 'all' ? { page_key: pk } : {});
       renderBlock4(res.block4);
+      refreshEngagementOverview('b4', true);
       notify('Running 1 safe anti-ban Auto-Comments sweep on S20 FE...');
     } catch (err) {
       if (err.message !== 'AUTH_REQUIRED') notify(`Sweep failed: ${err.message}`);
-      e.currentTarget.disabled = false;
+      btn.disabled = false;
+    }
+  });
+
+  // Wire Workstream D Engagement Monitor interactions across Block 3 & Block 4
+  for (const blk of ['b3', 'b4']) {
+    document.getElementById(`${blk}-eng-refresh`)?.addEventListener('click', () => refreshEngagementOverview(blk, false));
+    document.getElementById(`${blk}-peek-goto-locked`)?.addEventListener('click', () => {
+      setEngagementSubtab(blk, 'locked');
+      setMode('control');
+      document.getElementById(`${blk}-eng-monitor`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+
+  document.addEventListener('click', (e) => {
+    const scopePill = e.target.closest('.eng-scope-pill[data-eng-block][data-page-key]');
+    if (scopePill) {
+      setEngagementPageKey(scopePill.dataset.engBlock, scopePill.dataset.pageKey);
+      return;
+    }
+    const subtab = e.target.closest('.eng-subtab[data-eng-block][data-eng-tab]');
+    if (subtab) {
+      setEngagementSubtab(subtab.dataset.engBlock, subtab.dataset.engTab);
+      return;
+    }
+    const selCardBtn = e.target.closest('[data-eng-select-page][data-eng-block]');
+    if (selCardBtn) {
+      const blk = selCardBtn.dataset.engBlock;
+      const pk = selCardBtn.dataset.engSelectPage;
+      setEngagementPageKey(blk, getEngPageKey(blk) === pk ? 'all' : pk);
+      return;
+    }
+    const pauseBtn = e.target.closest('[data-eng-pause-page][data-eng-block]');
+    if (pauseBtn) {
+      toggleEngagementPagePause(
+        pauseBtn.dataset.engBlock,
+        pauseBtn.dataset.engPausePage,
+        pauseBtn.dataset.engPauseNext === '1',
+        pauseBtn
+      );
+      return;
+    }
+    const replyBtn = e.target.closest('[data-eng-reply][data-eng-block]');
+    if (replyBtn) {
+      const blk = replyBtn.dataset.engBlock;
+      const pk = replyBtn.dataset.pageKey || 'sofia';
+      if (blk === 'b3') {
+        runBlock3Draft(replyBtn.dataset.actor || '', replyBtn.dataset.text || '', replyBtn, pk);
+        document.getElementById('b3-draft-heading')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        runBlock4Draft(replyBtn.dataset.actor || '', replyBtn.dataset.text || '', replyBtn, pk);
+        document.getElementById('b4-workbench-heading')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      return;
+    }
+    const itemActBtn = e.target.closest('[data-eng-item-action][data-eng-block]');
+    if (itemActBtn) {
+      const blk = itemActBtn.dataset.engBlock;
+      const action = itemActBtn.dataset.engItemAction;
+      const itemId = itemActBtn.dataset.itemId;
+      const reason = action === 'lock_never'
+        ? 'Skipped from Waiting queue'
+        : action === 'mark_confirmed'
+        ? 'Confirmed by operator'
+        : 'Unlocked for retry by operator';
+      runEngagementItemAction(blk, itemId, action, reason, itemActBtn);
     }
   });
 
