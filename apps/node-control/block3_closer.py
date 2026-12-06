@@ -615,13 +615,79 @@ def send_approved_dm(buyer: str, text: str) -> dict[str, Any]:
     if not active["reply_ref"]:
         return {"ok": False, "sent": False, "error": "Reply input box not visible on screen — re-open buyer thread first"}
 
+    # Step 1: Paste text into Meta Business Suite's React contenteditable composer (submit=False first!)
+    t0 = time.monotonic()
     ok, code, ms, data = _http_json(
         "POST",
         f"{PHONE_STATION_URL}/act",
-        {"action": "type", "target": active["reply_ref"], "value": clean_text, "submit": True, "include_snapshot": False},
+        {"action": "type", "target": active["reply_ref"], "value": clean_text, "submit": False, "include_snapshot": False},
         timeout=12.0,
     )
-    sent_ok = bool(ok and isinstance(data, dict) and data.get("ok"))
+    if not (ok and isinstance(data, dict) and data.get("ok")):
+        return {"ok": False, "sent": False, "error": f"Failed pasting into Brave composer (HTTP {code}): {data}"}
+
+    time.sleep(0.7)
+    mid_snap = _snap_brave(ensure_open=False)
+    mid_els = mid_snap.get("elements") or []
+
+    # Step 2: Locate explicit Meta Business Suite "Send" button (replaces "Send a Like" once text is pasted!)
+    send_ref = None
+    composer_filled = False
+    first_word = clean_text.split()[0].lower() if clean_text.split() else ""
+    for el in mid_els:
+        lbl = (el.get("label") or "").replace("\u200b", "").strip()
+        low = lbl.lower()
+        if el.get("role") == "input" and el.get("resource_id") != "url_bar":
+            if first_word and first_word in low or len(lbl) >= 15:
+                composer_filled = True
+        if el.get("role") == "button" and (low == "send" or low == "enviar" or low.startswith("press enter to send") or low == "send message"):
+            send_ref = f"@{el['ref']}"
+            composer_filled = True
+
+    if not composer_filled and not send_ref:
+        return {
+            "ok": False,
+            "sent": False,
+            "error": "ZERO-TRUST ABORT: Text did not register inside Meta Business Suite composer (Send button did not appear)",
+            "debug_method": data.get("method"),
+        }
+
+    # Step 3: Tap Send button (or submit via IME Enter if composer filled without explicit button)
+    if send_ref:
+        s_ok, s_code, _, s_data = _http_json(
+            "POST",
+            f"{PHONE_STATION_URL}/act",
+            {"action": "tap", "target": send_ref, "include_snapshot": False},
+            timeout=10.0,
+        )
+        if not (s_ok and isinstance(s_data, dict) and s_data.get("ok")):
+            return {"ok": False, "sent": False, "error": f"Failed tapping Send button {send_ref} (HTTP {s_code}): {s_data}"}
+    else:
+        _http_json(
+            "POST",
+            f"{PHONE_STATION_URL}/act",
+            {"action": "type", "target": active["reply_ref"], "value": clean_text, "submit": True, "include_snapshot": False},
+            timeout=10.0,
+        )
+
+    # Step 4: Zero-Trust Post-Send Delivery Verification!
+    time.sleep(1.8)
+    post_snap = _snap_brave(ensure_open=False)
+    post_els = post_snap.get("elements") or []
+    like_restored = any((e.get("label") or "").strip().lower() == "send a like" for e in post_els)
+    bubble_found = any(
+        ("linktw.in/lpsneg" in (e.get("label") or "").lower() or clean_text[:22].lower() in (e.get("label") or "").lower())
+        and e.get("role") != "input"
+        for e in post_els
+    )
+    input_empty = all(
+        len((e.get("label") or "").strip()) < 5
+        for e in post_els
+        if e.get("role") == "input" and e.get("resource_id") != "url_bar"
+    )
+    sent_ok = bool((like_restored and input_empty) or bubble_found)
+    total_ms = round((time.monotonic() - t0) * 1000, 1)
+
     if sent_ok:
         conn = init_db()
         try:
@@ -634,20 +700,20 @@ def send_approved_dm(buyer: str, text: str) -> dict[str, Any]:
             conn.close()
         buyer_memory.ingest_buyer_touchpoint(locked_buyer, outbound_messages=[clean_text])
         _CLOSER_CACHE["active_draft"] = None
-        # Update cached lead state to replied
         for ld in _CLOSER_CACHE.get("leads") or []:
             if ld["buyer"].lower() == locked_buyer.lower():
                 ld["needs_reply"] = False
                 ld["tier"] = "replied"
-                ld["reason"] = "Sent just now"
+                ld["reason"] = "Sent & verified just now"
 
     return {
         "ok": sent_ok,
         "sent": sent_ok,
+        "verified_delivery": {"like_restored": like_restored, "input_empty": input_empty, "bubble_found": bubble_found, "send_ref": send_ref},
         "buyer": locked_buyer,
         "asset_id_verified": verified_aid,
-        "latency_ms": ms,
-        "error": "" if sent_ok else f"Phone Station send failed (HTTP {code}): {data}",
+        "latency_ms": total_ms,
+        "error": "" if sent_ok else "Post-send check could not confirm composer cleared / message delivered",
     }
 
 

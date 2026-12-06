@@ -465,11 +465,47 @@ class StationAccessibilityService : AccessibilityService() {
             }
             "type", "fill" -> {
                 val text = value ?: ""
-                var method = "ACTION_SET_TEXT_O1"
+                val isWebContentEditable = (el.resourceId != "url_bar") &&
+                    (activeSnap.packageName.contains("brave", true) || activeSnap.packageName.contains("chrome", true))
+                var method = if (isWebContentEditable) "WEB_CLIPBOARD_PASTE" else "ACTION_SET_TEXT_O1"
                 var ok = false
                 var submitted = false
 
                 fun applyTypeToNode(n: AccessibilityNodeInfo): Boolean {
+                    if (isWebContentEditable) {
+                        // React Lexical / Draft.js contenteditable composers in Brave/Chrome ignore silent
+                        // ACTION_SET_TEXT unless focused via real touch + Clipboard ACTION_PASTE.
+                        dispatchTap(el.centerX().toFloat(), el.centerY().toFloat(), genAtStart)
+                        Thread.sleep(220)
+                        n.refresh()
+                        n.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("station", text))
+                        var typed = n.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                        if (!typed) {
+                            // Try pasting into whichever node currently holds input focus after real tap
+                            val focusedNow = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                            if (focusedNow != null) {
+                                typed = focusedNow.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                                if (!typed) {
+                                    val args = Bundle().apply {
+                                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                                    }
+                                    method = "WEB_FOCUSED_SET_TEXT"
+                                    typed = focusedNow.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                                }
+                                if (typed && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    submitted = focusedNow.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                                }
+                                return typed
+                            }
+                        }
+                        if (typed && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            submitted = n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                        }
+                        return typed
+                    }
+
                     n.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                     n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     val args = Bundle().apply {
