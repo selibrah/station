@@ -492,21 +492,22 @@ def open_flow_on_phone(browser: str = "chrome") -> dict[str, Any]:
     url = flow.get("project_url") or "https://flow.google.com/"
     pkg = BRAVE_PKG if browser == "brave" else CHROME_PKG
 
-    # Open URL directly via Phone Station open_url intent or Chrome/Brave address bar
-    ok, _, ms, data = _http_json(
+    # Use native Android ACTION_VIEW deep-link intent via Phone Station open_app(package, url)
+    ok, code, ms, data = _http_json(
         "POST",
-        f"{PHONE_STATION_URL}/batch",
-        {
-            "steps": [
-                {"action": "key", "value": "WAKEUP"},
-                {"action": "open_app", "package": pkg},
-                {"action": "sleep", "ms": 800},
-                {"action": "tap", "target": "id:url_bar"},
-                {"action": "type", "target": "@focused", "value": url, "submit": True},
-                {"action": "sleep", "ms": 1500},
-            ],
-            "include_snapshot": False,
-        },
-        timeout=12.0,
+        f"{PHONE_STATION_URL}/act",
+        {"action": "open_app", "package": pkg, "url": url},
+        timeout=10.0,
     )
-    return {"ok": ok, "browser": pkg, "url": url, "latency_ms": ms, "raw": data}
+    act_ok = bool(ok and isinstance(data, dict) and data.get("ok"))
+    err = ""
+    if not act_ok:
+        err = data.get("error") if isinstance(data, dict) else str(data)
+    return {
+        "ok": act_ok,
+        "browser": pkg,
+        "url": url,
+        "latency_ms": ms,
+        "error": err,
+        "raw": data,
+    }

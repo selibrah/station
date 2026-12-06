@@ -795,7 +795,11 @@
     try {
       const res = await api('POST', 'api/v1/block2/open-flow', { browser: 'chrome' });
       renderBlock2(res.block2);
-      notify('Opened Google Flow project in Android Chrome');
+      if (res.result.ok) {
+        notify('Opened Google Flow project in Android Chrome (10m watchdog pause)');
+      } else {
+        notify(`Could not open Flow in Chrome: ${res.result.error || 'unknown error'}`);
+      }
     } catch (err) {
       notify(`Could not open Flow: ${err.message}`);
     } finally {
@@ -808,7 +812,11 @@
     try {
       const res = await api('POST', 'api/v1/block2/open-flow', { browser: 'brave' });
       renderBlock2(res.block2);
-      notify('Opened Google Flow project in Brave');
+      if (res.result.ok) {
+        notify('Opened Google Flow project in Brave');
+      } else {
+        notify(`Could not open Flow in Brave: ${res.result.error || 'unknown error'}`);
+      }
     } catch (err) {
       notify(`Could not open Flow: ${err.message}`);
     } finally {

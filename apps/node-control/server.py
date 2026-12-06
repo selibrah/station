@@ -86,6 +86,7 @@ _TAILSCALE_CACHE: dict[str, Any] = {"ts": 0.0, "ip": ""}
 _WATCHDOG_STATE: dict[str, Any] = {
     "last_tick_ts": 0.0,
     "brave_bg_since": 0.0,
+    "flow_grace_until": 0.0,
     "recoveries": 0,
     "last_recovery": "",
     "service_fail_streaks": {},
@@ -811,15 +812,14 @@ def collect_runtime_snapshot(force_sensors: bool = False) -> dict[str, Any]:
 
 
 def action_focus_brave() -> dict[str, Any]:
-    # Wake screen if needed, then bring Brave to foreground
-    http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "key", "value": "WAKEUP"}, timeout=3.0)
+    _WATCHDOG_STATE["flow_grace_until"] = 0.0
     ok, code, ms, data = http_json(
         "POST",
         f"{PHONE_STATION_URL}/act",
         {"action": "open_app", "package": BRAVE_PKG},
         timeout=5.0,
     )
-    time.sleep(1.0)
+    time.sleep(0.9)
     ps_ok, _, _, ps_data = http_json("GET", f"{PHONE_STATION_URL}/ping", timeout=3.0)
     fg = (ps_data or {}).get("foreground_pkg") if (ps_ok and isinstance(ps_data, dict)) else ""
     focused = (fg == BRAVE_PKG)
@@ -831,23 +831,17 @@ def action_focus_brave() -> dict[str, Any]:
 
 
 def action_open_inbox() -> dict[str, Any]:
+    _WATCHDOG_STATE["flow_grace_until"] = 0.0
     url = f"https://business.facebook.com/latest/inbox/all?asset_id={NODE_ASSET_ID}"
     ok, _, ms, data = http_json(
         "POST",
-        f"{PHONE_STATION_URL}/batch",
-        {
-            "steps": [
-                {"action": "open_app", "package": BRAVE_PKG},
-                {"action": "tap", "target": "id:url_bar"},
-                {"action": "type", "target": "@focused", "value": url, "submit": True},
-                {"action": "sleep", "ms": 1500},
-            ],
-            "include_snapshot": False,
-        },
+        f"{PHONE_STATION_URL}/act",
+        {"action": "open_app", "package": BRAVE_PKG, "url": url},
         timeout=10.0,
     )
-    append_event("ok" if ok else "warn", f"Opened {NODE_PAGE_NAME} Inbox in Brave ({ms} ms)")
-    return {"ok": ok, "url": url, "latency_ms": ms}
+    act_ok = bool(ok and isinstance(data, dict) and data.get("ok"))
+    append_event("ok" if act_ok else "warn", f"Opened {NODE_PAGE_NAME} Inbox in Brave ({ms} ms)")
+    return {"ok": act_ok, "url": url, "latency_ms": ms}
 
 
 def action_snapshot_preview() -> dict[str, Any]:
@@ -963,8 +957,9 @@ def watchdog_loop() -> None:
             _WATCHDOG_STATE["last_tick_ts"] = time.time()
             services, meta = probe_all_services()
 
-            # 1. Auto-refocus Brave if backgrounded > 60s while unlocked
-            if guards.get("auto_refocus_brave") and meta["ps_ok"] and meta["a11y_ok"] and not meta["dev_locked"] and meta["screen_on"]:
+            # 1. Auto-refocus Brave if backgrounded > 60s while unlocked (respects Google Flow Chrome grace window)
+            in_flow_grace = time.time() < _WATCHDOG_STATE.get("flow_grace_until", 0.0)
+            if guards.get("auto_refocus_brave") and not in_flow_grace and meta["ps_ok"] and meta["a11y_ok"] and not meta["dev_locked"] and meta["screen_on"]:
                 if not meta["brave_focused"]:
                     if _WATCHDOG_STATE["brave_bg_since"] == 0.0:
                         _WATCHDOG_STATE["brave_bg_since"] = time.time()
@@ -1233,7 +1228,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/block2/open-flow":
             browser = str(body.get("browser") or "chrome")
             res = block2_ai.open_flow_on_phone(browser=browser)
-            append_event("ok" if res.get("ok") else "warn", f"Block 2 opened Google Flow in {res.get('browser')} ({res.get('latency_ms')} ms)")
+            if res.get("ok"):
+                _WATCHDOG_STATE["flow_grace_until"] = time.time() + 600.0
+                append_event("ok", f"Block 2 opened Google Flow in {res.get('browser')} ({res.get('latency_ms')} ms)")
+            else:
+                append_event("warn", f"Block 2 failed to open Google Flow in {res.get('browser')}: {res.get('error')}")
             self._send_json(HTTPStatus.OK, {"result": res, "block2": block2_ai.collect_block2_status()})
             return
 
