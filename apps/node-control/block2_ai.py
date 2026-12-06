@@ -22,15 +22,17 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import node_platform
+
 POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
 COOKIES_PATH = Path(os.environ.get("POCKET_STATION_COOKIES_PATH", str(Path.home() / "jazolino-pocket/data/pocket-station-cookies.json")))
-LEDGER_PATH = Path(os.environ.get("FLOW_CREDIT_LEDGER_PATH", str(Path.home() / "rootation/credit_ledger.json")))
+LEDGER_PATH = Path(os.environ.get("FLOW_CREDIT_LEDGER_PATH", str(node_platform.rootation_dir() / "credit_ledger.json")))
 CHROME_PKG = os.environ.get("FLOW_ANDROID_BROWSER", "com.android.chrome")
 BRAVE_PKG = os.environ.get("ROOTATION_ANDROID_BROWSER", "com.brave.browser")
 BIO_LINK = os.environ.get("ROOTATION_BIO_LINK", "https://linktw.in/lpsneg")
 PAGE_KEY = os.environ.get("ROOTATION_PAGE_KEY", "sofia").strip().lower() or "sofia"
-FLOW_REF_DIR = Path(os.environ.get("ROOTATION_FLOW_REF_DIR", "/sdcard/Pictures/RootationRef"))
+FLOW_REF_DIR = node_platform.flow_ref_dir()
 FLOW_JAR_ASSET = os.environ.get("ROOTATION_FLOW_JAR_ASSET", "01_Rootation_Jar_Official.jpg")
 PERSONA_FLOW_ASSETS = {
     "sofia": "02_Persona_Sofia_ES.jpg",
@@ -610,7 +612,7 @@ def _phone_snap(timeout: float = 10.0) -> dict[str, Any]:
 
 
 def _list_download_mp4s() -> dict[str, float]:
-    dl_dir = Path("/sdcard/Download")
+    dl_dir = node_platform.downloads_dir()
     if not dl_dir.is_dir():
         return {}
     out: dict[str, float] = {}
@@ -626,7 +628,25 @@ def _list_download_mp4s() -> dict[str, float]:
 
 
 def _upload_ingredient_from_phone(filename: str) -> bool:
-    """Auto-upload a required Rootation reference image from /sdcard/Pictures/RootationRef into Google Flow."""
+    """Auto-upload a required Rootation reference image into Google Flow (50ms direct CDP on PC; Picker on Android)."""
+    if node_platform.IS_PC:
+        fpath = FLOW_REF_DIR / filename
+        if not fpath.is_file():
+            return False
+        res = _phone_act({"action": "upload_file", "package": CHROME_PKG, "file_path": str(fpath)})
+        if not res.get("ok"):
+            return False
+        deadline = time.time() + 24.0
+        while time.time() < deadline:
+            time.sleep(2.0)
+            su = _phone_snap()
+            if any(
+                filename in (e.get("label") or "") and "Image" in (e.get("label") or "") and "Uploading" not in (e.get("label") or "")
+                for e in (su.get("elements") or [])
+            ):
+                return True
+        return False
+
     s = _phone_snap()
     els = s.get("elements") or []
     up_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Upload media"), None)
@@ -764,13 +784,15 @@ def _flow_generate_worker(full_prompt: str, on_event: Any = None, required_asset
             except Exception:
                 pass
 
-    # Acquire shared single-screen mutex so Brave loops (Blocks 3, 4, 7, 8) never fight Chrome mid-Flow!
+    # On Android single-screen, acquire _BRAVE_LOCK so Brave never fights Chrome.
+    # On PC, Desktop Brave (:9222) and Desktop Chrome (:9223) run in PARALLEL with zero lock contention!
     screen_lock = None
-    try:
-        import block3_closer as _b3
-        screen_lock = _b3._BRAVE_LOCK
-    except Exception:
-        screen_lock = None
+    if node_platform.IS_ANDROID:
+        try:
+            import block3_closer as _b3
+            screen_lock = _b3._BRAVE_LOCK
+        except Exception:
+            screen_lock = None
 
     acquired = False
     if screen_lock is not None:
@@ -923,11 +945,12 @@ def _flow_generate_worker(full_prompt: str, on_event: Any = None, required_asset
         _set_flow_job(running=False, state="error", stage="Failed", finished_at=time.time(), error=str(e)[:220])
         log("fault", f"Flow generation failed: {str(e)[:160]}")
     finally:
-        # Clean handoff back to Brave so Blocks 3 & 4 (DMs & Comments) resume immediately!
-        try:
-            _phone_act({"action": "open_app", "package": BRAVE_PKG}, timeout=8.0)
-        except Exception:
-            pass
+        # On Android, hand single screen cleanly back to Brave so Blocks 3 & 4 resume immediately!
+        if node_platform.IS_ANDROID:
+            try:
+                _phone_act({"action": "open_app", "package": BRAVE_PKG}, timeout=8.0)
+            except Exception:
+                pass
         if acquired and screen_lock is not None:
             screen_lock.release()
 

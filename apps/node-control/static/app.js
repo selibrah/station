@@ -3947,6 +3947,13 @@
     if (!res) return;
     const cmdEl = document.getElementById('b11-prov-cmd');
     if (cmdEl) cmdEl.value = res.command || '';
+    const lblEl = document.getElementById('b11-prov-cmd-label');
+    if (lblEl) {
+      const dt = res.device_type || 'pc_windows';
+      lblEl.textContent = dt === 'pc_windows'
+        ? 'Run in PowerShell on your Windows PC (inside Station v2 folder)'
+        : (dt === 'android' ? 'Run on your Mac terminal (connected to new Android phone over ADB)' : 'Run in Terminal on your Mac / Linux PC (inside Station v2 folder)');
+    }
     const stepsWrap = document.getElementById('b11-prov-steps');
     if (stepsWrap) {
       stepsWrap.innerHTML = '';
@@ -3960,14 +3967,24 @@
     }
   }
 
+  function deviceBadgeText(dt) {
+    if (dt === 'pc_windows') return 'Windows PC';
+    if (dt === 'pc_mac') return 'Mac PC';
+    if (dt === 'pc_linux') return 'Linux PC';
+    return 'Android';
+  }
+
   function applyBlueprintPreset(bp) {
     if (!bp) return;
+    if (bp.device_type && document.getElementById('b11-prov-device')) {
+      document.getElementById('b11-prov-device').value = bp.device_type;
+      if (document.getElementById('b11-reg-device')) document.getElementById('b11-reg-device').value = bp.device_type;
+    }
     document.getElementById('b11-prov-key').value = bp.page_key || '';
     document.getElementById('b11-prov-name').value = bp.page_name || '';
     document.getElementById('b11-prov-bio').value = bp.bio_link || '';
     document.getElementById('b11-prov-ssh').value = `rootation-${bp.page_key || 'phone2'}`;
     if (bp.asset_id) document.getElementById('b11-prov-asset').value = bp.asset_id;
-    // Also pre-fill register form fields if empty or switching personas
     document.getElementById('b11-reg-name').value = bp.default_node_name || bp.name || '';
     document.getElementById('b11-reg-page').value = bp.page_name || '';
     document.getElementById('b11-reg-key').value = bp.page_key || '';
@@ -3977,6 +3994,7 @@
   async function generateBlock11Command(silent = false) {
     try {
       const res = await api('POST', 'api/v1/block11/provision-cmd', {
+        device_type: document.getElementById('b11-prov-device')?.value || 'pc_windows',
         page_key: document.getElementById('b11-prov-key').value.trim(),
         page_name: document.getElementById('b11-prov-name').value.trim(),
         asset_id: document.getElementById('b11-prov-asset').value.trim(),
@@ -3985,7 +4003,7 @@
         ssh_host: document.getElementById('b11-prov-ssh').value.trim(),
       });
       renderProvisionOutput(res.result);
-      if (!silent) notify(`1-line provision command ready for ${res.result.page_name}`);
+      if (!silent) notify(`1-line ${deviceBadgeText(res.result.device_type)} command ready for ${res.result.page_name}`);
     } catch (err) {
       if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Blueprint error: ${err.message}`);
     }
@@ -4079,7 +4097,7 @@
         <td data-label="150% Bio Link" class="mono b11-bio" style="font-size:12px"></td>
         <td data-label="Actions" class="col-actions b11-act"></td>
       `;
-      tr.querySelector('.b11-nm').textContent = n.is_local ? `${n.name} (This Phone)` : n.name;
+      tr.querySelector('.b11-nm').textContent = `${n.name}${n.is_local ? ' (This Node)' : ''} [${deviceBadgeText(n.device_type)}]`;
       tr.querySelector('.b11-pg').textContent = `${n.page_name}${n.asset_id ? ` · ${n.asset_id}` : ''}`;
       tr.querySelector('.b11-ep').textContent = n.tailscale_ip || n.endpoint || 'Not assigned yet';
       tr.querySelector('.b11-st').textContent = statusTxt;
@@ -4172,6 +4190,7 @@
   document.getElementById('b11-peek-probe')?.addEventListener('click', (e) => runFleetProbe(e.currentTarget));
   document.getElementById('b11-ctrl-probe')?.addEventListener('click', (e) => runFleetProbe(e.currentTarget));
   document.getElementById('b11-peek-refresh')?.addEventListener('click', () => refreshBlock11(false));
+  document.getElementById('b11-prov-device')?.addEventListener('change', () => generateBlock11Command(true));
   document.getElementById('b11-btn-gen-cmd')?.addEventListener('click', () => generateBlock11Command(false));
   document.getElementById('b11-btn-copy-cmd')?.addEventListener('click', async () => {
     const val = document.getElementById('b11-prov-cmd')?.value || '';
@@ -4192,6 +4211,7 @@
     try {
       const res = await api('POST', 'api/v1/block11/register-node', {
         name: document.getElementById('b11-reg-name').value.trim(),
+        device_type: document.getElementById('b11-reg-device')?.value || 'pc_windows',
         page_name: document.getElementById('b11-reg-page').value.trim(),
         page_key: document.getElementById('b11-reg-key').value.trim(),
         tailscale_ip: document.getElementById('b11-reg-ts').value.trim(),

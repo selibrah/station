@@ -32,17 +32,19 @@ import time
 from pathlib import Path
 from typing import Any
 
-ROOTATION_DIR = Path(os.environ.get("ROOTATION_DIR", str(Path.home() / "rootation")))
+import node_platform
+
+ROOTATION_DIR = node_platform.rootation_dir()
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
 GENERATED_DIR = ROOTATION_DIR / "generated"
 READY_DIR = ROOTATION_DIR / "ready_to_post"
 ASSETS_DIR = ROOTATION_DIR / "assets"
-DOWNLOADS_DIR = Path(os.environ.get("ANDROID_DOWNLOADS_DIR", "/sdcard/Download"))
+DOWNLOADS_DIR = node_platform.downloads_dir()
 CAP_PY = ROOTATION_DIR / "scripts" / "render_captions_py.py"
 THUMB_DIR = DATA_DIR / "b6_thumbs"
 
-FFMPEG = shutil.which("ffmpeg") or "/data/data/com.termux/files/usr/bin/ffmpeg"
-FFPROBE = shutil.which("ffprobe") or "/data/data/com.termux/files/usr/bin/ffprobe"
+FFMPEG = node_platform.find_ffmpeg()
+FFPROBE = node_platform.find_ffprobe()
 
 FORBIDDEN_MEDICAL_RE = re.compile(
     r"\b(medicina|medicamento|cura|curan|curar|sana|sanar|trata|tratamiento|diabetes|diab[eé]tic[oa]s?|"
@@ -90,13 +92,7 @@ def check_toolchain() -> dict[str, Any]:
         pil_ok = False
         pil_ver = ""
     cap_ok = CAP_PY.exists()
-    font_candidates = [
-        "/data/data/com.termux/files/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/system/fonts/Roboto-Bold.ttf",
-        "/System/Library/Fonts/HelveticaNeue.ttc",
-    ]
-    font_path = next((f for f in font_candidates if Path(f).exists()), "")
+    font_path = node_platform.find_bold_font()
     ready = ff_ok and fp_ok and pil_ok and bool(font_path)
     return {
         "ready": ready,

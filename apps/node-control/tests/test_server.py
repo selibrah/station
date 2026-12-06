@@ -736,7 +736,7 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertTrue(good_rm["ok"])
         self.assertEqual(len(block11_fleet.load_fleet(fleet_f)), 2)
 
-        # Provisioning blueprint & humanized summary
+        # Provisioning blueprint (Android & Windows PC PowerShell) + humanized summary
         bp = block11_fleet.build_provision_blueprint(
             page_key="maya",
             page_name="Maya's Daily Stack",
@@ -744,6 +744,7 @@ class TestNodeControlBlock1(unittest.TestCase):
             bio_link="https://linktw.in/hcqhht",
             adb_serial="192.168.100.125:5555",
             ssh_host="rootation-maya",
+            device_type="android",
         )
         self.assertTrue(bp["ok"])
         self.assertIn("./ops/provision-brave-phone-node.sh", bp["command"])
@@ -751,9 +752,21 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertIn("--bio-link https://linktw.in/hcqhht", bp["command"])
         self.assertEqual(len(bp["steps"]), 4)
 
+        bp_win = block11_fleet.build_provision_blueprint(
+            page_key="lupita",
+            page_name="Doña Lupita Sin Filtro",
+            bio_link="https://linktw.in/lpsneg",
+            device_type="pc_windows",
+        )
+        self.assertTrue(bp_win["ok"])
+        self.assertEqual(bp_win["device_type"], "pc_windows")
+        self.assertIn("provision-pc-node.ps1", bp_win["command"])
+        self.assertIn('-PageKey "lupita"', bp_win["command"])
+        self.assertIn("-InstallStartupTask", bp_win["command"])
+
         status = block11_fleet.collect_block11_status(fleet_file=fleet_f)
         self.assertEqual(status["block"], 11)
-        self.assertEqual(status["humanized"]["cards"]["scale"]["chip"], "11 / 11 Complete")
+        self.assertEqual(status["humanized"]["cards"]["scale"]["chip"], "12 / 12 Complete")
 
     def test_block12_flight_recorder_dedup_redaction_deltas_and_ai_pack(self):
         import block12_chronicle
@@ -877,6 +890,26 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertTrue(grad["gene_id"].startswith("lab_graduated::"))
         self.assertIn("[Graduated -> Sofía]", grad["sofia_exp"]["title"])
         self.assertIn("[Graduated -> Carlos]", grad["carlos_exp"]["title"])
+
+    def test_node_platform_and_pc_station_bridge(self):
+        import node_platform
+        import pc_station_bridge
+
+        info = node_platform.platform_info()
+        self.assertIn(info["device_type"], ("android", "pc_windows", "pc_mac", "pc_linux"))
+        self.assertTrue(info["downloads_dir"])
+        self.assertTrue(node_platform.read_pc_storage()["available"])
+        ram = node_platform.read_pc_ram()
+        self.assertTrue(ram["available"])
+        self.assertGreater(ram["total_mb"], 256)
+        batt = node_platform.read_pc_battery()
+        self.assertTrue(batt["available"])
+
+        # Bridge routing helpers
+        self.assertEqual(pc_station_bridge._browser_from_pkg("com.brave.browser"), "brave")
+        self.assertEqual(pc_station_bridge._browser_from_pkg("com.android.chrome"), "chrome")
+        self.assertEqual(pc_station_bridge._pkg_for("chrome"), "com.android.chrome")
+        self.assertEqual(pc_station_bridge._pkg_for("brave"), "com.brave.browser")
 
 
 if __name__ == "__main__":

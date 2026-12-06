@@ -34,6 +34,7 @@ import block2_ai
 import block3_closer
 import block6_factory
 import buyer_memory
+import node_platform
 import pages_registry
 
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
@@ -42,7 +43,7 @@ BRAVE_PKG = os.environ.get("ROOTATION_ANDROID_BROWSER", "com.brave.browser")
 DEFAULT_ASSET_ID = os.environ.get("ROOTATION_ASSET_ID", "1538603465993151")
 DEFAULT_PAGE_NAME = os.environ.get("ROOTATION_PAGE_NAME", "Sofía Bienestar")
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
-DOWNLOADS_DIR = Path(os.environ.get("ANDROID_DOWNLOADS_DIR", "/sdcard/Download"))
+DOWNLOADS_DIR = node_platform.downloads_dir()
 SCHEDULE_FILE = DATA_DIR / "block7_schedule.json"
 PUBLISHER_CFG_FILE = DATA_DIR / "block7_config.json"
 
@@ -478,58 +479,69 @@ def start_publish_job(
                     )
                     time.sleep(1.0)
 
-                # 2. Tap 'Add video' -> select staged MP4 in Android native picker
-                _PUB_JOB["stage"] = "Opening Android video picker & selecting staged Reel..."
-                add_ref = _find_ref(els, role="button", exact="Add video")
-                if not add_ref:
-                    raise RuntimeError("Could not find 'Add video' button in Reels Composer")
-                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": add_ref}, timeout=10.0)
-                time.sleep(2.5)
-
-                picker_snap = _snap()
-                p_els = picker_snap.get("elements") or []
-                # If Android Photo Picker opened, switch to More -> Browse... (DocumentsUI) to select exact filename deterministically
-                if "photopicker" in (picker_snap.get("package") or "").lower():
-                    more_ref = _find_ref(p_els, role="button", exact="More")
-                    if more_ref:
-                        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": more_ref}, timeout=10.0)
-                        time.sleep(1.0)
-                        sm = _snap()
-                        br_ref = _find_ref(sm.get("elements") or [], role="button", contains="Browse")
-                        if br_ref:
-                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": br_ref}, timeout=10.0)
-                            time.sleep(1.8)
-                            picker_snap = _snap()
-                            p_els = picker_snap.get("elements") or []
-
-                # Prefer exact filename item_root tile in DocumentsUI, then fallback to filename/video match
-                tile_ref = next(
-                    (
-                        f"@{e['ref']}"
-                        for e in p_els
-                        if (staged.name in (e.get("label") or "") or staged.stem[:24] in (e.get("label") or ""))
-                        and e.get("resource_id") == "item_root"
-                    ),
-                    None,
-                )
-                pick_ref = (
-                    tile_ref
-                    or _find_ref(p_els, contains=staged.name)
-                    or _find_ref(p_els, contains=staged.stem[:24])
-                    or _find_ref(p_els, role="button", contains="Video taken on")
-                )
-                if pick_ref:
-                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": pick_ref}, timeout=10.0)
-                    time.sleep(2.5)
-                    # Some Android pickers show a 'Done' / 'Select' / 'Add' confirmation button
-                    p2 = _snap()
-                    done_ref = (
-                        _find_ref(p2.get("elements") or [], role="button", exact="Done")
-                        or _find_ref(p2.get("elements") or [], role="button", exact="Select")
-                        or _find_ref(p2.get("elements") or [], role="button", exact="Add")
+                # 2. Upload staged MP4 (50ms instant CDP file injection on PC; native Picker on Android)
+                if node_platform.IS_PC:
+                    _PUB_JOB["stage"] = "Uploading Reel directly via PC CDP (DOM.setFileInputFiles)..."
+                    up_res = _http_json(
+                        "POST",
+                        f"{PHONE_STATION_URL}/act",
+                        {"action": "upload_file", "package": BRAVE_PKG, "file_path": str(staged)},
+                        timeout=15.0,
                     )
-                    if done_ref:
-                        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": done_ref}, timeout=10.0)
+                    if not (up_res[0] and isinstance(up_res[3], dict) and up_res[3].get("ok")):
+                        raise RuntimeError(f"PC CDP file upload failed: {up_res[3]}")
+                    time.sleep(2.5)
+                else:
+                    _PUB_JOB["stage"] = "Opening Android video picker & selecting staged Reel..."
+                    add_ref = _find_ref(els, role="button", exact="Add video")
+                    if not add_ref:
+                        raise RuntimeError("Could not find 'Add video' button in Reels Composer")
+                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": add_ref}, timeout=10.0)
+                    time.sleep(2.5)
+
+                    picker_snap = _snap()
+                    p_els = picker_snap.get("elements") or []
+                    # If Android Photo Picker opened, switch to More -> Browse... (DocumentsUI) to select exact filename deterministically
+                    if "photopicker" in (picker_snap.get("package") or "").lower():
+                        more_ref = _find_ref(p_els, role="button", exact="More")
+                        if more_ref:
+                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": more_ref}, timeout=10.0)
+                            time.sleep(1.0)
+                            sm = _snap()
+                            br_ref = _find_ref(sm.get("elements") or [], role="button", contains="Browse")
+                            if br_ref:
+                                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": br_ref}, timeout=10.0)
+                                time.sleep(1.8)
+                                picker_snap = _snap()
+                                p_els = picker_snap.get("elements") or []
+
+                    # Prefer exact filename item_root tile in DocumentsUI, then fallback to filename/video match
+                    tile_ref = next(
+                        (
+                            f"@{e['ref']}"
+                            for e in p_els
+                            if (staged.name in (e.get("label") or "") or staged.stem[:24] in (e.get("label") or ""))
+                            and e.get("resource_id") == "item_root"
+                        ),
+                        None,
+                    )
+                    pick_ref = (
+                        tile_ref
+                        or _find_ref(p_els, contains=staged.name)
+                        or _find_ref(p_els, contains=staged.stem[:24])
+                        or _find_ref(p_els, role="button", contains="Video taken on")
+                    )
+                    if pick_ref:
+                        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": pick_ref}, timeout=10.0)
+                        time.sleep(2.5)
+                        p2 = _snap()
+                        done_ref = (
+                            _find_ref(p2.get("elements") or [], role="button", exact="Done")
+                            or _find_ref(p2.get("elements") or [], role="button", exact="Select")
+                            or _find_ref(p2.get("elements") or [], role="button", exact="Add")
+                        )
+                        if done_ref:
+                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": done_ref}, timeout=10.0)
 
                 # Wait for video upload processing inside Brave Reels Composer
                 _PUB_JOB["stage"] = "Waiting for Meta Business Suite video upload..."

@@ -46,9 +46,10 @@ import block10_safety
 import block11_fleet
 import block12_chronicle
 import buyer_memory
+import node_platform
 import pages_registry
 
-APP_VERSION = "2.2.0-multipage-lab"
+APP_VERSION = "2.3.0-hybrid-pc-fleet"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -63,7 +64,7 @@ SESSION_COOKIE = "snc_session"
 SESSION_TTL_SEC = 30 * 86400
 _LOGIN_ATTEMPTS: dict[str, list[float]] = {}
 
-NODE_NAME = os.environ.get("NODE_CONTROL_NAME", "Galaxy S20 FE")
+NODE_NAME = os.environ.get("NODE_CONTROL_NODE_NAME") or os.environ.get("NODE_CONTROL_NAME") or node_platform.default_node_name()
 NODE_PAGE_NAME = os.environ.get("ROOTATION_PAGE_NAME", "Sofía Bienestar")
 NODE_ASSET_ID = os.environ.get("ROOTATION_ASSET_ID", "1538603465993151")
 BRAVE_PKG = os.environ.get("ROOTATION_ANDROID_BROWSER", "com.brave.browser")
@@ -309,6 +310,15 @@ def format_duration(seconds: float) -> str:
 
 
 def read_memory_info() -> dict[str, int]:
+    if node_platform.IS_PC:
+        m = node_platform.read_pc_ram()
+        return {
+            "total_mb": int(m.get("total_mb") or 0),
+            "available_mb": int(m.get("avail_mb") or 0),
+            "used_mb": int(m.get("used_mb") or 0),
+            "swap_total_mb": 0,
+            "swap_free_mb": 0,
+        }
     info = {"total_mb": 0, "available_mb": 0, "used_mb": 0, "swap_total_mb": 0, "swap_free_mb": 0}
     meminfo = Path("/proc/meminfo")
     if meminfo.exists():
@@ -358,7 +368,19 @@ def read_battery(force: bool = False) -> dict[str, Any]:
         "status": "UNKNOWN",
         "health": "UNKNOWN",
     }
-    if shutil.which("termux-battery-status"):
+    if node_platform.IS_PC:
+        pc_b = node_platform.read_pc_battery()
+        data = {
+            "available": bool(pc_b.get("available")),
+            "percentage": pc_b.get("percentage"),
+            "temperature": pc_b.get("temperature"),
+            "voltage": None,
+            "plugged": str(pc_b.get("plugged") or "PLUGGED_AC"),
+            "status": str(pc_b.get("status") or "AC_POWER"),
+            "health": str(pc_b.get("health") or "GOOD"),
+            "is_desktop_ac": bool(pc_b.get("is_desktop_ac", True)),
+        }
+    elif shutil.which("termux-battery-status"):
         try:
             proc = subprocess.run(
                 ["termux-battery-status"],
@@ -391,7 +413,9 @@ def read_tailscale_ip(force: bool = False) -> str:
     if not force and _TAILSCALE_CACHE["ip"] and (now - _TAILSCALE_CACHE["ts"]) < 60.0:
         return _TAILSCALE_CACHE["ip"]
     ip = ""
-    if TAILSCALE_BIN.exists() and TAILSCALE_SOCK.exists():
+    if node_platform.IS_PC:
+        ip = node_platform.detect_tailscale_ip()
+    elif TAILSCALE_BIN.exists() and TAILSCALE_SOCK.exists():
         try:
             # Must clear PATH to avoid Android seccomp SIGSYS on faccessat2 in Go binary
             proc = subprocess.run(
@@ -786,8 +810,11 @@ def collect_runtime_snapshot(force_sensors: bool = False) -> dict[str, Any]:
         "version": APP_VERSION,
         "timestamp": time.time(),
         "node": {
-            "id": str(ps_info.get("device_id") or "SM-G781B-RFCR708JM5A"),
+            "id": str(ps_info.get("device_id") or ("pc-node" if node_platform.IS_PC else "SM-G781B-RFCR708JM5A")),
             "name": NODE_NAME,
+            "device_type": node_platform.DEVICE_TYPE,
+            "os_label": node_platform.os_summary(),
+            "is_pc": node_platform.IS_PC,
             "page_name": NODE_PAGE_NAME,
             "asset_id": NODE_ASSET_ID,
             "tailscale_ip": meta["ts_ip"],
@@ -799,6 +826,7 @@ def collect_runtime_snapshot(force_sensors: bool = False) -> dict[str, Any]:
         "hardware": {
             "battery": battery,
             "ram": ram,
+            "storage": node_platform.read_pc_storage(),
         },
         "phone_station": {
             "reachable": meta["ps_ok"],
@@ -959,9 +987,7 @@ def action_restart_stack() -> dict[str, Any]:
 
 
 def apply_wake_lock(enabled: bool) -> None:
-    cmd = "termux-wake-lock" if enabled else "termux-wake-unlock"
-    if shutil.which(cmd):
-        subprocess.run([cmd], timeout=3, check=False)
+    node_platform.set_wake_lock(enabled)
 
 
 def watchdog_loop() -> None:
@@ -1147,7 +1173,17 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]})
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "service": "station-node-control",
+                    "version": APP_VERSION,
+                    "device_type": node_platform.DEVICE_TYPE,
+                    "os_label": node_platform.os_summary(),
+                    "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+                },
+            )
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1812,9 +1848,10 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 tailscale_ip=str(body.get("tailscale_ip") or ""),
                 public_url=str(body.get("public_url") or ""),
                 ssh_host=str(body.get("ssh_host") or ""),
+                device_type=str(body.get("device_type") or "android"),
             )
             if res.get("ok"):
-                append_event("ok", f"Block 11 registered fleet node: {res['node']['name']} ({res['node']['page_name']})")
+                append_event("ok", f"Block 11 registered fleet node: {res['node']['name']} [{res['node']['device_type']}] ({res['node']['page_name']})")
             self._send_json(HTTPStatus.OK, {"result": res, "block11": block11_fleet.collect_block11_status()})
             return
         if path == "/api/v1/block11/remove-node":
@@ -1829,6 +1866,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 bio_link=str(body.get("bio_link") or ""),
                 adb_serial=str(body.get("adb_serial") or "<PHONE_ADB_IP:5555>"),
                 ssh_host=str(body.get("ssh_host") or ""),
+                device_type=str(body.get("device_type") or "android"),
             )
             self._send_json(HTTPStatus.OK, {"result": res})
             return

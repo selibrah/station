@@ -104,7 +104,7 @@
             <li><button type="button" class="block-btn" data-block="8"><span>8. Insights &amp; Telemetry</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="9"><span>9. Growth Strategist</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="10"><span>10. Safety &amp; Watchdog</span><span class="block-pill">Live</span></button></li>
-            <li><button type="button" class="block-btn" data-block="11"><span>11. Multi-Phone Fleet</span><span class="block-pill">Live</span></button></li>
+            <li><button type="button" class="block-btn" data-block="11"><span>11. Hybrid Fleet (Phone + PC)</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="12"><span>12. Flight Recorder &amp; AI Log</span><span class="block-pill">Live</span></button></li>
           </ul>
         </div>
@@ -2757,16 +2757,16 @@
           <section class="panel" aria-labelledby="b11-nodes-heading">
             <div class="panel-head">
               <div>
-                <h2 id="b11-nodes-heading">Registered Android Phone Nodes &amp; Expansion Slots</h2>
-                <span class="panel-sub" id="b11-nodes-sub">Probe every phone over Tailscale or click Provision to generate its 1-line setup command</span>
+                <h2 id="b11-nodes-heading">Hybrid Fleet — Android Phones &amp; Windows / Mac / Linux PCs</h2>
+                <span class="panel-sub" id="b11-nodes-sub">Probe every Phone &amp; PC over Tailscale or click Provision to generate its 1-line setup command</span>
               </div>
-              <button type="button" class="btn btn-sm btn-primary" id="b11-ctrl-probe">Probe All Phones</button>
+              <button type="button" class="btn btn-sm btn-primary" id="b11-ctrl-probe">Probe Entire Fleet</button>
             </div>
             <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b11-nodes-heading">
               <table class="services-table">
                 <thead>
                   <tr>
-                    <th scope="col">Phone &amp; Page</th>
+                    <th scope="col">Node &amp; Page</th>
                     <th scope="col">Tailscale / Endpoint</th>
                     <th scope="col">Status &amp; OS</th>
                     <th scope="col">150% Bio Link</th>
@@ -2778,27 +2778,36 @@
             </div>
           </section>
 
-          <!-- Split Workbench: 1-Command Provisioning Blueprint + Register New Phone -->
+          <!-- Split Workbench: 1-Command Provisioning Blueprint + Register New Phone or PC -->
           <div class="ops-grid">
             <section class="panel" aria-labelledby="b11-prov-heading">
               <div class="panel-head">
                 <div>
-                  <h2 id="b11-prov-heading">1-Command Phone Provisioner Blueprint</h2>
-                  <span class="panel-sub">Pick a Rootation persona preset to generate the exact ADB + Termux setup command</span>
+                  <h2 id="b11-prov-heading">1-Command Node Provisioner (Windows PC &amp; Android)</h2>
+                  <span class="panel-sub">Choose Windows PC, Mac/Linux PC, or Android Phone + persona preset</span>
                 </div>
-                <span class="state-chip ok">~2 min clone</span>
+                <span class="state-chip ok">~2 min setup</span>
               </div>
               <div class="tool-body">
                 <div style="display:flex;gap:6px;flex-wrap:wrap" id="b11-blueprint-pills"></div>
 
                 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
                   <div>
+                    <label class="field-label" for="b11-prov-device">Target Device OS</label>
+                    <select id="b11-prov-device" class="field-select" style="width:100%">
+                      <option value="pc_windows" selected>Windows 10/11 PC (PowerShell)</option>
+                      <option value="android">Android Phone (ADB + Termux)</option>
+                      <option value="pc_mac">macOS PC Node</option>
+                      <option value="pc_linux">Linux PC Node</option>
+                    </select>
+                  </div>
+                  <div>
                     <label class="field-label" for="b11-prov-key">Page key</label>
-                    <input id="b11-prov-key" type="text" class="auth-input" style="font-family:var(--font-mono)" value="carlos" placeholder="carlos">
+                    <input id="b11-prov-key" type="text" class="auth-input" style="font-family:var(--font-mono)" value="lupita" placeholder="lupita">
                   </div>
                   <div>
                     <label class="field-label" for="b11-prov-name">Facebook Page name</label>
-                    <input id="b11-prov-name" type="text" class="auth-input" style="font-family:var(--font-sans)" value="Carlos Rutina Real" placeholder="Carlos Rutina Real">
+                    <input id="b11-prov-name" type="text" class="auth-input" style="font-family:var(--font-sans)" value="Doña Lupita Sin Filtro" placeholder="Doña Lupita Sin Filtro">
                   </div>
                   <div>
                     <label class="field-label" for="b11-prov-asset">Meta Asset ID (optional)</label>
@@ -2806,15 +2815,15 @@
                   </div>
                   <div>
                     <label class="field-label" for="b11-prov-bio">150% Bio Link</label>
-                    <input id="b11-prov-bio" type="text" class="auth-input" style="font-family:var(--font-mono)" value="https://linktwin.co/slgfhg" placeholder="https://linktwin.co/...">
+                    <input id="b11-prov-bio" type="text" class="auth-input" style="font-family:var(--font-mono)" value="https://linktw.in/lpsneg" placeholder="https://linktwin.co/...">
                   </div>
                   <div>
-                    <label class="field-label" for="b11-prov-serial">ADB Serial or Wi-Fi IP:5555</label>
+                    <label class="field-label" for="b11-prov-serial">Android ADB IP (Android only)</label>
                     <input id="b11-prov-serial" type="text" class="auth-input" style="font-family:var(--font-mono)" value="<PHONE_ADB_IP:5555>" placeholder="192.168.100.120:5555">
                   </div>
                   <div>
-                    <label class="field-label" for="b11-prov-ssh">Termux SSH Host</label>
-                    <input id="b11-prov-ssh" type="text" class="auth-input" style="font-family:var(--font-mono)" value="rootation-carlos" placeholder="rootation-carlos">
+                    <label class="field-label" for="b11-prov-ssh">SSH Host (Android only)</label>
+                    <input id="b11-prov-ssh" type="text" class="auth-input" style="font-family:var(--font-mono)" value="rootation-phone2" placeholder="rootation-phone2">
                   </div>
                 </div>
 
@@ -2823,7 +2832,7 @@
                   <button type="button" class="btn btn-sm" id="b11-btn-copy-cmd">Copy Command</button>
                 </div>
 
-                <label class="field-label" for="b11-prov-cmd" style="margin-top:4px">Run on your Mac terminal (Station v2 repo)</label>
+                <label class="field-label" for="b11-prov-cmd" style="margin-top:4px" id="b11-prov-cmd-label">Run in PowerShell on your Windows PC (inside Station v2 folder)</label>
                 <textarea id="b11-prov-cmd" class="field-textarea mono" rows="3" readonly></textarea>
 
                 <div class="dna-obj-list" id="b11-prov-steps" style="margin-top:4px"></div>
@@ -2833,14 +2842,25 @@
             <section class="panel" aria-labelledby="b11-reg-heading">
               <div class="panel-head">
                 <div>
-                  <h2 id="b11-reg-heading">Register Provisioned Phone in Fleet</h2>
-                  <span class="panel-sub">Add a provisioned phone's Tailscale IP to probe &amp; open it from your fleet rail</span>
+                  <h2 id="b11-reg-heading">Register Phone or PC Node in Fleet</h2>
+                  <span class="panel-sub">Add a Windows PC or Android phone's Tailscale IP to monitor &amp; open it from one screen</span>
                 </div>
               </div>
               <form id="b11-register-form" class="tool-body">
-                <div>
-                  <label class="field-label" for="b11-reg-name">Phone label *</label>
-                  <input id="b11-reg-name" type="text" class="auth-input" style="font-family:var(--font-sans)" required placeholder="e.g. Galaxy A54 · Carlos">
+                <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
+                  <div>
+                    <label class="field-label" for="b11-reg-name">Node label *</label>
+                    <input id="b11-reg-name" type="text" class="auth-input" style="font-family:var(--font-sans)" required placeholder="e.g. Windows PC #1 · Doña Lupita">
+                  </div>
+                  <div>
+                    <label class="field-label" for="b11-reg-device">Device Type</label>
+                    <select id="b11-reg-device" class="field-select" style="width:100%">
+                      <option value="pc_windows" selected>Windows PC</option>
+                      <option value="android">Android Phone</option>
+                      <option value="pc_mac">Mac Node</option>
+                      <option value="pc_linux">Linux PC</option>
+                    </select>
+                  </div>
                 </div>
                 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
                   <div>

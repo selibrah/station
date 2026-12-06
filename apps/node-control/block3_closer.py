@@ -28,6 +28,7 @@ from typing import Any
 
 import block2_ai
 import buyer_memory
+import node_platform
 import pages_registry
 
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
@@ -277,16 +278,17 @@ def select_auto_candidates(
 
 
 def _is_phone_busy_with_chrome_or_locked() -> tuple[bool, str]:
-    if block2_ai.get_flow_job().get("running"):
+    # On PC, Desktop Brave (:9222) and Desktop Chrome (:9223) run in PARALLEL — never block DMs while Flow runs!
+    if node_platform.IS_ANDROID and block2_ai.get_flow_job().get("running"):
         return True, "Google Flow video generation running"
     ok, _, _, ping = _http_json("GET", f"{PHONE_STATION_URL}/ping", timeout=3.0)
     if not ok or not isinstance(ping, dict):
-        return True, "Phone Station unreachable"
+        return True, "Station Bridge unreachable"
     if not ping.get("a11y_connected"):
-        return True, "Accessibility bridge disconnected"
+        return True, "Browser bridge disconnected"
     if ping.get("device_locked") or not ping.get("screen_interactive", True):
-        return True, "Phone screen locked/asleep"
-    if (ping.get("foreground_pkg") or "") == "com.android.chrome":
+        return True, "Device screen locked/asleep"
+    if node_platform.IS_ANDROID and (ping.get("foreground_pkg") or "") == "com.android.chrome":
         return True, "User active in Chrome / Google Flow"
     return False, ""
 
