@@ -98,16 +98,29 @@ object SafetyPolicy {
         if (raw.isNullOrEmpty()) return RedactionResult("", 0)
         if (isPassword) return RedactionResult("[REDACTED_PWD]", 1)
 
+        // Turbo fast-path: skip regex engines entirely on ~95% of UI labels with <4 digits
+        var digitCount = 0
+        for (i in 0 until raw.length) {
+            val ch = raw[i]
+            if (ch in '0'..'9') {
+                digitCount++
+                if (digitCount >= 13) break
+            }
+        }
+        if (digitCount < 4) return RedactionResult(raw, 0)
+
         var out = raw
         var count = 0
 
-        out = CARD_CANDIDATE_REGEX.replace(out) { m ->
-            val digits = m.value.filter { it.isDigit() }
-            if (isLuhnValid(digits)) {
-                count += 1
-                "[REDACTED_CARD]"
-            } else {
-                m.value
+        if (digitCount >= 13) {
+            out = CARD_CANDIDATE_REGEX.replace(out) { m ->
+                val digits = m.value.filter { it.isDigit() }
+                if (isLuhnValid(digits)) {
+                    count += 1
+                    "[REDACTED_CARD]"
+                } else {
+                    m.value
+                }
             }
         }
 

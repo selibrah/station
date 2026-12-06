@@ -144,13 +144,21 @@ function checkAndTouchPhoneLease(owner, mutating, force = false) {
   };
 }
 
+let wireBytesApprox = (() => {
+  try { return fs.existsSync(WIRE_LOG_PATH) ? fs.statSync(WIRE_LOG_PATH).size : 0; } catch { return 0; }
+})();
+
 function logWire(entry) {
-  try {
-    if (fs.existsSync(WIRE_LOG_PATH) && fs.statSync(WIRE_LOG_PATH).size > MAX_WIRE_LOG_BYTES) {
-      fs.renameSync(WIRE_LOG_PATH, WIRE_LOG_PATH + ".1");
-    }
-    fs.appendFileSync(WIRE_LOG_PATH, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n");
-  } catch {}
+  const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n";
+  wireBytesApprox += line.length;
+  if (wireBytesApprox > MAX_WIRE_LOG_BYTES) {
+    wireBytesApprox = line.length;
+    fs.rename(WIRE_LOG_PATH, WIRE_LOG_PATH + ".1", () => {
+      fs.appendFile(WIRE_LOG_PATH, line, () => {});
+    });
+    return;
+  }
+  fs.appendFile(WIRE_LOG_PATH, line, () => {});
 }
 
 function getPublicOrigin(req) {
@@ -266,6 +274,7 @@ function attachDeviceWebSocket(req, socket) {
     .update(wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
     .digest("base64");
 
+  socket.setNoDelay(true);
   socket.write(
     "HTTP/1.1 101 Switching Protocols\r\n" +
       "Upgrade: websocket\r\n" +
@@ -457,22 +466,25 @@ const TOOLS = [
   {
     name: "phone_open_deep_link",
     description:
-      "Intent/Deep-Link First launcher: jump straight into target flows (0 UI clicks!) using verified presets ('flights' pre-fills Google Flights in Chrome with origin/destination/date, 'ryanair', 'glovo', 'maps', 'url') or an explicit package/url. Enforces archived-stub & banking denylist checks.",
+      "TURBO 0-click launcher: jump straight into apps/flows using presets ('youtube_search', 'youtube', 'whatsapp', 'oncf', 'spotify_search', 'flights', 'ryanair', 'glovo', 'maps', 'url') or package/url. Automatically returns the settled @e1..@eN screen snapshot in the SAME response (no extra phone_snapshot needed!).",
     annotations: { title: "Open Phone App / Deep Link", readOnlyHint: false },
     inputSchema: {
       type: "object",
       properties: {
         preset: {
           type: "string",
-          enum: ["flights", "ryanair", "glovo", "maps", "url"],
-          description: "Fast deep-link preset (prefer 'flights' for flight search!).",
+          enum: ["youtube_search", "youtube", "whatsapp", "oncf", "spotify_search", "flights", "ryanair", "glovo", "maps", "url"],
+          description: "Fast 0-click deep-link preset.",
         },
-        origin: { type: "string", description: "Departure city/airport for preset='flights' (e.g. 'Casablanca' or 'CMN')." },
-        destination: { type: "string", description: "Arrival city/airport for preset='flights' (e.g. 'Paris' or 'ORY')." },
-        date: { type: "string", description: "Optional travel date for preset='flights' (e.g. 'Friday' or '2026-12-11')." },
-        query: { type: "string", description: "Search query for preset='maps'." },
+        query: { type: "string", description: "Search query for youtube_search / spotify_search / maps." },
+        phone: { type: "string", description: "Phone number with country code for preset='whatsapp'." },
+        text: { type: "string", description: "Pre-filled draft text for preset='whatsapp'." },
+        origin: { type: "string", description: "Departure city/airport for preset='flights'." },
+        destination: { type: "string", description: "Arrival city/airport for preset='flights'." },
+        date: { type: "string", description: "Optional travel date for preset='flights'." },
         url: { type: "string", description: "Direct http(s) or deep-link URL." },
         package: { type: "string", description: "Explicit Android package name when not using preset." },
+        include_snapshot: { type: "boolean", description: "Auto-return settled screen snapshot (default: true)." },
         task_allowed_packages: {
           type: "array",
           items: { type: "string" },
@@ -485,21 +497,28 @@ const TOOLS = [
   {
     name: "phone_snapshot",
     description:
-      "Capture the current Android screen as a compact @e1..@eN interactive element map (~90% fewer tokens than XML) with SHA-256 screen_hash, stuck-loop counter, Samsung Edge Panels filtered out, and local PII/password/card/OTP redaction.",
+      "Capture the current Android screen as a compact @e1..@eN map (<1ms if screen unchanged). Note: phone_act, phone_open_deep_link, and phone_batch ALREADY return the updated snapshot automatically, so only call this to inspect the initial screen.",
     annotations: { title: "Snapshot Phone Screen", readOnlyHint: true },
-    inputSchema: { type: "object", properties: {} },
+    inputSchema: {
+      type: "object",
+      properties: {
+        force: { type: "boolean", description: "Bypass instant unchanged-screen cache." },
+      },
+    },
   },
   {
     name: "phone_act",
     description:
-      "Perform a UI action on the phone screen using @eN refs from phone_snapshot: 'tap', 'type', 'scroll' (down/up), 'back', 'home', 'recents', or 'open_app'. Protected by out-of-LLM policy gate: irreversible Pay/Confirm/Transfer actions trigger native Android BiometricPrompt (fingerprint) confirmation.",
+      "Perform a UI action ('tap', 'type', 'scroll' down/up/left/right, 'back', 'home', 'recents', 'open_app') AND automatically return the settled @e1..@eN snapshot in the SAME response (no extra phone_snapshot call needed!). Target supports '@e5', '@focused' (for typing directly into focused input), 'text:Label', or 'id:resource_id'. Pass submit=true on 'type' to press keyboard Search/Enter immediately.",
     annotations: { title: "Act on Phone Screen", readOnlyHint: false },
     inputSchema: {
       type: "object",
       properties: {
         action: { type: "string", enum: ["tap", "type", "scroll", "back", "home", "recents", "open_app"] },
-        target: { type: "string", description: "Snapshot ref like '@e5' (required for tap/type)." },
-        value: { type: "string", description: "Text for 'type', or 'down'/'up' for 'scroll'." },
+        target: { type: "string", description: "Target selector: '@e5', '@focused', 'text:Search', or 'id:search_edit_text'." },
+        value: { type: "string", description: "Text for 'type', or 'down'/'up'/'left'/'right' for 'scroll'." },
+        submit: { type: "boolean", description: "On 'type', immediately trigger IME Enter/Search action (saves a click!)." },
+        include_snapshot: { type: "boolean", description: "Auto-return settled screen snapshot (default: true)." },
         package: { type: "string", description: "Target package when action='open_app'." },
         url: { type: "string", description: "Optional deep link URL when action='open_app'." },
         task_allowed_packages: {
@@ -513,9 +532,50 @@ const TOOLS = [
     },
   },
   {
+    name: "phone_batch",
+    description:
+      "TURBO multi-step macro executor (5x-10x faster!): run up to 12 sequential actions directly on the phone in ONE single round-trip (open_preset, open_app, wait_for, tap, type with submit=true, scroll, back, home, volume, sleep) and return the final settled @e1..@eN snapshot. Use this whenever a task has 2+ predictable steps (e.g. search YouTube + tap result + set volume, or tap search + type + submit). Every step enforces full SafetyPolicy & BiometricPrompt gates.",
+    annotations: { title: "Phone Turbo Batch Macro", readOnlyHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        steps: {
+          type: "array",
+          description: "Ordered list of up to 12 step objects, e.g. [{action:'open_preset',preset:'youtube_search',query:'Adele'}, {action:'wait_for',text:'Adele'}, {action:'tap',target:'text:Someone Like You'}, {action:'volume',stream:'media',percent:80}].",
+          items: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["open_preset", "open_app", "wait_for", "tap", "type", "scroll", "back", "home", "recents", "volume", "sleep"] },
+              preset: { type: "string" },
+              query: { type: "string" },
+              package: { type: "string" },
+              url: { type: "string" },
+              target: { type: "string", description: "'@e5', '@focused', 'text:Label', or 'id:res_id'." },
+              value: { type: "string" },
+              submit: { type: "boolean" },
+              text: { type: "string", description: "Text to wait for (wait_for) or WhatsApp draft." },
+              id: { type: "string", description: "Resource ID to wait for (wait_for)." },
+              timeout_ms: { type: "number", description: "Timeout for wait_for (default 2500, max 6000)." },
+              stream: { type: "string" },
+              percent: { type: "number" },
+              delta: { type: "number" },
+              mute: { type: "boolean" },
+              ms: { type: "number" },
+            },
+            required: ["action"],
+          },
+        },
+        include_snapshot: { type: "boolean", description: "Auto-return final settled screen snapshot (default: true)." },
+        task_allowed_packages: { type: "array", items: { type: "string" } },
+        force: { type: "boolean" },
+      },
+      required: ["steps"],
+    },
+  },
+  {
     name: "phone_screenshot",
     description:
-      "Capture a downscaled 540px-wide JPEG screenshot of the current phone screen as a native MCP image block (enforces Android 13 1.15s cooldown and refuses banking/denylisted apps).",
+      "Capture a fast 480px-wide JPEG screenshot of the current phone screen as a native MCP image block (enforces 0.9s cooldown and refuses banking/denylisted apps).",
     annotations: { title: "Screenshot Phone Screen", readOnlyHint: true },
     inputSchema: { type: "object", properties: {} },
   },
@@ -586,6 +646,14 @@ function toolText(objOrStr, isError = false) {
   };
 }
 
+function formatCompactAction(res) {
+  if (!res || !res.snapshot_text) return res;
+  const head = res.action === "batch"
+    ? `${res.ok ? "OK" : "ERR"} batch ${res.completed_steps}/${res.total_steps} (${res.total_latency_ms}ms)${res.error ? ` — ${res.error}` : ""}`
+    : `${res.ok ? "OK" : "ERR"} ${res.action || "act"}${res.data?.ref ? ` @${res.data.ref.replace(/^@/, "")}` : ""}${res.package ? ` [${res.package}]` : ""} (${res.latency_ms ?? 0}ms, snap=${res.snapshot_latency_ms ?? 0}ms)`;
+  return `${head}\n\n${res.snapshot_text}\n[meta: hash=${res.screen_hash} stuck=${res.stuck} checkout=${res.is_checkout_screen}]`;
+}
+
 async function dispatchTool(name, args, callerId) {
   try {
     if (name === "phone_status") {
@@ -612,10 +680,10 @@ async function dispatchTool(name, args, callerId) {
     }
 
     if (name === "phone_snapshot") {
-      const res = await callPhoneRpc("snapshot", {}, 15_000);
+      const res = await callPhoneRpc("snapshot", { force: Boolean(args?.force) }, 15_000);
       if (res.ok && res.snapshot_text) {
         return toolText(
-          `${res.snapshot_text}\n\n[meta: latency=${res.latency_ms}ms hash=${res.screen_hash} stuck=${res.stuck} checkout=${res.is_checkout_screen} redacted=${res.redacted_count}]`,
+          `${res.snapshot_text}\n[meta: latency=${res.latency_ms}ms hash=${res.screen_hash} stuck=${res.stuck} checkout=${res.is_checkout_screen} redacted=${res.redacted_count}]`,
           false
         );
       }
@@ -648,19 +716,33 @@ async function dispatchTool(name, args, callerId) {
       const res = args.preset
         ? await callPhoneRpc("deep_link", args, 15_000)
         : await callPhoneRpc("act", { action: "open_app", ...args }, 15_000);
-      return toolText(res, !res.ok);
+      return toolText(formatCompactAction(res), !res.ok);
     }
 
     if (name === "phone_act") {
       const lc = checkAndTouchPhoneLease(callerId, true, Boolean(args.force));
       if (!lc.ok) return toolText({ ok: false, error: lc.error }, true);
       const res = await callPhoneRpc("act", args, 50_000);
-      return toolText(res, !res.ok);
+      return toolText(formatCompactAction(res), !res.ok);
+    }
+
+    if (name === "phone_batch") {
+      const lc = checkAndTouchPhoneLease(callerId, true, Boolean(args.force));
+      if (!lc.ok) return toolText({ ok: false, error: lc.error }, true);
+      const res = await callPhoneRpc("batch", args, 60_000);
+      return toolText(formatCompactAction(res), !res.ok);
     }
 
     if (name === "phone_volume") {
       const res = await callPhoneRpc("volume", args || {}, 10_000);
-      return toolText(res, !res.ok);
+      if (res.ok) {
+        const s = res.streams || {};
+        return toolText(
+          `OK ${res.action} ${res.stream}=${res.percent}% (${res.level}/${res.max}${res.muted ? ", muted" : ""}) | media=${s.media?.percent}% ring=${s.ring?.percent}% alarm=${s.alarm?.percent}%`,
+          false
+        );
+      }
+      return toolText(res, true);
     }
 
     if (name === "phone_ota_update") {
@@ -717,9 +799,9 @@ async function handleMcpRpc(msg, sessionId, principalId) {
       result: {
         protocolVersion: negotiated,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "Phone Station v2", version: "0.3.1" },
+        serverInfo: { name: "Phone Station v2", version: "0.4.0-turbo" },
         instructions:
-          "Phone Station drives the user's real Android phone (Samsung Galaxy S20 FE 5G) and optionally companion Mac Desktop Chrome (Station v0.5.0). Workflow: 1) Prefer phone_open_deep_link (e.g. preset='flights' with origin/destination/date, or 'glovo'/'ryanair') over clicking through home screens. 2) Call phone_snapshot for compact @e1..@eN refs and phone_act to tap/type/scroll. Always pass task_allowed_packages for prompt-injection containment. 3) Irreversible Pay/Confirm/Transfer actions are hardware-gated by Android BiometricPrompt; never bypass CAPTCHAs or financial denylists.",
+          "Phone Station Turbo drives the user's Samsung Galaxy S20 FE 5G at maximum speed. SPEED RULES: 1) Always prefer phone_batch to execute 2-12 steps in ONE round-trip (e.g. open_preset youtube_search -> wait_for -> tap text:... -> volume). 2) Use phone_open_deep_link presets (youtube_search, whatsapp, oncf, spotify_search, flights, maps, url) for 0-click jumps. 3) phone_act, phone_open_deep_link, and phone_batch AUTOMATICALLY return the updated @e1..@eN snapshot — NEVER call phone_snapshot right after them! 4) Use target='@focused' + submit=true on type to search without extra clicks, and phone_volume for instant AudioManager volume control. 5) Always stop before final payment/OTP/CAPTCHA.",
       },
     };
   }
@@ -786,7 +868,7 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       service: "Phone Station MCP Gateway",
-      version: "0.3.1",
+      version: "0.4.0-turbo",
       mcp_url: `${publicBase}/mcp`,
       ws_url: `${publicBase.replace(/^http/, "ws")}/ws/device`,
       ota_ready: ota.exists,
@@ -1176,6 +1258,10 @@ process.on("SIGTERM", () => {
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
 });
+
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 70_000;
+server.on("connection", (sock) => sock.setNoDelay(true));
 
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`Phone Station v2 MCP Gateway listening on http://127.0.0.1:${PORT}`);

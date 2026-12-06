@@ -110,4 +110,17 @@ class SafetyPolicyTest {
         assertFalse(OtaUpdater.isAllowedOtaUrl("https://evil.example.com/app.apk", gw))
         assertTrue(OtaUpdater.isAllowedOtaUrl("http://127.0.0.1:19829/ota/latest.apk", "ws://127.0.0.1:19829/ws/device"))
     }
+
+    @Test
+    fun smartTargetResolverPrefersInnermostClickableMatch() {
+        val r = android.graphics.Rect(0, 0, 100, 50)
+        val elements = listOf(
+            CapturedElement("e1", "button", "CASA VOYAGEURS", "outer", r, clickable = true, editable = false, scrollable = false, focused = false, password = false, unlabeledClickable = false),
+            CapturedElement("e2", "button", "CASA VOYAGEURS", "inner_btn", r, clickable = true, editable = false, scrollable = false, focused = false, password = false, unlabeledClickable = false),
+            CapturedElement("e3", "input", "Search YouTube", "search_edit_text", r, clickable = true, editable = true, scrollable = false, focused = false, password = false, unlabeledClickable = false)
+        )
+        assertEquals("e2", StationAccessibilityService.matchElement(elements, "text:casa voyageurs")?.ref)
+        assertEquals("e3", StationAccessibilityService.matchElement(elements, "id:search_edit_text")?.ref)
+        assertEquals("e1", StationAccessibilityService.matchElement(elements, "@e1")?.ref)
+    }
 }

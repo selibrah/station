@@ -20,10 +20,19 @@ echo "[1/3] Running unit tests & building APK..."
 echo "[2/3] Connecting wireless ADB to ${PHONE_IP}:${PHONE_PORT}..."
 adb connect "${PHONE_IP}:${PHONE_PORT}" >/dev/null
 
-echo "[3/3] Streaming APK install wirelessly..."
+echo "[3/4] Streaming APK install wirelessly..."
 adb -s "${PHONE_IP}:${PHONE_PORT}" install -r "$APK"
 
-sleep 2
-echo "Gateway status:"
-curl -s http://127.0.0.1:19829/health
+echo "[4/4] Syncing standalone MCP gateway to S20 FE Termux..."
+scp -o ConnectTimeout=6 "$REPO_ROOT/mobile/mcp-gateway/server.mjs" jazolino-s20fe:~/phone-station/server.mjs
+ssh -o ConnectTimeout=6 jazolino-s20fe '
+  pkill -f "[n]ode.*phone-station/server\.mjs" || true
+  sleep 0.5
+  nohup ~/phone-station/run-gateway.sh >> ~/phone-station/gateway.log 2>&1 < /dev/null &
+  echo $! > ~/phone-station/gateway.pid
+'
+
+sleep 2.5
+echo "Standalone Phone Gateway status:"
+curl -s https://jazolino-pocket.taile2f93c.ts.net/phone-station/health
 echo ""

@@ -56,16 +56,13 @@ class LocalHttpServer(
         val (_, json) = when (cmd) {
             "ping", "status" -> buildPing()
             "apps" -> 200 to listApps(params.optString("filter", ""))
-            "snapshot" -> handleSnapshot()
+            "snapshot" -> handleSnapshot(params)
             "screenshot" -> handleScreenshot()
             "act" -> handleAct(params)
+            "batch" -> handleBatch(params)
             "volume" -> VolumeController.handleVolume(context, params)
             "ota_update" -> OtaUpdater.startUpdate(context, wsClient, params)
-            "deep_link", "open_preset" -> {
-                val preset = params.optString("preset", "")
-                val allowed = parseAllowedPackages(params)
-                DeepLinkRouter.openPreset(context, preset, params, allowed)
-            }
+            "deep_link", "open_preset" -> handleDeepLink(params)
             "stop" -> handleStop()
             else -> 400 to JSONObject().put("ok", false).put("error", "Unknown RPC cmd '$cmd'")
         }
@@ -133,14 +130,14 @@ class LocalHttpServer(
                 .put("ws_connecting", true)
         }
 
-        if (method == "GET" && path == "/snapshot") return handleSnapshot()
+        if (method == "GET" && path == "/snapshot") return handleSnapshot(JSONObject())
         if (method == "GET" && path == "/screenshot") return handleScreenshot()
 
         if (method == "POST" && path == "/deep_link") {
             val req = try { JSONObject(bodyStr.ifBlank { "{}" }) } catch (_: Exception) {
                 return 400 to JSONObject().put("ok", false).put("error", "Invalid JSON")
             }
-            return DeepLinkRouter.openPreset(context, req.optString("preset", ""), req, parseAllowedPackages(req))
+            return handleDeepLink(req)
         }
 
         if (method == "POST" && path == "/act") {
@@ -148,6 +145,13 @@ class LocalHttpServer(
                 return 400 to JSONObject().put("ok", false).put("error", "Invalid JSON")
             }
             return handleAct(req)
+        }
+
+        if (method == "POST" && path == "/batch") {
+            val req = try { JSONObject(bodyStr.ifBlank { "{}" }) } catch (_: Exception) {
+                return 400 to JSONObject().put("ok", false).put("error", "Invalid JSON")
+            }
+            return handleBatch(req)
         }
 
         if ((method == "GET" || method == "POST") && path == "/volume") {
@@ -206,15 +210,44 @@ class LocalHttpServer(
         return 200 to JSONObject().put("ok", true).put("aborted", true).put("kill_generation", gen)
     }
 
-    private fun handleSnapshot(): Pair<Int, JSONObject> {
+    private fun handleSnapshot(req: JSONObject): Pair<Int, JSONObject> {
         val svc = StationAccessibilityService.instance.get()
             ?: return 503 to JSONObject().put("ok", false).put("error_code", "ERR_A11Y_DISCONNECTED").put("error", "StationAccessibilityService is not enabled/bound.")
-        val snap = svc.captureSnapshot()
+        val force = req.optBoolean("force", false)
+        val snap = svc.captureSnapshot(forceRefresh = force)
         val json = snap.toJson().apply {
             put("stuck_count", svc.stuckCount())
             put("stuck", svc.stuckCount() >= 2)
         }
         return (if (snap.ok) 200 else 422) to json
+    }
+
+    private fun handleDeepLink(req: JSONObject): Pair<Int, JSONObject> {
+        val svc = StationAccessibilityService.instance.get()
+        val beforeSeq = svc?.currentUiSeq() ?: 0L
+        val preset = req.optString("preset", "")
+        val allowed = parseAllowedPackages(req)
+        val (status, res) = if (preset.isNotEmpty()) {
+            DeepLinkRouter.openPreset(context, preset, req, allowed)
+        } else {
+            DeepLinkRouter.openAppOrDeepLink(context, req.optString("package", ""), req.optString("url", ""), allowed)
+        }
+        if (res.optBoolean("ok", false) && req.optBoolean("include_snapshot", true) && svc != null) {
+            svc.attachSettledSnapshot(res, beforeSeq, maxWaitMs = 900L, settleMs = 120L)
+        }
+        return status to res
+    }
+
+    private fun handleBatch(req: JSONObject): Pair<Int, JSONObject> {
+        val svc = StationAccessibilityService.instance.get()
+            ?: return 503 to JSONObject().put("ok", false).put("error_code", "ERR_A11Y_DISCONNECTED").put("error", "StationAccessibilityService is not enabled/bound.")
+        val steps = req.optJSONArray("steps")
+            ?: return 400 to JSONObject().put("ok", false).put("error", "Missing 'steps' array")
+        val allowed = parseAllowedPackages(req)
+        val interactiveBio = req.optBoolean("interactive_biometric", true)
+        val includeSnap = req.optBoolean("include_snapshot", true)
+        val res = svc.performBatch(steps, allowed, interactiveBio, includeSnap)
+        return (if (res.optBoolean("ok", false)) 200 else 422) to res
     }
 
     private fun handleScreenshot(): Pair<Int, JSONObject> {
@@ -229,18 +262,25 @@ class LocalHttpServer(
             ?: return 503 to JSONObject().put("ok", false).put("error_code", "ERR_A11Y_DISCONNECTED").put("error", "StationAccessibilityService is not enabled/bound.")
         val action = req.optString("action", "")
         val allowed = parseAllowedPackages(req)
+        val includeSnap = req.optBoolean("include_snapshot", true)
         if (action.equals("open_app", true)) {
-            return DeepLinkRouter.openAppOrDeepLink(
+            val beforeSeq = svc.currentUiSeq()
+            val (code, res) = DeepLinkRouter.openAppOrDeepLink(
                 context = context,
                 pkg = req.optString("package", ""),
                 deepLink = req.optString("url", ""),
                 taskAllowedPackages = allowed
             )
+            if (res.optBoolean("ok", false) && includeSnap) {
+                svc.attachSettledSnapshot(res, beforeSeq, maxWaitMs = 900L, settleMs = 120L)
+            }
+            return code to res
         }
         val target = req.optString("target", "").takeIf { it.isNotEmpty() }
         val value = req.optString("value", "").takeIf { it.isNotEmpty() }
         val interactiveBio = req.optBoolean("interactive_biometric", true)
-        val res = svc.performAction(action, target, value, allowed, interactiveBio)
+        val submit = req.optBoolean("submit", false)
+        val res = svc.performAction(action, target, value, allowed, interactiveBio, submit, includeSnap)
         val status = when {
             res.optBoolean("ok") -> 200
             res.optString("verdict") in setOf("REQUIRE_BIOMETRIC", "DENY", "USER_DENIED_BIOMETRIC") -> 403

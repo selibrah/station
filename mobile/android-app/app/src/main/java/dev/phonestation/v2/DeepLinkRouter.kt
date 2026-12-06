@@ -122,7 +122,35 @@ object DeepLinkRouter {
                 val q = params.optString("query", "").trim()
                 openAppOrDeepLink(context, "", "geo:0,0?q=${enc(q)}", taskAllowedPackages)
             }
-            "url", "web" -> {
+            "youtube", "youtube_search" -> {
+                val q = params.optString("query", "").trim()
+                val rawUrl = params.optString("url", "").trim()
+                val targetUrl = when {
+                    rawUrl.isNotEmpty() -> rawUrl
+                    q.isNotEmpty() -> "https://www.youtube.com/results?search_query=${enc(q)}"
+                    else -> ""
+                }
+                openAppOrDeepLink(context, "com.google.android.youtube", targetUrl, taskAllowedPackages)
+            }
+            "whatsapp" -> {
+                val phone = params.optString("phone", "").filter { it.isDigit() }
+                val text = params.optString("text", "").trim()
+                val url = when {
+                    phone.isNotEmpty() && text.isNotEmpty() -> "https://wa.me/$phone?text=${enc(text)}"
+                    phone.isNotEmpty() -> "https://wa.me/$phone"
+                    else -> ""
+                }
+                openAppOrDeepLink(context, "com.whatsapp", url, taskAllowedPackages)
+            }
+            "oncf" -> {
+                openAppOrDeepLink(context, "com.android.chrome", "https://www.oncf-voyages.ma/", taskAllowedPackages)
+            }
+            "spotify", "spotify_search" -> {
+                val q = params.optString("query", "").trim()
+                val url = if (q.isNotEmpty()) "spotify:search:${enc(q)}" else ""
+                openAppOrDeepLink(context, "com.spotify.music", url, taskAllowedPackages)
+            }
+            "url", "web", "chrome" -> {
                 val url = params.optString("url", "").trim()
                 if (!url.startsWith("http://") && !url.startsWith("https://")) {
                     return 400 to JSONObject().put("ok", false).put("error", "Preset 'url' requires http(s):// URL")
@@ -131,7 +159,7 @@ object DeepLinkRouter {
             }
             else -> 400 to JSONObject()
                 .put("ok", false)
-                .put("error", "Unknown preset '$preset'. Supported: flights, ryanair, glovo, maps, url.")
+                .put("error", "Unknown preset '$preset'. Supported: youtube_search, youtube, whatsapp, oncf, spotify_search, flights, ryanair, glovo, maps, url.")
         }
     }
 }

@@ -76,15 +76,17 @@ data class SnapshotResult(
 
 object TreeCompressor {
 
-    private const val MAX_ELEMENTS = 140
-    private const val MAX_DEPTH = 32
+    private const val DEFAULT_MAX_ELEMENTS = 85
+    private const val MAX_DEPTH = 28
+    private val MULTI_WS_REGEX = Regex("\\s+")
 
     fun compress(
         windows: List<AccessibilityWindowInfo>,
         activeRoot: AccessibilityNodeInfo?,
         screenWidth: Int,
         screenHeight: Int,
-        startNanos: Long
+        startNanos: Long,
+        maxElements: Int = DEFAULT_MAX_ELEMENTS
     ): SnapshotResult {
         val roots = mutableListOf<AccessibilityNodeInfo>()
         var primaryPkg = ""
@@ -94,11 +96,15 @@ object TreeCompressor {
             primaryPkg = activePkg
         }
 
-        // Prefer application + system dialog windows; skip Edge panels, own overlay, status/nav bars
+        // Fast window selection: prefer activeRoot + active/focused application windows (avoids walking occluded background layers)
+        if (activeRoot != null && !SafetyPolicy.isIgnoredOverlay(activePkg)) {
+            roots.add(activeRoot)
+        }
         for (w in windows) {
             if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION &&
                 w.type != AccessibilityWindowInfo.TYPE_SYSTEM
             ) continue
+            if (roots.isNotEmpty() && !w.isActive && !w.isFocused) continue
             val r = w.root ?: continue
             val pkg = r.packageName?.toString() ?: ""
             if (SafetyPolicy.isIgnoredOverlay(pkg)) continue
@@ -106,10 +112,9 @@ object TreeCompressor {
             if (primaryPkg.isEmpty() && pkg.isNotEmpty()) {
                 primaryPkg = pkg
             }
-            roots.add(r)
-        }
-        if (roots.isEmpty() && activeRoot != null && !SafetyPolicy.isIgnoredOverlay(activePkg)) {
-            roots.add(activeRoot)
+            if (roots.none { it == r }) {
+                roots.add(r)
+            }
         }
 
         if (SafetyPolicy.isDenylistedPackage(primaryPkg)) {
@@ -139,14 +144,27 @@ object TreeCompressor {
         var clickableCount = 0
         var unlabeledClickable = 0
         var redactedTotal = 0
-        val seenBoundsLabel = HashSet<String>()
+        val seenBoundsLabel = HashMap<String, Int>()
         val interactiveCentersLabel = HashSet<String>()
 
-        fun clean(s: String?, max: Int = 110): String =
-            (s ?: "").replace(Regex("\\s+"), " ").trim().take(max)
+        fun clean(s: String?, max: Int = 110): String {
+            if (s.isNullOrEmpty()) return ""
+            val trimmed = s.trim()
+            if (trimmed.isEmpty()) return ""
+            var needsCollapse = false
+            for (i in 0 until trimmed.length) {
+                val c = trimmed[i]
+                if (c == '\n' || c == '\r' || c == '\t' || (c == ' ' && i + 1 < trimmed.length && trimmed[i + 1] == ' ')) {
+                    needsCollapse = true
+                    break
+                }
+            }
+            val out = if (needsCollapse) MULTI_WS_REGEX.replace(trimmed, " ") else trimmed
+            return if (out.length > max) out.substring(0, max) else out
+        }
 
         fun collectDescendantText(node: AccessibilityNodeInfo, depth: Int = 0): String {
-            if (depth > 4) return ""
+            if (depth > 3) return ""
             val sb = StringBuilder()
             val ownTxt = node.text?.toString()
             val ownDesc = node.contentDescription?.toString()
@@ -156,16 +174,17 @@ object TreeCompressor {
                 redactedTotal += red.count
                 sb.append(clean(red.text, 80))
             }
-            for (i in 0 until node.childCount) {
+            val lim = node.childCount.coerceAtMost(10)
+            for (i in 0 until lim) {
                 val ch = node.getChild(i) ?: continue
                 val sub = collectDescendantText(ch, depth + 1)
                 if (sub.isNotEmpty()) {
                     if (sb.isNotEmpty()) sb.append(" · ")
                     sb.append(sub)
                 }
-                if (sb.length >= 110) break
+                if (sb.length >= 100) break
             }
-            return sb.toString().take(110)
+            return sb.toString().take(100)
         }
 
         fun roleOf(node: AccessibilityNodeInfo): String {
@@ -186,7 +205,7 @@ object TreeCompressor {
         }
 
         fun walk(node: AccessibilityNodeInfo, depth: Int) {
-            if (depth > MAX_DEPTH || elements.size >= MAX_ELEMENTS) return
+            if (depth > MAX_DEPTH || elements.size >= maxElements) return
             rawNodes += 1
             if (!node.isVisibleToUser) return
 
@@ -238,15 +257,21 @@ object TreeCompressor {
                 // Skip redundant non-interactive child text already represented by its parent button at same center
                 val redundantChildText = !interactive && label.isNotEmpty() && centerKey in interactiveCentersLabel
 
-                if (!redundantChildText && seenBoundsLabel.add(dedupKey)) {
-                    if (isClickable) {
-                        clickableCount += 1
-                        if (label.isEmpty()) unlabeledClickable += 1
-                    }
-                    if (interactive && label.isNotEmpty()) {
-                        interactiveCentersLabel.add(centerKey)
-                    }
-                    if (interactive || label.length >= 2) {
+                val prevIdx = seenBoundsLabel[dedupKey]
+                if (!redundantChildText && (prevIdx == null || interactive)) {
+                    if (prevIdx != null && interactive) {
+                        // Replace outer wrapper with deeper/innermost interactive node (fixes Ant Design/React nested buttons)
+                        val old = elements[prevIdx]
+                        val updated = old.copy(resourceId = resId.ifEmpty { old.resourceId }, editable = isEditable || old.editable)
+                        elements[prevIdx] = updated
+                    } else if (interactive || label.length >= 2) {
+                        if (isClickable) {
+                            clickableCount += 1
+                            if (label.isEmpty()) unlabeledClickable += 1
+                        }
+                        if (interactive && label.isNotEmpty()) {
+                            interactiveCentersLabel.add(centerKey)
+                        }
                         val ref = "e${elements.size + 1}"
                         val el = CapturedElement(
                             ref = ref,
@@ -261,6 +286,7 @@ object TreeCompressor {
                             password = isPwd,
                             unlabeledClickable = isClickable && label.isEmpty()
                         )
+                        seenBoundsLabel[dedupKey] = elements.size
                         elements.add(el)
 
                         val flags = buildList {
@@ -278,8 +304,9 @@ object TreeCompressor {
                 }
             }
 
-            for (i in 0 until node.childCount) {
-                if (elements.size >= MAX_ELEMENTS) break
+            val childCount = node.childCount
+            for (i in 0 until childCount) {
+                if (elements.size >= maxElements) break
                 val child = node.getChild(i) ?: continue
                 walk(child, depth + 1)
             }
