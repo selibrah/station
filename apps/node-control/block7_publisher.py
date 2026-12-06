@@ -61,6 +61,7 @@ DEFAULT_CFG: dict[str, Any] = {
 }
 
 _PUB_LOCK = threading.Lock()
+_SCHED_LOCK = threading.RLock()
 _PUB_JOB: dict[str, Any] = {
     "running": False,
     "state": "idle",
@@ -93,7 +94,24 @@ def _http_json(method: str, url: str, body: dict[str, Any] | None = None, timeou
 
 
 def init_publish_db(db_path: Path | None = None) -> sqlite3.Connection:
-    conn = block3_closer.init_db(db_path)
+    p = db_path or block3_closer.STATE_DB
+    p.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(p), timeout=30.0)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=10000;")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS brave_sends (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts REAL NOT NULL,
+            kind TEXT NOT NULL,
+            asset_id TEXT NOT NULL,
+            buyer_name TEXT NOT NULL,
+            reply_text TEXT NOT NULL,
+            verified INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS published_reels (
@@ -297,23 +315,25 @@ def next_us_prime_slots(now_ts: float | None = None) -> list[dict[str, Any]]:
 
 
 def load_schedule(sched_file: Path | None = None) -> list[dict[str, Any]]:
-    p = sched_file or SCHEDULE_FILE
-    try:
-        if p.exists():
-            raw = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(raw, list):
-                return raw
-    except Exception:
-        pass
-    return []
+    with _SCHED_LOCK:
+        p = sched_file or SCHEDULE_FILE
+        try:
+            if p.exists():
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    return raw
+        except Exception:
+            pass
+        return []
 
 
 def save_schedule(items: list[dict[str, Any]], sched_file: Path | None = None) -> None:
-    p = sched_file or SCHEDULE_FILE
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(p)
+    with _SCHED_LOCK:
+        p = sched_file or SCHEDULE_FILE
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
 
 
 def enqueue_scheduled_reel(
@@ -331,32 +351,62 @@ def enqueue_scheduled_reel(
 
     pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
     pg = pages_registry.get_page(pk)
-    items = load_schedule(sched_file)
-    item_id = f"pub_{int(time.time())}_{len(items)+1}"
-    rec = {
-        "id": item_id,
-        "filename": filename,
-        "page_key": pg["page_key"],
-        "page_name": pg["page_name"],
-        "asset_id": pg["asset_id"],
-        "caption": caption.strip(),
-        "scheduled_ts": float(scheduled_ts),
-        "scheduled_human": time.strftime("%m-%d %H:%M UTC", time.gmtime(float(scheduled_ts))),
-        "status": "scheduled",
-        "created_at": time.time(),
-        "error": "",
-    }
-    items.append(rec)
-    items.sort(key=lambda x: (0 if x.get("status") == "scheduled" else 1, float(x.get("scheduled_ts") or 0)))
-    save_schedule(items, sched_file)
+    with _SCHED_LOCK:
+        items = load_schedule(sched_file)
+        item_id = f"pub_{int(time.time())}_{len(items)+1}"
+        rec = {
+            "id": item_id,
+            "filename": filename,
+            "page_key": pg["page_key"],
+            "page_name": pg["page_name"],
+            "asset_id": pg["asset_id"],
+            "caption": caption.strip(),
+            "scheduled_ts": float(scheduled_ts),
+            "scheduled_human": time.strftime("%m-%d %H:%M UTC", time.gmtime(float(scheduled_ts))),
+            "status": "scheduled",
+            "created_at": time.time(),
+            "error": "",
+        }
+        items.append(rec)
+        items.sort(key=lambda x: (0 if x.get("status") == "scheduled" else 1, float(x.get("scheduled_ts") or 0)))
+        save_schedule(items, sched_file)
     return {"ok": True, "item": rec}
 
 
 def remove_scheduled_reel(item_id: str, *, sched_file: Path | None = None) -> dict[str, Any]:
-    items = load_schedule(sched_file)
-    new_items = [x for x in items if x.get("id") != item_id]
-    save_schedule(new_items, sched_file)
-    return {"ok": True, "removed": len(items) != len(new_items)}
+    with _SCHED_LOCK:
+        items = load_schedule(sched_file)
+        new_items = [x for x in items if x.get("id") != item_id]
+        save_schedule(new_items, sched_file)
+        return {"ok": True, "removed": len(items) != len(new_items)}
+
+
+cancel_scheduled_reel = remove_scheduled_reel
+
+
+def recover_stale_publishing(max_age_sec: float = 600.0, *, sched_file: Path | None = None) -> int:
+    """Reset stale 'publishing' items older than max_age_sec back to 'scheduled' after crash/reboot."""
+    now = time.time()
+    recovered = 0
+    with _SCHED_LOCK:
+        items = load_schedule(sched_file)
+        changed = False
+        for it in items:
+            if it.get("status") == "publishing":
+                started = float(
+                    it.get("publishing_started_at")
+                    or it.get("created_at")
+                    or it.get("scheduled_ts")
+                    or 0.0
+                )
+                if (now - started) > max_age_sec:
+                    it["status"] = "scheduled"
+                    it.pop("publishing_started_at", None)
+                    changed = True
+                    recovered += 1
+        if changed:
+            save_schedule(items, sched_file)
+    return recovered
 
 
 def stage_reel_for_brave(filename: str) -> Path:
@@ -394,6 +444,113 @@ def _find_ref(els: list[dict[str, Any]], *, role: str | None = None, exact: str 
     return None
 
 
+def _pick_staged_video_android(els: list[dict[str, Any]], staged: Path) -> None:
+    """Tap 'Add video' and deterministically pick exact staged MP4 in Android chooser/photopicker/documentsui."""
+    add_ref = _find_ref(els, role="button", exact="Add video") or _find_ref(els, contains="Add video")
+    if not add_ref:
+        raise RuntimeError("Could not find 'Add video' button")
+    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": add_ref}, timeout=10.0)
+    time.sleep(2.5)
+
+    picker_snap = _snap()
+    pkg = (picker_snap.get("package") or "").lower()
+    p_els = picker_snap.get("elements") or []
+
+    # Handle Android Intent Chooser (`android` / resolver) -> Photos & videos / Media / Files
+    if pkg == "android" or "resolver" in pkg or "chooser" in pkg:
+        ch_ref = (
+            _find_ref(p_els, contains="Photos & videos")
+            or _find_ref(p_els, contains="Media")
+            or _find_ref(p_els, contains="Files")
+        )
+        if ch_ref:
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": ch_ref}, timeout=10.0)
+            time.sleep(2.0)
+            picker_snap = _snap()
+            pkg = (picker_snap.get("package") or "").lower()
+            p_els = picker_snap.get("elements") or []
+
+    # Handle Android Photo Picker -> More -> Browse... (DocumentsUI)
+    if "photopicker" in pkg:
+        more_ref = _find_ref(p_els, role="button", exact="More") or _find_ref(p_els, exact="More")
+        if more_ref:
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": more_ref}, timeout=10.0)
+            time.sleep(1.0)
+            sm = _snap()
+            br_ref = _find_ref(sm.get("elements") or [], role="button", contains="Browse") or _find_ref(sm.get("elements") or [], contains="Browse")
+            if br_ref:
+                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": br_ref}, timeout=10.0)
+                time.sleep(1.8)
+                picker_snap = _snap()
+                pkg = (picker_snap.get("package") or "").lower()
+                p_els = picker_snap.get("elements") or []
+
+    # Inside DocumentsUI: switch to List view if visible for full filename visibility
+    list_ref = _find_ref(p_els, role="button", exact="List view") or _find_ref(p_els, contains="List view")
+    if list_ref:
+        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": list_ref}, timeout=10.0)
+        time.sleep(1.2)
+        picker_snap = _snap()
+        p_els = picker_snap.get("elements") or []
+
+    stem_prefix = staged.stem[:24].lower()
+    name_low = staged.name.lower()
+
+    def _find_staged_item_root(elements: list[dict[str, Any]]) -> str | None:
+        for e in elements:
+            if e.get("resource_id") != "item_root":
+                continue
+            lbl = (e.get("label") or "").lower()
+            if name_low in lbl or (stem_prefix and stem_prefix in lbl):
+                return f"@{e['ref']}"
+        return None
+
+    pick_ref = _find_staged_item_root(p_els)
+    if not pick_ref:
+        search_ref = next(
+            (f"@{e['ref']}" for e in p_els if e.get("resource_id") == "option_menu_search"),
+            None,
+        ) or _find_ref(p_els, role="button", exact="Search") or _find_ref(p_els, contains="Search")
+        if search_ref:
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": search_ref}, timeout=10.0)
+            time.sleep(1.0)
+            s_snap = _snap()
+            search_inp = next(
+                (
+                    f"@{e['ref']}"
+                    for e in (s_snap.get("elements") or [])
+                    if e.get("role") == "input" and e.get("resource_id") != "url_bar"
+                ),
+                None,
+            )
+            if search_inp:
+                _http_json(
+                    "POST",
+                    f"{PHONE_STATION_URL}/act",
+                    {"action": "type", "target": search_inp, "value": staged.stem[:24], "submit": True},
+                    timeout=10.0,
+                )
+                time.sleep(1.8)
+                picker_snap = _snap()
+                p_els = picker_snap.get("elements") or []
+                pick_ref = _find_staged_item_root(p_els)
+
+    if not pick_ref:
+        raise RuntimeError(f"Exact staged Reel '{staged.name}' not found in Android file picker — aborted fail-closed")
+
+    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": pick_ref}, timeout=10.0)
+    time.sleep(2.5)
+    p2 = _snap()
+    if (p2.get("package") or "").lower() != BRAVE_PKG:
+        done_ref = (
+            _find_ref(p2.get("elements") or [], role="button", exact="Done")
+            or _find_ref(p2.get("elements") or [], role="button", exact="Select")
+            or _find_ref(p2.get("elements") or [], role="button", exact="Add")
+        )
+        if done_ref:
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": done_ref}, timeout=10.0)
+
+
 def start_publish_job(
     *,
     filename: str,
@@ -402,13 +559,14 @@ def start_publish_job(
     page_key: str = "",
     on_event: Any = None,
 ) -> dict[str, Any]:
-    """Launch background Brave Reels Composer job (`draft_only` or `publish_now`) under shared _BRAVE_LOCK."""
+    """Launch background Brave Reels job (`draft_only` or `publish_now`) under shared _BRAVE_LOCK."""
     if mode not in ("draft_only", "publish_now"):
         return {"ok": False, "error": "mode must be 'draft_only' or 'publish_now'"}
 
     pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
     pg = pages_registry.get_page(pk)
     target_aid = str(pg.get("asset_id") or "").strip() or DEFAULT_ASSET_ID
+    target_page_id = str(pg.get("page_id") or "").strip()
     target_page_name = str(pg.get("page_name") or DEFAULT_PAGE_NAME)
 
     pre = preflight_reel_for_publish(filename, caption)
@@ -446,6 +604,150 @@ def start_publish_job(
             staged = stage_reel_for_brave(filename)
 
             with block3_closer._BRAVE_LOCK:
+                if not node_platform.IS_PC and mode != "draft_only":
+                    # Android Live Reels Publish via proven https://www.facebook.com/reels/create/
+                    def _open_fb_reels_create() -> dict[str, Any]:
+                        _http_json(
+                            "POST",
+                            f"{PHONE_STATION_URL}/act",
+                            {"action": "open_app", "package": BRAVE_PKG, "url": "https://www.facebook.com/reels/create/"},
+                            timeout=10.0,
+                        )
+                        deadline = time.time() + 10.0
+                        cur_snap = _snap()
+                        while time.time() < deadline:
+                            cur_els = cur_snap.get("elements") or []
+                            if _find_ref(cur_els, role="button", exact="Add video") or _find_ref(cur_els, contains="Add video"):
+                                return cur_snap
+                            time.sleep(1.5)
+                            cur_snap = _snap()
+                        return cur_snap
+
+                    _PUB_JOB["stage"] = f"Opening facebook.com/reels/create/ for {target_page_name}..."
+                    snap = _open_fb_reels_create()
+                    block3_closer.assert_brave_valid(snap)
+                    els = snap.get("elements") or []
+
+                    has_page = any(target_page_name.lower() in (e.get("label") or "").lower() for e in els)
+                    if not has_page and target_page_id:
+                        _PUB_JOB["stage"] = f"Switching Facebook profile to {target_page_name}..."
+                        _http_json(
+                            "POST",
+                            f"{PHONE_STATION_URL}/act",
+                            {"action": "open_app", "package": BRAVE_PKG, "url": f"https://www.facebook.com/profile.php?id={target_page_id}"},
+                            timeout=10.0,
+                        )
+                        time.sleep(5.0)
+                        sw_snap = _snap()
+                        block3_closer.assert_brave_valid(sw_snap)
+                        sw_els = sw_snap.get("elements") or []
+                        sw_ref = _find_ref(sw_els, role="button", exact="Switch") or _find_ref(sw_els, contains="Switch")
+                        if sw_ref:
+                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": sw_ref}, timeout=10.0)
+                            time.sleep(2.0)
+                            conf_snap = _snap()
+                            conf_els = conf_snap.get("elements") or []
+                            conf_ref = _find_ref(conf_els, role="button", exact="Switch") or _find_ref(conf_els, role="button", contains="Switch")
+                            if conf_ref:
+                                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": conf_ref}, timeout=10.0)
+                            time.sleep(5.0)
+                        snap = _open_fb_reels_create()
+                        block3_closer.assert_brave_valid(snap)
+                        els = snap.get("elements") or []
+                        has_page = any(target_page_name.lower() in (e.get("label") or "").lower() for e in els)
+
+                    if not has_page:
+                        raise block3_closer.CloserSafetyAbort(
+                            f"PAGE-LOCK ABORT: '{target_page_name}' not confirmed on facebook.com/reels/create/"
+                        )
+
+                    _PUB_JOB["stage"] = "Opening Android video picker & selecting staged Reel..."
+                    _pick_staged_video_android(els, staged)
+
+                    _PUB_JOB["stage"] = "Waiting 8s for Reel preview & upload..."
+                    time.sleep(8.0)
+                    cap_snap = _snap()
+                    block3_closer.assert_brave_valid(cap_snap)
+                    cap_els = cap_snap.get("elements") or []
+                    cap_ref = next(
+                        (
+                            f"@{e['ref']}"
+                            for e in cap_els
+                            if e.get("role") == "input"
+                            and e.get("resource_id") != "url_bar"
+                            and "search" not in (e.get("label") or "").lower()
+                        ),
+                        None,
+                    )
+                    if not cap_ref:
+                        raise RuntimeError(
+                            "FAIL-CLOSED: Caption input not found on facebook.com/reels/create/ — refusing to publish without #ad caption"
+                        )
+
+                    _PUB_JOB["stage"] = "Typing compliant #ad Spanish caption..."
+                    t_res = _http_json(
+                        "POST",
+                        f"{PHONE_STATION_URL}/act",
+                        {"action": "type", "target": cap_ref, "value": caption.strip(), "submit": False, "include_snapshot": False},
+                        timeout=12.0,
+                    )
+                    if not t_res[0] or (isinstance(t_res[3], dict) and t_res[3].get("ok") is False):
+                        raise RuntimeError(f"Failed typing caption on reels/create: {t_res[3]}")
+                    time.sleep(1.0)
+
+                    _PUB_JOB["stage"] = "Clicking Next on facebook.com/reels/create/..."
+                    n_snap = _snap()
+                    nxt_ref = _find_ref(n_snap.get("elements") or [], role="button", exact="Next") or _find_ref(n_snap.get("elements") or [], contains="Next")
+                    if not nxt_ref:
+                        raise RuntimeError("Could not find 'Next' button on facebook.com/reels/create/")
+                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": nxt_ref}, timeout=10.0)
+                    time.sleep(4.0)
+
+                    _PUB_JOB["stage"] = "Publishing Reel on Facebook..."
+                    p_snap = _snap()
+                    p_els = p_snap.get("elements") or []
+                    pub_ref = (
+                        _find_ref(p_els, role="button", exact="Publish")
+                        or _find_ref(p_els, role="button", exact="Post")
+                        or _find_ref(p_els, role="button", exact="Share")
+                        or _find_ref(p_els, role="button", exact="Share reel")
+                        or _find_ref(p_els, role="button", exact="Share now")
+                    )
+                    if not pub_ref:
+                        raise RuntimeError("Could not find 'Publish'/'Post'/'Share' button on facebook.com/reels/create/")
+                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": pub_ref}, timeout=10.0)
+                    time.sleep(8.0)
+
+                    fin_snap = _snap()
+                    block3_closer.assert_brave_valid(fin_snap)
+                    fin_url = block3_closer.extract_url_bar(fin_snap).lower()
+                    if "/reels/create" in fin_url or (not fin_url and _find_ref(fin_snap.get("elements") or [], role="button", exact="Publish")):
+                        raise RuntimeError(f"Reel publish remained on /reels/create/ ('{fin_url}') — aborted fail-closed")
+
+                    conn = init_publish_db()
+                    try:
+                        conn.execute(
+                            "INSERT INTO published_reels(ts, asset_id, page_name, filename, caption, mode, ai_label_set, verified) VALUES(?,?,?,?,?,?,?,1)",
+                            (time.time(), target_aid, target_page_name, filename, caption.strip(), "publish_now", 0),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+
+                    try:
+                        staged.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
+                    _PUB_JOB.update({
+                        "running": False,
+                        "state": "done",
+                        "stage": f"Published '{filename}' to {target_page_name}!",
+                        "finished_at": time.time(),
+                    })
+                    log("ok", f"Block 7 PUBLISHED Reel '{filename}' to {target_page_name} via facebook.com/reels/create/")
+                    return
+
                 _PUB_JOB["stage"] = f"Opening Reels Composer for {target_page_name} in Brave..."
                 url = f"https://business.facebook.com/latest/reels_composer?asset_id={target_aid}"
                 _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG, "url": url}, timeout=10.0)
@@ -471,14 +773,15 @@ def start_publish_job(
                 # 1. Paste compliant Spanish caption into 'Let viewers know what your reel is about'
                 _PUB_JOB["stage"] = "Pasting compliant #ad Spanish caption..."
                 cap_ref = _find_ref(els, role="input", contains="what your reel is about")
-                if cap_ref:
-                    _http_json(
-                        "POST",
-                        f"{PHONE_STATION_URL}/act",
-                        {"action": "type", "target": cap_ref, "value": caption.strip(), "submit": False, "include_snapshot": False},
-                        timeout=12.0,
-                    )
-                    time.sleep(1.0)
+                if not cap_ref:
+                    raise RuntimeError("FAIL-CLOSED: Caption input not found in Reels Composer — refusing to proceed without #ad caption")
+                _http_json(
+                    "POST",
+                    f"{PHONE_STATION_URL}/act",
+                    {"action": "type", "target": cap_ref, "value": caption.strip(), "submit": False, "include_snapshot": False},
+                    timeout=12.0,
+                )
+                time.sleep(1.0)
 
                 # 2. Upload staged MP4 (50ms instant CDP file injection on PC; native Picker on Android)
                 if node_platform.IS_PC:
@@ -494,55 +797,7 @@ def start_publish_job(
                     time.sleep(2.5)
                 else:
                     _PUB_JOB["stage"] = "Opening Android video picker & selecting staged Reel..."
-                    add_ref = _find_ref(els, role="button", exact="Add video")
-                    if not add_ref:
-                        raise RuntimeError("Could not find 'Add video' button in Reels Composer")
-                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": add_ref}, timeout=10.0)
-                    time.sleep(2.5)
-
-                    picker_snap = _snap()
-                    p_els = picker_snap.get("elements") or []
-                    # If Android Photo Picker opened, switch to More -> Browse... (DocumentsUI) to select exact filename deterministically
-                    if "photopicker" in (picker_snap.get("package") or "").lower():
-                        more_ref = _find_ref(p_els, role="button", exact="More")
-                        if more_ref:
-                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": more_ref}, timeout=10.0)
-                            time.sleep(1.0)
-                            sm = _snap()
-                            br_ref = _find_ref(sm.get("elements") or [], role="button", contains="Browse")
-                            if br_ref:
-                                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": br_ref}, timeout=10.0)
-                                time.sleep(1.8)
-                                picker_snap = _snap()
-                                p_els = picker_snap.get("elements") or []
-
-                    # Prefer exact filename item_root tile in DocumentsUI, then fallback to filename/video match
-                    tile_ref = next(
-                        (
-                            f"@{e['ref']}"
-                            for e in p_els
-                            if (staged.name in (e.get("label") or "") or staged.stem[:24] in (e.get("label") or ""))
-                            and e.get("resource_id") == "item_root"
-                        ),
-                        None,
-                    )
-                    pick_ref = (
-                        tile_ref
-                        or _find_ref(p_els, contains=staged.name)
-                        or _find_ref(p_els, contains=staged.stem[:24])
-                        or _find_ref(p_els, role="button", contains="Video taken on")
-                    )
-                    if pick_ref:
-                        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": pick_ref}, timeout=10.0)
-                        time.sleep(2.5)
-                        p2 = _snap()
-                        done_ref = (
-                            _find_ref(p2.get("elements") or [], role="button", exact="Done")
-                            or _find_ref(p2.get("elements") or [], role="button", exact="Select")
-                            or _find_ref(p2.get("elements") or [], role="button", exact="Add")
-                        )
-                        if done_ref:
-                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": done_ref}, timeout=10.0)
+                    _pick_staged_video_android(els, staged)
 
                 # Wait for video upload processing inside Brave Reels Composer
                 _PUB_JOB["stage"] = "Waiting for Meta Business Suite video upload..."
@@ -618,7 +873,7 @@ def start_publish_job(
                 try:
                     conn.execute(
                         "INSERT INTO published_reels(ts, asset_id, page_name, filename, caption, mode, ai_label_set, verified) VALUES(?,?,?,?,?,?,?,1)",
-                        (time.time(), verified_aid, DEFAULT_PAGE_NAME, filename, caption.strip(), "publish_now", 1 if ai_label_set else 0),
+                        (time.time(), verified_aid, target_page_name, filename, caption.strip(), "publish_now", 1 if ai_label_set else 0),
                     )
                     conn.commit()
                 finally:
@@ -648,34 +903,47 @@ def start_publish_job(
 
 def auto_publisher_daemon_loop(on_event: Any = None) -> None:
     """Checks US Prime-Time scheduled Reels every 60s and publishes due items cleanly & idempotently."""
+    recover_stale_publishing()
     time.sleep(45.0)
     while True:
         try:
             cfg = load_config()
             if not cfg["scheduler_paused"] and not _PUB_JOB["running"]:
-                items = load_schedule()
-                now = time.time()
-                due = next((it for it in items if it.get("status") == "scheduled" and float(it.get("scheduled_ts") or 0) <= now), None)
-                if due:
-                    rates = get_publish_rates()
-                    busy, _ = block3_closer._is_phone_busy_with_chrome_or_locked()
-                    if rates["allowed"] and not busy:
-                        due["status"] = "publishing"
-                        save_schedule(items)
-                        res = start_publish_job(filename=due["filename"], caption=due["caption"], mode="publish_now", page_key=str(due.get("page_key") or ""), on_event=on_event)
-                        if res.get("started"):
-                            while _PUB_JOB["running"]:
-                                time.sleep(2.0)
+                due_item: dict[str, Any] | None = None
+                with _SCHED_LOCK:
+                    items = load_schedule()
+                    now = time.time()
+                    due = next((it for it in items if it.get("status") == "scheduled" and float(it.get("scheduled_ts") or 0) <= now), None)
+                    if due:
+                        rates = get_publish_rates()
+                        busy, _ = block3_closer._is_phone_busy_with_chrome_or_locked()
+                        if rates["allowed"] and not busy:
+                            due["status"] = "publishing"
+                            due["publishing_started_at"] = now
+                            save_schedule(items)
+                            due_item = dict(due)
+                if due_item:
+                    res = start_publish_job(filename=due_item["filename"], caption=due_item["caption"], mode="publish_now", page_key=str(due_item.get("page_key") or ""), on_event=on_event)
+                    if res.get("started"):
+                        while _PUB_JOB["running"]:
+                            time.sleep(2.0)
+                        with _SCHED_LOCK:
                             items2 = load_schedule()
                             for x in items2:
-                                if x.get("id") == due["id"]:
+                                if x.get("id") == due_item["id"]:
                                     x["status"] = "published" if _PUB_JOB["state"] == "done" else "failed"
                                     x["error"] = _PUB_JOB.get("error") or ""
+                                    x.pop("publishing_started_at", None)
                             save_schedule(items2)
-                        else:
-                            due["status"] = "failed"
-                            due["error"] = res.get("error") or "Could not start"
-                            save_schedule(items)
+                    else:
+                        with _SCHED_LOCK:
+                            items2 = load_schedule()
+                            for x in items2:
+                                if x.get("id") == due_item["id"]:
+                                    x["status"] = "failed"
+                                    x["error"] = res.get("error") or "Could not start"
+                                    x.pop("publishing_started_at", None)
+                            save_schedule(items2)
         except Exception:
             pass
         time.sleep(60.0)

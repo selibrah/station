@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -26,6 +27,8 @@ import block2_ai
 
 STATE_DB = Path(os.environ.get("BRAVE_STATE_DB", str(Path.home() / "rootation-sofia" / "brave_transport.db")))
 HUMAN_MUTE_SEC = 30 * 60  # 30 min auto-mute when human replies manually
+_DB_LOCK = threading.Lock()
+_DB_INIT_PATHS: set[str] = set()
 
 DEFAULT_PERSONAS: dict[str, dict[str, str]] = {
     "no_card_cash_buyer": {
@@ -133,65 +136,71 @@ def _first_name(name: str) -> str:
 
 
 def init_memory_db(db_path: Path | None = None) -> sqlite3.Connection:
-    p = db_path or STATE_DB
+    p = Path(db_path or STATE_DB)
     p.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(p))
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS buyer_profiles (
-            buyer_key TEXT PRIMARY KEY,
-            display_name TEXT NOT NULL,
-            first_name TEXT NOT NULL DEFAULT '',
-            persona_id TEXT NOT NULL DEFAULT 'curious_general',
-            relationship_tier TEXT NOT NULL DEFAULT 'new',
-            city_state TEXT NOT NULL DEFAULT '',
-            profile_bio TEXT NOT NULL DEFAULT '',
-            objections_json TEXT NOT NULL DEFAULT '[]',
-            notes_json TEXT NOT NULL DEFAULT '[]',
-            handling_guide TEXT NOT NULL DEFAULT '',
-            custom_tags_json TEXT NOT NULL DEFAULT '[]',
-            human_muted_until REAL NOT NULL DEFAULT 0,
-            vip_alert TEXT NOT NULL DEFAULT '',
-            total_inbound INTEGER NOT NULL DEFAULT 0,
-            total_outbound INTEGER NOT NULL DEFAULT 0,
-            first_seen_at REAL NOT NULL DEFAULT 0,
-            last_seen_at REAL NOT NULL DEFAULT 0,
-            enriched_at REAL NOT NULL DEFAULT 0
-        );
+    resolved = str(p.resolve())
+    with _DB_LOCK:
+        need_init = (resolved not in _DB_INIT_PATHS) or (not p.exists()) or (p.stat().st_size == 0)
+        conn = sqlite3.connect(str(p), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000;")
+        if need_init:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS buyer_profiles (
+                    buyer_key TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    first_name TEXT NOT NULL DEFAULT '',
+                    persona_id TEXT NOT NULL DEFAULT 'curious_general',
+                    relationship_tier TEXT NOT NULL DEFAULT 'new',
+                    city_state TEXT NOT NULL DEFAULT '',
+                    profile_bio TEXT NOT NULL DEFAULT '',
+                    objections_json TEXT NOT NULL DEFAULT '[]',
+                    notes_json TEXT NOT NULL DEFAULT '[]',
+                    handling_guide TEXT NOT NULL DEFAULT '',
+                    custom_tags_json TEXT NOT NULL DEFAULT '[]',
+                    human_muted_until REAL NOT NULL DEFAULT 0,
+                    vip_alert TEXT NOT NULL DEFAULT '',
+                    total_inbound INTEGER NOT NULL DEFAULT 0,
+                    total_outbound INTEGER NOT NULL DEFAULT 0,
+                    first_seen_at REAL NOT NULL DEFAULT 0,
+                    last_seen_at REAL NOT NULL DEFAULT 0,
+                    enriched_at REAL NOT NULL DEFAULT 0
+                );
 
-        CREATE TABLE IF NOT EXISTS buyer_messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            buyer_key TEXT NOT NULL,
-            direction TEXT NOT NULL,
-            body TEXT NOT NULL,
-            ts REAL NOT NULL,
-            UNIQUE(buyer_key, direction, body)
-        );
+                CREATE TABLE IF NOT EXISTS buyer_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    buyer_key TEXT NOT NULL,
+                    direction TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    ts REAL NOT NULL,
+                    UNIQUE(buyer_key, direction, body)
+                );
 
-        CREATE TABLE IF NOT EXISTS persona_playbooks (
-            persona_id TEXT PRIMARY KEY,
-            label TEXT NOT NULL,
-            badge TEXT NOT NULL,
-            detection_summary TEXT NOT NULL,
-            playbook_prompt TEXT NOT NULL,
-            hook_angle TEXT NOT NULL,
-            updated_at REAL NOT NULL DEFAULT 0
-        );
-        """
-    )
-    now = time.time()
-    for pid, meta in DEFAULT_PERSONAS.items():
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO persona_playbooks
-              (persona_id, label, badge, detection_summary, playbook_prompt, hook_angle, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (pid, meta["label"], meta["badge"], meta["detection_summary"], meta["playbook_prompt"], meta["hook_angle"], now),
-        )
-    conn.commit()
+                CREATE TABLE IF NOT EXISTS persona_playbooks (
+                    persona_id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    badge TEXT NOT NULL,
+                    detection_summary TEXT NOT NULL,
+                    playbook_prompt TEXT NOT NULL,
+                    hook_angle TEXT NOT NULL,
+                    updated_at REAL NOT NULL DEFAULT 0
+                );
+                """
+            )
+            now = time.time()
+            for pid, meta in DEFAULT_PERSONAS.items():
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO persona_playbooks
+                      (persona_id, label, badge, detection_summary, playbook_prompt, hook_angle, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (pid, meta["label"], meta["badge"], meta["detection_summary"], meta["playbook_prompt"], meta["hook_angle"], now),
+                )
+            conn.commit()
+            _DB_INIT_PATHS.add(resolved)
     return conn
 
 
@@ -550,6 +559,12 @@ def format_memory_and_persona_for_prompt(buyer_name: str, db_path: Path | None =
         lines.append(f"- Remembered Facts: {'; '.join(prof['notes'])}")
     if prof["profile_bio"]:
         lines.append(f"- Profile Context: {prof['profile_bio']}")
+    if prof.get("vip_alert"):
+        lines.append(f"- VIP ALERT (PRIORITIZE): {prof['vip_alert']}")
+    if prof.get("objections"):
+        obj_map = {code: label for code, label, _ in OBJECTION_RULES}
+        obj_labels = [obj_map.get(c, c) for c in prof["objections"]]
+        lines.append(f"- Detected Objections (ADDRESS DIRECTLY): {'; '.join(obj_labels)}")
     if prof["handling_guide"]:
         lines.append(f"- OWNER HANDLING PLAYBOOK (FOLLOW STRICTLY): {prof['handling_guide']}")
     lines.append(f"- {pmeta['playbook_prompt']}")

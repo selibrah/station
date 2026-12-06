@@ -38,6 +38,7 @@ LAST_BRIEF_FILE = DATA_DIR / "block9_last_brief.json"
 LAST_LAB_BRIEF_FILE = DATA_DIR / "block9_last_lab_brief.json"
 AUTOPILOT_CFG_FILE = DATA_DIR / "block9_autopilot.json"
 AUTOPILOT_LOG_FILE = DATA_DIR / "block9_autopilot_log.json"
+AUTOPILOT_PAGE_IDX_FILE = DATA_DIR / "block9_autopilot_page_idx.txt"
 POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
 
 CRAZY_LAB_ARCHETYPES: list[dict[str, str]] = [
@@ -334,23 +335,47 @@ def create_phone_experiment(
     return {"ok": True, "experiment": rec}
 
 
-def parse_ab_brief_output(raw: str) -> dict[str, str]:
+def _default_visual_for_page(page_key: str) -> str:
+    pk = (page_key or "sofia").strip().lower()
+    if pk == "carlos":
+        return (
+            "Handheld smartphone video in warm US home kitchen, 50yo US Hispanic man with salt-and-pepper beard "
+            "in navy henley holding the matte-burgundy Rootation Berberine Gummies jar upright at chest-high eye-level, "
+            "natural window light, slight handheld sway."
+        )
+    if pk == "lupita":
+        return (
+            "Handheld smartphone selfie in home kitchen, lively 67yo Mexican-American grandmother "
+            "holding the matte-burgundy Rootation Berberine Gummies jar upright at chest-high eye-level, "
+            "natural window light, slight handheld sway."
+        )
+    return (
+        "Handheld smartphone selfie in bright US home kitchen, 48yo US Hispanic woman "
+        "holding the matte-burgundy Rootation Berberine Gummies jar upright at chest-high eye-level, "
+        "natural window light, slight handheld sway."
+    )
+
+
+def parse_ab_brief_output(raw: str, *, page_key: str = "sofia") -> dict[str, str]:
     txt = (raw or "").strip()
     def grab(tag: str) -> str:
         m = re.search(rf"{tag}\s*:\s*(.+?)(?=\n\s*[A-Z_]+\s*:|\Z)", txt, re.I | re.S)
         return block2_ai.sanitize_plain_text(m.group(1)) if m else ""
+    pg = pages_registry.get_page(page_key or "sofia")
     return {
-        "title": grab("TITLE") or "Next Sofía A/B Hook Test",
+        "title": grab("TITLE") or f"Next {pg['page_name']} A/B Hook Test",
         "hypothesis": grab("HYPOTHESIS"),
         "isolated_variable": grab("VARIABLE"),
         "arm_a_hook": grab("ARM_A"),
         "arm_b_hook": grab("ARM_B"),
-        "visual_prompt": grab("VISUAL") or "Handheld iPhone selfie in warm home kitchen, Latina woman 48 holding gummy bottle chest-high at eye-level, natural window light, slight handheld sway.",
+        "visual_prompt": grab("VISUAL") or _default_visual_for_page(pg["page_key"]),
     }
 
 
-def generate_ai_growth_brief(*, brief_file: Path | None = None) -> dict[str, Any]:
+def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = None) -> dict[str, Any]:
     """Use $0 Pocket Station AI grounded in WINNING/BLACKLISTED genes + live funnel + Clientele DNA to design the next A/B test."""
+    pg = pages_registry.get_page(page_key or "sofia")
+    pk = str(pg.get("page_key") or "sofia").strip().lower()
     b8 = block8_insights.collect_block8_status()
     funnel = b8["funnel"]
     bneck = diagnose_bottleneck(funnel)
@@ -361,8 +386,14 @@ def generate_ai_growth_brief(*, brief_file: Path | None = None) -> dict[str, Any
     kills_txt = ", ".join(f"{g['gene_key']}={g['gene_value']}" for g in strat["genes"]["blacklisted"][:6])
     top_obj = (dna.get("top_objections") or [{}])[0].get("label", "Asking price / how to order on Amazon US") if dna.get("top_objections") else "Asking price / Amazon US"
 
+    persona_visual_cue = (
+        "50yo US Hispanic man with salt-and-pepper beard in navy henley"
+        if pk == "carlos"
+        else ("67yo Mexican-American grandmother" if pk == "lupita" else "48yo US Hispanic woman")
+    )
+
     prompt = (
-        "You are Rootation's Chief Growth Strategist for Sofía Bienestar (45+ US Hispanic wellness Reels selling sugar-free Berberine + Ceylon Cinnamon gummies on Amazon EE. UU., 150% Bio commission).\n"
+        f"You are Rootation's Chief Growth Strategist for {pg['page_name']} ({pg['audience']} — {pg['voice_style']}, selling sugar-free Berberine + Ceylon Cinnamon gummies on Amazon EE. UU., 150% Bio commission).\n"
         f"LIVE FUNNEL: {funnel['views']:,} views, {funnel.get('hold_3s_pct')}% 3s hold, {funnel.get('us_pct')}% US clicks, {funnel['atc']} ATC, {funnel['orders']} orders (${funnel['sales_usd']:.2f}).\n"
         f"TIGHTEST BOTTLENECK: {bneck['label']} — {bneck['action']}\n"
         f"TOP REAL CLIENTELE DNA OBJECTION: {top_obj}\n"
@@ -374,7 +405,7 @@ def generate_ai_growth_brief(*, brief_file: Path | None = None) -> dict[str, Any
         "VARIABLE: <exact single isolated variable tested>\n"
         "ARM_A: <ONE punchy spoken US Spanish 8s hook, STRICTLY 12-16 words MAX (NEVER over 17 words!), anchors Costco/Walmart/Amazon EE. UU., ZERO medical words>\n"
         "ARM_B: <ONE contrasting spoken US Spanish 8s hook, STRICTLY 12-16 words MAX (NEVER over 17 words!), testing the alternate angle, ZERO medical words>\n"
-        "VISUAL: <1-sentence handheld smartphone English Flow visual prompt referencing the exact woman from the attached persona ingredient holding the exact matte burgundy Rootation Berberine Gummies jar from the attached jar ingredient upright at chest-high eye-level, natural window light, NO glossy/cinematic words>\n"
+        f"VISUAL: <1-sentence handheld smartphone English Flow visual prompt referencing the exact {persona_visual_cue} from the attached persona ingredient holding the exact matte burgundy Rootation Berberine Gummies jar from the attached jar ingredient upright at chest-high eye-level, natural window light, NO glossy/cinematic words>\n"
         "Output ONLY those 6 tagged lines."
     )
     t0 = time.monotonic()
@@ -393,7 +424,7 @@ def generate_ai_growth_brief(*, brief_file: Path | None = None) -> dict[str, Any
     if not data.get("ok"):
         return {"ok": False, "error": f"Pocket AI returned error: {data}"}
 
-    parsed = parse_ab_brief_output(str(data.get("text") or ""))
+    parsed = parse_ab_brief_output(str(data.get("text") or ""), page_key=pk)
     if not parsed["arm_a_hook"]:
         return {"ok": False, "error": "AI brief did not include ARM_A spoken hook"}
 
@@ -402,6 +433,8 @@ def generate_ai_growth_brief(*, brief_file: Path | None = None) -> dict[str, Any
 
     brief = {
         "ok": True,
+        "page_key": pk,
+        "page_name": pg["page_name"],
         "generated_at": time.time(),
         "generated_at_human": time.strftime("%m-%d %H:%M", time.localtime()),
         "latency_ms": int(data.get("latency_ms") or round((time.monotonic() - t0) * 1000)),
@@ -529,7 +562,26 @@ def get_autopilot_status(cfg_file: Path | None = None, log_file: Path | None = N
     }
 
 
-def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: bool = False) -> dict[str, Any]:
+def _next_autopilot_page(page_key: str = "") -> dict[str, Any]:
+    if (page_key or "").strip():
+        return pages_registry.get_page(page_key)
+    active_pages = pages_registry.get_active_pages()
+    idx = 0
+    try:
+        if AUTOPILOT_PAGE_IDX_FILE.exists():
+            idx = int(AUTOPILOT_PAGE_IDX_FILE.read_text(encoding="utf-8").strip() or "0")
+    except Exception:
+        idx = 0
+    pg = active_pages[idx % len(active_pages)]
+    try:
+        AUTOPILOT_PAGE_IDX_FILE.parent.mkdir(parents=True, exist_ok=True)
+        AUTOPILOT_PAGE_IDX_FILE.write_text(str((idx + 1) % max(1, len(active_pages))), encoding="utf-8")
+    except Exception:
+        pass
+    return pg
+
+
+def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: bool = False, page_key: str = "") -> dict[str, Any]:
     """Full 5-stage Closed-Loop Autopilot: Strategist -> Flow (24cr) -> Video Factory -> Caption -> US Prime-Time Schedule."""
     def emit(lvl: str, stage: str, msg: str, **kw: Any) -> None:
         _AP_STATE["stage"] = stage
@@ -570,11 +622,15 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         _AP_STATE["last_error"] = ""
         _AP_STATE["current_title"] = ""
 
+        pg = _next_autopilot_page(page_key=page_key)
+        pk = str(pg.get("page_key") or "sofia").strip().lower()
+        pg_name = str(pg.get("page_name") or "Sofía Bienestar")
+
         # Stage 1: $0 AI Strategist Brief (up to 2 tries to guarantee Flow Pre-Flight PASS)
-        emit("ok", "strategizing", "Stage 1/5: Designing next winning A/B Reel hook from live funnel & winning genes ($0)...")
+        emit("ok", "strategizing", f"Stage 1/5 ({pg_name}): Designing next winning A/B Reel hook from live funnel & winning genes ($0)...")
         brief = None
         for _ in range(2):
-            cand = generate_ai_growth_brief()
+            cand = generate_ai_growth_brief(page_key=pk)
             if cand.get("ok") and (cand.get("lint_a") or {}).get("ok"):
                 brief = cand
                 break
@@ -586,7 +642,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         arm_a = brief["arm_a_hook"]
         visual = brief["visual_prompt"]
         _AP_STATE["current_title"] = title
-        emit("ok", "brief_ready", f"Stage 1 PASS: '{title}' — Hook ({brief['lint_a']['word_count']}w): \"{arm_a}\"")
+        emit("ok", "brief_ready", f"Stage 1 PASS ({pg_name}): '{title}' — Hook ({brief['lint_a']['word_count']}w): \"{arm_a}\"")
 
         # Pick rotated 4K physical jar B-roll + next open US Prime-Time slot
         srcs = block6_factory.list_source_clips()
@@ -599,16 +655,16 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
 
         if dry_run:
             plan_msg = (
-                f"Dry-Run PASS (0 cr spent): Would generate '{title}' in Flow -> splice 4K B-roll "
+                f"Dry-Run PASS ({pg_name}, 0 cr spent): Would generate '{title}' in Flow -> splice 4K B-roll "
                 f"({broll_pick['name'] if broll_pick else 'none'}) -> {cfg['auto_publish_mode']} "
                 f"({open_slot['label'] if open_slot else 'ready_to_post/'})"
             )
             emit("ok", "dry_run_done", plan_msg)
-            return {"ok": True, "dry_run": True, "brief": brief, "broll": broll_pick["name"] if broll_pick else "", "slot": open_slot}
+            return {"ok": True, "dry_run": True, "page_key": pk, "brief": brief, "broll": broll_pick["name"] if broll_pick else "", "slot": open_slot}
 
         # Stage 2: Google Flow 9:16 Video Generation (24 cr) directly in S20 FE Chrome
-        emit("ok", "generating_flow", f"Stage 2/5: Generating 8s 9:16 video in Google Flow (24 cr) for '{title}'...")
-        fl_start = block2_ai.start_flow_generate_job(spoken_line=arm_a, visual_prompt=visual, role="hook", on_event=on_event)
+        emit("ok", "generating_flow", f"Stage 2/5 ({pg_name}): Generating 8s 9:16 video in Google Flow (24 cr) for '{title}'...")
+        fl_start = block2_ai.start_flow_generate_job(spoken_line=arm_a, visual_prompt=visual, role="hook", on_event=on_event, page_key=pk)
         if not fl_start.get("ok"):
             raise RuntimeError(f"Flow start blocked: {fl_start.get('error')}")
 
@@ -627,8 +683,8 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         emit("ok", "flow_done", f"Stage 2 DONE (-24 cr): Downloaded {Path(flow_mp4).name}", credits_used=FLOW_CLIP_COST)
 
         # Stage 3: Block 6 On-Phone FFmpeg Video Factory + Cyan Safe-Zone Captions + 4K Jar B-roll + -14 LUFS
-        out_stem = f"SOFIA_Auto_{time.strftime('%m%d_%H%M')}_Bio150"
-        emit("ok", "assembling_reel", f"Stage 3/5: Assembling 1080x1920 Reel + Cyan Captions + 4K Jar ({broll_pick['name'] if broll_pick else 'none'})...")
+        out_stem = f"{pk.upper()}_Auto_{time.strftime('%m%d_%H%M')}_Bio150"
+        emit("ok", "assembling_reel", f"Stage 3/5 ({pg_name}): Assembling 1080x1920 Reel + Cyan Captions + 4K Jar ({broll_pick['name'] if broll_pick else 'none'})...")
         bld = block6_factory.start_build_reel_job(
             hook_path=flow_mp4,
             broll_path=broll_pick["path"] if broll_pick else "",
@@ -659,7 +715,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
 
         # Log experiment in Block 9 ledger
         create_phone_experiment(
-            title=title,
+            title=f"[{pg_name}] {title}",
             target_bottleneck=brief.get("bottleneck") or "Autopilot",
             isolated_variable=brief.get("isolated_variable") or title,
             arm_a_hook=arm_a,
@@ -669,14 +725,14 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         )
 
         # Stage 4: Draft compliant #ad 0-link Spanish caption ($0)
-        emit("ok", "drafting_caption", f"Stage 4/5: Drafting compliant #ad caption for {final_file} ($0)...")
-        cap_res = block7_publisher.draft_reel_caption_ai(final_file, angle=title)
+        emit("ok", "drafting_caption", f"Stage 4/5 ({pg_name}): Drafting compliant #ad caption for {final_file} ($0)...")
+        cap_res = block7_publisher.draft_reel_caption_ai(final_file, angle=title, page_key=pk)
         caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else f"{arm_a} Mira el enlace en mi bio #ad #Bienestar #Berberina"
 
         # Stage 5: Schedule for next US Prime Time (or leave ready_only)
         sched_label = "ready_to_post/ (Ready Only)"
         if cfg["auto_publish_mode"] == "schedule_prime" and open_slot:
-            sch = block7_publisher.enqueue_scheduled_reel(final_file, caption, open_slot["ts"])
+            sch = block7_publisher.enqueue_scheduled_reel(final_file, caption, open_slot["ts"], page_key=pk)
             if sch.get("ok"):
                 sched_label = open_slot["label"]
                 _AP_STATE["last_scheduled_for"] = sched_label
@@ -684,12 +740,12 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         emit(
             "ok",
             "completed",
-            f"Autopilot COMPLETE: Built & verified {final_file} (Sentinel PASS) -> {sched_label}",
+            f"Autopilot COMPLETE ({pg_name}): Built & verified {final_file} (Sentinel PASS) -> {sched_label}",
             reel_built=True,
             file_name=final_file,
             scheduled_for=sched_label,
         )
-        return {"ok": True, "file": final_file, "scheduled_for": sched_label, "title": title}
+        return {"ok": True, "page_key": pk, "file": final_file, "scheduled_for": sched_label, "title": title}
     except Exception as e:
         msg = str(e)[:220]
         _AP_STATE["last_error"] = msg
@@ -706,23 +762,29 @@ def autopilot_daemon_loop(on_event: Any = None) -> None:
     for _ in range(90):  # 180s staggered boot delay so Blocks 3/4/8 stabilize first
         time.sleep(2.0)
     while True:
-        cfg = load_autopilot_config()
-        if cfg["enabled"]:
-            try:
+        try:
+            cfg = load_autopilot_config()
+            if cfg["enabled"]:
                 run_autopilot_cycle(on_event=on_event, force=False, dry_run=False)
-            except Exception:
-                pass
-        interval = int(cfg["check_interval_sec"])
-        _AP_STATE["next_check_ts"] = time.time() + interval
-        waited = 0
-        while waited < interval:
-            time.sleep(5.0)
-            waited += 5
-            if not load_autopilot_config()["enabled"]:
-                _AP_STATE["next_check_ts"] = 0.0
-                break
-        while not load_autopilot_config()["enabled"]:
-            time.sleep(5.0)
+            interval = int(cfg["check_interval_sec"])
+            _AP_STATE["next_check_ts"] = time.time() + interval
+            waited = 0
+            while waited < interval:
+                time.sleep(5.0)
+                waited += 5
+                if not load_autopilot_config()["enabled"]:
+                    _AP_STATE["next_check_ts"] = 0.0
+                    break
+            while not load_autopilot_config()["enabled"]:
+                time.sleep(5.0)
+        except Exception as e:
+            _AP_STATE["last_error"] = str(e)[:220]
+            if callable(on_event):
+                try:
+                    on_event("fault", f"[Autopilot] Daemon loop fault: {str(e)[:160]}")
+                except Exception:
+                    pass
+            time.sleep(30.0)
 
 
 def build_block9_humanized(bneck: dict[str, Any], strat: dict[str, Any], brief: dict[str, Any] | None, ap: dict[str, Any]) -> dict[str, Any]:
@@ -867,6 +929,11 @@ def generate_crazy_lab_brief(
     return brief
 
 
+def _adapt_lupita_hook_fallback(hook: str, vocative: str) -> str:
+    s = re.sub(r"\b(mija|mijo|hijo|hija|abuelita|abuela)\b", vocative, (hook or "").strip(), flags=re.I)
+    return block2_ai.sanitize_plain_text(s)
+
+
 def graduate_lab_winner(
     *,
     title: str,
@@ -892,8 +959,8 @@ def graduate_lab_winner(
     update_gene_status(gene_id, "WINNING", gene_overrides_file=gene_overrides_file)
 
     # 2. Adapt the winning viral angle into Sofía (Amiga) & Carlos (Compa) voices at $0 (with clean deterministic fallback)
-    sofia_hook = h
-    carlos_hook = h
+    sofia_hook = _adapt_lupita_hook_fallback(h, "amiga")
+    carlos_hook = _adapt_lupita_hook_fallback(h, "compa")
     try:
         adapt_prompt = (
             f"A wild viral Reel hook just WON on our test page Doña Lupita Sin Filtro:\n"
@@ -915,20 +982,39 @@ def graduate_lab_winner(
                 for line in str(adata.get("text") or "").splitlines():
                     up = line.strip()
                     if up.upper().startswith("SOFIA:"):
-                        sofia_hook = block2_ai.sanitize_plain_text(up.split(":", 1)[1].strip().strip('"'))
+                        cand_s = block2_ai.sanitize_plain_text(up.split(":", 1)[1].strip().strip('"'))
+                        if cand_s:
+                            sofia_hook = _adapt_lupita_hook_fallback(cand_s, "amiga")
                     elif up.upper().startswith("CARLOS:"):
-                        carlos_hook = block2_ai.sanitize_plain_text(up.split(":", 1)[1].strip().strip('"'))
+                        cand_c = block2_ai.sanitize_plain_text(up.split(":", 1)[1].strip().strip('"'))
+                        if cand_c:
+                            carlos_hook = _adapt_lupita_hook_fallback(cand_c, "compa")
     except Exception:
         pass
 
-    # 3. Create ready-to-run experiments for Sofía & Carlos in Block 9 ledger
+    # Rebuild visual prompts cleanly per target persona (never leak Lupita's 67yo visual prompt)
+    sofia_visual = (
+        "Handheld smartphone selfie in bright US kitchen, 48yo US Hispanic woman "
+        "holding the matte-burgundy Rootation Berberine Gummies jar upright at chest-high eye-level, "
+        "natural window light, slight handheld sway."
+    )
+    carlos_visual = (
+        "Handheld smartphone video in warm US kitchen, 50yo US Hispanic man with salt-and-pepper beard "
+        "in navy henley holding the matte-burgundy Rootation Berberine Gummies jar upright at chest-high eye-level, "
+        "natural window light, slight handheld sway."
+    )
+
+    sofia_lint = block2_ai.lint_flow_prompt(spoken_line=sofia_hook, visual_prompt=sofia_visual, role="hook")
+    carlos_lint = block2_ai.lint_flow_prompt(spoken_line=carlos_hook, visual_prompt=carlos_visual, role="hook")
+
+    # 3. Create ready-to-run experiments for Sofía & Carlos in Block 9 ledger (never copy raw 'Mija' arm_b_hook)
     exp_s = create_phone_experiment(
         title=f"[Graduated -> Sofía] {t}",
         target_bottleneck="Graduated from Doña Lupita Lab",
         isolated_variable=angle or t,
         arm_a_hook=sofia_hook,
-        arm_b_hook=h,
-        visual_prompt=visual_prompt,
+        arm_b_hook="",
+        visual_prompt=sofia_visual,
         prediction="Graduated Lab viral mechanic adapted to Sofía Bienestar warm voice.",
         custom_exps_file=custom_exps_file,
     )
@@ -937,8 +1023,8 @@ def graduate_lab_winner(
         target_bottleneck="Graduated from Doña Lupita Lab",
         isolated_variable=angle or t,
         arm_a_hook=carlos_hook,
-        arm_b_hook=h,
-        visual_prompt=visual_prompt,
+        arm_b_hook="",
+        visual_prompt=carlos_visual,
         prediction="Graduated Lab viral mechanic adapted to Carlos Rutina Real buddy voice.",
         custom_exps_file=custom_exps_file,
     )
@@ -947,6 +1033,8 @@ def graduate_lab_winner(
         "gene_id": gene_id,
         "sofia_hook": sofia_hook,
         "carlos_hook": carlos_hook,
+        "sofia_lint": sofia_lint,
+        "carlos_lint": carlos_lint,
         "sofia_exp": exp_s.get("experiment"),
         "carlos_exp": exp_c.get("experiment"),
     }

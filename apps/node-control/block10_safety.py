@@ -11,6 +11,8 @@ import json
 import os
 import shutil
 import sqlite3
+import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -41,11 +43,24 @@ def _read_json(path: Path, default: Any) -> Any:
     return default
 
 
+_WRITE_LOCK = threading.Lock()
+
+
 def _write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
+    payload = json.dumps(data, indent=2, ensure_ascii=False)
+    with _WRITE_LOCK:
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
 
 def _probe_http(url: str, timeout: float = 3.0) -> tuple[bool, float, Any]:
@@ -172,14 +187,24 @@ def run_full_safety_audit(*, state_file: Path | None = None, db_path: Path | Non
     # 3. SQLite DB Integrity (PRAGMA quick_check)
     db_ok = False
     db_detail = ""
+    conn = None
     try:
-        conn = block3_closer.init_db(db_path)
+        target_db = db_path or block3_closer.STATE_DB
+        target_db.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(target_db), timeout=30.0)
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA journal_mode=WAL")
         res = conn.execute("PRAGMA quick_check").fetchone()
-        conn.close()
         db_ok = bool(res and str(res[0]).lower() == "ok")
         db_detail = "PRAGMA quick_check: ok" if db_ok else str(res)
     except Exception as e:
         db_detail = str(e)[:80]
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
     checks.append({"id": "sqlite", "name": "SQLite Database Integrity", "ok": db_ok, "detail": db_detail})
 
     # 4. Phone Storage Free Space
@@ -344,7 +369,7 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
     )
 
     active_loops = sum(1 for l in loops if l["enabled"])
-    brave_busy = block3_closer._BRAVE_LOCK.locked()
+    brave_busy = block3_closer.is_brave_lock_held()
     batt = ((runtime_snapshot or {}).get("hardware") or {}).get("battery") or {}
 
     c_score = {

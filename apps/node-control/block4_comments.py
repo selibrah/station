@@ -37,32 +37,42 @@ BRAVE_PKG = os.environ.get("ROOTATION_ANDROID_BROWSER", "com.brave.browser")
 DEFAULT_ASSET_ID = os.environ.get("ROOTATION_ASSET_ID", "1538603465993151")
 DEFAULT_PAGE_NAME = os.environ.get("ROOTATION_PAGE_NAME", "Sofía Bienestar")
 BIO_LINK = os.environ.get("ROOTATION_BIO_LINK", "https://linktw.in/lpsneg")
-_CUR_PAGE: dict[str, Any] | None = None
+_CUR_PAGE = threading.local()
 _PAGE_ROTATE_IDX = 0
 
 
+def _get_cur_page() -> dict[str, Any] | None:
+    return getattr(_CUR_PAGE, "page", None)
+
+
+def _set_cur_page(page: dict[str, Any] | None) -> None:
+    _CUR_PAGE.page = page
+
+
 def _cur_aid() -> str:
-    return str((_CUR_PAGE or {}).get("asset_id") or DEFAULT_ASSET_ID)
+    return str((_get_cur_page() or {}).get("asset_id") or DEFAULT_ASSET_ID)
 
 
 def _cur_page() -> str:
-    return str((_CUR_PAGE or {}).get("page_name") or DEFAULT_PAGE_NAME)
+    return str((_get_cur_page() or {}).get("page_name") or DEFAULT_PAGE_NAME)
 
 
 def _cur_bio() -> str:
-    return str((_CUR_PAGE or {}).get("bio_link") or BIO_LINK)
+    return str((_get_cur_page() or {}).get("bio_link") or BIO_LINK)
 
 
 def _cur_voice() -> str:
-    return str((_CUR_PAGE or {}).get("voice_style") or "a warm US Hispanic wellness creator (45+)")
+    return str((_get_cur_page() or {}).get("voice_style") or "a warm US Hispanic wellness creator (45+)")
 
 COMMENT_HOT_RE = re.compile(
-    r"(precio|cu[aá]nto|cuestan|comprar|consigo|necesito|quiero|d[oó]nde|amazon|amason|"
-    r"berberina|verberina|gomita|frasco|dosis|una\s+y\s+t[uú]\s+dices|c[oó]mo\s+se\s+toman|"
-    r"az[uú]car|azucar|yes|s[ií]|info|link|enlace|tarjeta|california|texas|florida)",
+    r"(precio|cu[aá]nto(\s+vale)?|cuestan|comprar|consigo|d[oó]nde\s+lo\s+consigo|"
+    r"me\s+interesa|para\s+qu[eé]\s+sirve|sin\s+tarjeta|gotas|diabetes|env[ií]an|"
+    r"necesito|quiero|d[oó]nde|amazon|amason|berberina|verberina|gomita|frasco|dosis|"
+    r"una\s+y\s+t[uú]\s+dices|c[oó]mo\s+se\s+toman|az[uú]car|azucar|yes|s[ií]|info|"
+    r"link|enlace|tarjeta|california|texas|florida)",
     re.I,
 )
-COMMENT_LOW_RE = re.compile(r"^(gracias|am[eé]n|bendiciones|bonito|hermosa|saludos|ok|👍|❤️|🙏)+[\s!?.]*$", re.I)
+COMMENT_LOW_RE = re.compile(r"^(?:[\s,]*(?:gracias|am[eé]n|bendiciones|bonito|hermosa|saludos|ok|👍|❤️|🙏))+[\s!?.]*$", re.I)
 
 _COMMENTS_CACHE: dict[str, Any] = {
     "last_scan_ts": 0.0,
@@ -203,7 +213,6 @@ def get_auto_status() -> dict[str, Any]:
 
 def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False, page: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run one safe, anti-ban autonomous Comments + C2DM sweep (supports Multi-Page rotation)."""
-    global _CUR_PAGE
     def log(lvl: str, msg: str) -> None:
         if callable(on_event):
             try:
@@ -230,7 +239,7 @@ def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False, page: 
 
     pub_sent: list[str] = []
     c2dm_sent: list[str] = []
-    _CUR_PAGE = page
+    _set_cur_page(page)
     try:
         _AUTO_STATE["running_sweep"] = True
         _AUTO_STATE["state"] = "scanning"
@@ -267,16 +276,16 @@ def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False, page: 
             recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
         )
 
-        # If current Reel has 0 unhandled hot commenters, inspect next fresh Reel (up to max_posts_check)
+        # If current Reel has 0 unhandled hot commenters, inspect next top Reels (up to max_posts_check)
+        # Do NOT skip top posts solely because has_new==False (viral Reels often have remaining unhandled commenters)
         if not candidates and len(posts) > 1 and cfg["max_posts_check"] > 1:
             active_t = (scan.get("active_post_title") or "").strip().lower()
+            ordered_posts = sorted(posts, key=lambda p: 0 if p.get("has_new") else 1)
             checked = 1
-            for p in posts:
+            for p in ordered_posts:
                 if checked >= cfg["max_posts_check"]:
                     break
                 if active_t and active_t[:25] in (p.get("title") or "").lower():
-                    continue
-                if not p.get("has_new"):
                     continue
                 checked += 1
                 scan2 = scan_facebook_comments(post_ref=p["ref"])
@@ -369,7 +378,7 @@ def run_auto_comments_sweep(on_event: Any = None, *, force: bool = False, page: 
         log("warn", f"Auto-Comments error: {str(e)[:140]}")
         return {"ok": False, "error": str(e)[:180]}
     finally:
-        _CUR_PAGE = None
+        _set_cur_page(None)
         _AUTO_STATE["running_sweep"] = False
         _AUTO_STATE["current_author"] = ""
         _AUTO_STATE["last_sweep_ts"] = time.time()
@@ -384,23 +393,33 @@ def auto_comments_daemon_loop(on_event: Any = None) -> None:
     for _ in range(37):
         time.sleep(2.0)
     while True:
-        cfg = load_auto_config()
-        interval = cfg["sweep_interval_sec"] + random.randint(0, 45)
-        if not cfg["paused"]:
-            active_pages = pages_registry.get_active_pages()
-            pg = active_pages[_PAGE_ROTATE_IDX % len(active_pages)]
-            _PAGE_ROTATE_IDX += 1
-            run_auto_comments_sweep(on_event=on_event, force=False, page=pg)
-        _AUTO_STATE["next_sweep_ts"] = time.time() + interval
-        waited = 0
-        while waited < interval:
-            time.sleep(2.0)
-            waited += 2
-            if is_comments_paused():
-                _AUTO_STATE["next_sweep_ts"] = 0.0
-                break
-        while is_comments_paused():
-            time.sleep(3.0)
+        try:
+            cfg = load_auto_config()
+            interval = cfg["sweep_interval_sec"] + random.randint(0, 45)
+            if not cfg["paused"]:
+                active_pages = pages_registry.get_active_pages()
+                if active_pages:
+                    pg = active_pages[_PAGE_ROTATE_IDX % len(active_pages)]
+                    _PAGE_ROTATE_IDX += 1
+                    run_auto_comments_sweep(on_event=on_event, force=False, page=pg)
+            _AUTO_STATE["next_sweep_ts"] = time.time() + interval
+            waited = 0
+            while waited < interval:
+                time.sleep(2.0)
+                waited += 2
+                if is_comments_paused():
+                    _AUTO_STATE["next_sweep_ts"] = 0.0
+                    break
+            while is_comments_paused():
+                time.sleep(3.0)
+        except Exception as e:
+            _AUTO_STATE["last_error"] = str(e)[:180]
+            if callable(on_event):
+                try:
+                    on_event("fault", f"Auto-Comments daemon fault: {str(e)[:140]}")
+                except Exception:
+                    pass
+            time.sleep(15.0)
 
 
 def _http_json(method: str, url: str, body: dict[str, Any] | None = None, timeout: float = 25.0) -> tuple[bool, int, float, Any]:
@@ -422,19 +441,25 @@ def _http_json(method: str, url: str, body: dict[str, Any] | None = None, timeou
         return False, 0, round((time.monotonic() - t0) * 1000, 1), str(e)[:240]
 
 
-def get_comment_rates(db_path: Path | None = None) -> dict[str, Any]:
+def get_comment_rates(db_path: Path | None = None, asset_id: str | None = None) -> dict[str, Any]:
     conn = block3_closer.init_db(db_path)
+    aid = str(asset_id or _cur_aid())
     try:
         now = time.time()
-        c2dm_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND ts>=?", (now - 3600,)).fetchone()[0]
-        c2dm_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND ts>=?", (now - 86400,)).fetchone()[0]
-        pub_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND ts>=?", (now - 3600,)).fetchone()[0]
-        pub_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND ts>=?", (now - 86400,)).fetchone()[0]
-        rows = conn.execute(
-            "SELECT ts, kind, buyer_name, reply_text FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') ORDER BY ts DESC LIMIT 12"
+        c2dm_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND asset_id=? AND ts>=?", (aid, now - 3600)).fetchone()[0]
+        c2dm_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND asset_id=? AND ts>=?", (aid, now - 86400)).fetchone()[0]
+        pub_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND asset_id=? AND ts>=?", (aid, now - 3600)).fetchone()[0]
+        pub_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND asset_id=? AND ts>=?", (aid, now - 86400)).fetchone()[0]
+        dedup_rows = conn.execute(
+            "SELECT kind, buyer_name FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') AND asset_id=? AND ts>=?",
+            (aid, now - 86400),
         ).fetchall()
-        recent_c2dm = {r[2].strip().lower() for r in rows if r[1] == "c2dm" and (now - float(r[0])) < 86400}
-        recent_pub = {r[2].strip().lower() for r in rows if r[1] == "public_comment" and (now - float(r[0])) < 86400}
+        recent_c2dm = {r[1].strip().lower() for r in dedup_rows if r[0] == "c2dm" and r[1]}
+        recent_pub = {r[1].strip().lower() for r in dedup_rows if r[0] == "public_comment" and r[1]}
+        rows = conn.execute(
+            "SELECT ts, kind, buyer_name, reply_text FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') AND asset_id=? ORDER BY ts DESC LIMIT 12",
+            (aid,),
+        ).fetchall()
     finally:
         conn.close()
 
@@ -491,9 +516,9 @@ def score_comment(author: str, text: str, *, already_c2dm: bool = False, already
         return {
             "score": 68,
             "tier": "warm",
-            "c2dm_eligible": False,
+            "c2dm_eligible": not already_c2dm,
             "needs_reply": not already_replied,
-            "reason": "Comment inquiry (public reply recommended)",
+            "reason": "Comment inquiry (public reply + C2DM eligible)",
         }
     return {"score": 40, "tier": "low", "c2dm_eligible": False, "needs_reply": False, "reason": "Short / low signal"}
 
@@ -706,6 +731,16 @@ def scan_facebook_comments(post_ref: str = "") -> dict[str, Any]:
         }
 
 
+def _lint_c2dm_with_bio(text: str) -> tuple[bool, list[str]]:
+    ok, issues = block2_ai.lint_sofia_text(text, require_amazon=True, forbid_urls=False)
+    bio = _cur_bio()
+    bio_slug = bio.lower().split("://", 1)[-1].rstrip("/")
+    if bio_slug and bio_slug not in (text or "").lower():
+        issues = list(issues) + [f"Missing required bio link ({bio})"]
+        ok = False
+    return ok, issues
+
+
 def parse_dual_draft_output(raw_text: str) -> tuple[str, str]:
     """Parse combined single-call Pocket AI output ('PUBLIC: ...' / 'C2DM: ...') into (public_reply, c2dm_reply)."""
     txt = (raw_text or "").strip()
@@ -749,7 +784,7 @@ def draft_comment_and_c2dm(author: str, comment_text: str) -> dict[str, Any]:
         return {"ok": False, "error": "Pocket AI did not return both PUBLIC: and C2DM: lines"}
 
     pub_lint_ok, pub_issues = lint_public_comment_reply(pub_text)
-    dm_lint_ok, dm_issues = block2_ai.lint_sofia_text(dm_text, require_amazon=True, forbid_urls=False)
+    dm_lint_ok, dm_issues = _lint_c2dm_with_bio(dm_text)
 
     packet = {
         "ok": True,
@@ -934,7 +969,7 @@ def send_public_comment_reply(author: str, reply_text: str) -> dict[str, Any]:
 def send_c2dm_private_reply(author: str, dm_text: str) -> dict[str, Any]:
     """Send a Header-Locked C2DM private reply via Meta Business Suite's 'Reply in Messenger' modal (<=6/hr)."""
     clean = block2_ai.sanitize_plain_text(dm_text)
-    lint_ok, issues = block2_ai.lint_sofia_text(clean, require_amazon=True, forbid_urls=False)
+    lint_ok, issues = _lint_c2dm_with_bio(clean)
     if not lint_ok:
         return {"ok": False, "sent": False, "error": "C2DM Compliance Linter blocked: " + "; ".join(issues)}
 
@@ -988,8 +1023,7 @@ def send_c2dm_private_reply(author: str, dm_text: str) -> dict[str, Any]:
             after_snap = _snap_comments_page(navigate=False)
             els_after = after_snap.get("elements") or []
             has_modal_after = any("Reply in Messenger" in (e.get("label") or "") for e in els_after)
-            has_send_btn_after = any(e.get("role") == "button" and (e.get("label") or "").strip().lower() == "send message" for e in els_after)
-            if not has_modal_after or not has_send_btn_after:
+            if not has_modal_after:
                 modal_closed = True
                 break
         sent_ok = bool(s_ok and isinstance(s_data, dict) and s_data.get("ok") and modal_closed)

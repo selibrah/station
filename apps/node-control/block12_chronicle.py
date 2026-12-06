@@ -109,8 +109,9 @@ def _fmt_short_ts(ts: float) -> str:
 def init_db(db_path: Path | None = None) -> sqlite3.Connection:
     p = db_path or CHRONICLE_DB
     p.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(p), timeout=10.0)
+    conn = sqlite3.connect(str(p), timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=10000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(
@@ -574,18 +575,21 @@ def sync_economic_and_delivery_deltas(
                 last_send_id = int(_get_baseline(conn, "last_brave_send_id") or 0)
                 cutoff_7d = now - (7 * 86400.0)
                 try:
-                    bconn = sqlite3.connect(str(bdb), timeout=5.0)
-                    bconn.row_factory = sqlite3.Row
-                    rows = bconn.execute(
-                        """
-                        SELECT id, ts, kind, buyer_name, reply_text, verified
-                        FROM brave_sends
-                        WHERE id > ? AND ts >= ?
-                        ORDER BY id ASC LIMIT 200
-                        """,
-                        (last_send_id, cutoff_7d),
-                    ).fetchall()
-                    bconn.close()
+                    bconn = sqlite3.connect(str(bdb), timeout=30.0)
+                    try:
+                        bconn.row_factory = sqlite3.Row
+                        bconn.execute("PRAGMA busy_timeout=10000")
+                        rows = bconn.execute(
+                            """
+                            SELECT id, ts, kind, buyer_name, reply_text, verified
+                            FROM brave_sends
+                            WHERE id > ? AND ts >= ?
+                            ORDER BY id ASC LIMIT 200
+                            """,
+                            (last_send_id, cutoff_7d),
+                        ).fetchall()
+                    finally:
+                        bconn.close()
                     max_id = last_send_id
                     for r in rows:
                         max_id = max(max_id, int(r["id"]))

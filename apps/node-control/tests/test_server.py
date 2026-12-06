@@ -996,6 +996,87 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertTrue(all("detail" in g and "command" in g for g in st["phone_guides"]))
         self.assertGreaterEqual(len(st["pages"]), 3)
 
+    def test_sprint_a_hotfixes(self):
+        import threading
+        import time
+        import block2_ai
+        import block3_closer
+        import block4_comments
+        import block9_strategist
+
+        # 1. RLock-safe is_brave_lock_held() works across threads
+        self.assertFalse(block3_closer.is_brave_lock_held())
+        held_seen = []
+        ready = threading.Event()
+        release = threading.Event()
+        def _holder():
+            with block3_closer._BRAVE_LOCK:
+                ready.set()
+                release.wait(timeout=3.0)
+        t = threading.Thread(target=_holder)
+        t.start()
+        ready.wait(timeout=2.0)
+        held_seen.append(block3_closer.is_brave_lock_held())
+        release.set()
+        t.join(timeout=2.0)
+        self.assertEqual(held_seen, [True])
+        self.assertFalse(block3_closer.is_brave_lock_held())
+
+        # 2. Multi-turn objection reply within 24h is NOT silenced; plain thanks IS suppressed
+        obj = block3_closer.score_buyer_lead("Maria Test", "No tengo tarjeta, ¿cómo pago en Amazon?", recently_sent=True)
+        self.assertTrue(obj["needs_reply"])
+        self.assertGreaterEqual(obj["score"], 80)
+        thx = block3_closer.score_buyer_lead("Maria Test", "Muchas gracias!", recently_sent=True)
+        self.assertFalse(thx["needs_reply"])
+
+        # 3. Per-asset_id rate isolation & >12 buyers 24h dedup (no LIMIT 12 drop)
+        db = Path(self.tmp.name) / "sprint_a_rates.db"
+        conn = block3_closer.init_db(db)
+        try:
+            for i in range(15):
+                conn.execute(
+                    "INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)",
+                    (time.time(), "direct_dm", "1538603465993151", f"Buyer {i}", "hola"),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        r_sofia = block3_closer.get_rate_stats("direct_dm", db_path=db, asset_id="1538603465993151")
+        r_carlos = block3_closer.get_rate_stats("direct_dm", db_path=db, asset_id="1503088536215663")
+        self.assertEqual(len(r_sofia["recent_buyers_24h"]), 15)
+        self.assertEqual(r_carlos["hr_count"], 0)
+        self.assertTrue(r_carlos["allowed"])
+
+        # 4. Expanded Block 4 hot keywords catch 'me interesa' / 'para qué sirve' for C2DM
+        sc = block4_comments.score_comment("Chuy Hernandez", "Me interesa, para qué sirve?")
+        self.assertTrue(sc["c2dm_eligible"])
+        self.assertGreaterEqual(sc["score"], 65)
+
+        # 5. Unified compliance regex blocks ozempic + enforces required_url
+        ok_oz, errs_oz = block2_ai.lint_sofia_text("Mejor que ozempic en Amazon EE. UU. https://linktwin.co/slgfhg", require_amazon=True)
+        self.assertFalse(ok_oz)
+        ok_url, errs_url = block2_ai.lint_sofia_text(
+            "Solo en Amazon EE. UU. 2 gomitas con la cena https://linktw.in/lpsneg",
+            require_amazon=True,
+            required_url="https://linktwin.co/slgfhg",
+        )
+        self.assertFalse(ok_url)
+
+        # 6. Crazy Lab graduation NEVER leaks 67yo grandmother prompt into Sofía/Carlos
+        go_f = Path(self.tmp.name) / "sa_genes.json"
+        ce_f = Path(self.tmp.name) / "sa_exps.json"
+        grad = block9_strategist.graduate_lab_winner(
+            title="Pastillas Gigantes",
+            hook="¡Mija, suelta esas pastillas de caballo!",
+            angle="Telenovela",
+            visual_prompt="67-year-old Mexican-American grandmother in cardigan",
+            gene_overrides_file=go_f,
+            custom_exps_file=ce_f,
+        )
+        self.assertTrue(grad["ok"])
+        self.assertNotIn("67-year-old", grad["sofia_exp"]["visual_prompt"].lower())
+        self.assertNotIn("grandmother", grad["carlos_exp"]["visual_prompt"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

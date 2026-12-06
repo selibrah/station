@@ -383,14 +383,21 @@ def auto_telemetry_daemon_loop(on_event: Any = None) -> None:
     """Staggered 3-hour background telemetry sync so Insights & LinkTw.in stay fresh 24/7."""
     time.sleep(150.0)
     while True:
-        cfg = load_config()
-        if cfg["auto_sync_enabled"]:
-            try:
+        sleep_sec = 10800.0
+        try:
+            cfg = load_config()
+            sleep_sec = float(cfg.get("interval_sec") or 10800)
+            if cfg.get("auto_sync_enabled"):
                 if not block3_closer.get_auto_status().get("running_sweep") and not block4_comments.get_auto_status().get("running_sweep"):
                     sync_all_telemetry(include_meta=True, include_linktwin=True, on_event=on_event)
-            except Exception:
-                pass
-        time.sleep(float(cfg["interval_sec"]))
+        except Exception as e:
+            if callable(on_event):
+                try:
+                    on_event("fault", f"Block 8 telemetry daemon fault: {str(e)[:160]}")
+                except Exception:
+                    pass
+            sleep_sec = min(sleep_sec, 300.0)
+        time.sleep(max(60.0, sleep_sec))
 
 
 def compute_funnel_metrics(meta: dict[str, Any], b5: dict[str, Any]) -> dict[str, Any]:

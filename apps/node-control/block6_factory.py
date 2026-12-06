@@ -320,7 +320,7 @@ def list_source_clips() -> dict[str, list[dict[str, Any]]]:
         cands = sorted(DOWNLOADS_DIR.glob("*.mp4"), key=lambda x: x.stat().st_mtime, reverse=True)
         for p in cands[:12]:
             # Prioritize Flow/rootation/sofia/reel clips first
-            if any(k in p.name.lower() for k in ("woman", "gummy", "berberin", "sofia", "flow", "rootation", "reel", "exp")):
+            if any(k in p.name.lower() for k in ("woman", "woman_holding", "man_holding", "gummy", "berberin", "sofia", "carlos", "lupita", "abuela", "flow", "rootation", "reel", "exp")):
                 info = probe_media(p)
                 info["source"] = "flow_download"
                 hooks.append(info)
@@ -431,6 +431,7 @@ def start_build_reel_job(
     captions: list[dict[str, Any]] | None = None,
     script_text: str = "",
     output_name: str = "",
+    page_key: str = "",
     normalize_audio: bool = True,
     on_event: Any = None,
 ) -> dict[str, Any]:
@@ -457,9 +458,11 @@ def start_build_reel_job(
         if not lint_ok:
             return {"ok": False, "error": "Sentinel Caption Linter blocked: " + "; ".join(errs)}
 
-    stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", (output_name or f"SOFIA_Reel_{time.strftime('%m%d_%H%M')}").strip()).strip("_")[:60]
+    pk = re.sub(r"[^a-z0-9_-]+", "", (page_key or "sofia").strip().lower()) or "sofia"
+    default_stem = f"{pk.upper()}_Reel_{time.strftime('%m%d_%H%M')}"
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", (output_name or default_stem).strip()).strip("_")[:60]
     if not stem:
-        stem = f"SOFIA_Reel_{time.strftime('%m%d_%H%M')}"
+        stem = default_stem
     out_filename = f"{stem}.mp4"
 
     with _JOB_LOCK:

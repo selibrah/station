@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import inspect
 import json
 import mimetypes
 import os
@@ -50,7 +51,7 @@ import node_platform
 import pages_registry
 import pc_tunnel_setup
 
-APP_VERSION = "2.4.0-4g-tunnel-wizard"
+APP_VERSION = "2.5.0-sprint-a-hardened"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -104,6 +105,7 @@ _WATCHDOG_STATE: dict[str, Any] = {
     "recoveries": 0,
     "last_recovery": "",
     "service_fail_streaks": {},
+    "thermal_tripped": False,
 }
 
 
@@ -180,6 +182,12 @@ def verify_session_token(token: str) -> bool:
 def check_login_rate_limit(client_key: str) -> bool:
     now = time.time()
     with _STATE_LOCK:
+        stale_keys = [k for k, ts_list in _LOGIN_ATTEMPTS.items() if not any(now - t < 60.0 for t in ts_list)]
+        for k in stale_keys:
+            _LOGIN_ATTEMPTS.pop(k, None)
+        if len(_LOGIN_ATTEMPTS) > 4096:
+            for k in list(_LOGIN_ATTEMPTS.keys())[: len(_LOGIN_ATTEMPTS) - 2048]:
+                _LOGIN_ATTEMPTS.pop(k, None)
         hist = [t for t in _LOGIN_ATTEMPTS.get(client_key, []) if now - t < 60.0]
         if len(hist) >= 6:
             _LOGIN_ATTEMPTS[client_key] = hist
@@ -1015,20 +1023,25 @@ def watchdog_loop() -> None:
             fg_pkg = meta["fg_pkg"] or ""
             in_flow_grace = (
                 (time.time() < _WATCHDOG_STATE.get("flow_grace_until", 0.0))
+                or block3_closer.is_brave_lock_held()
                 or block2_ai.get_flow_job().get("running")
                 or block7_publisher._PUB_JOB.get("running")
-                or (fg_pkg in ("com.android.chrome", "com.google.android.photopicker", "com.google.android.documentsui"))
+                or (fg_pkg in ("com.android.chrome", "com.google.android.photopicker", "com.google.android.documentsui", "android"))
             )
             if guards.get("auto_refocus_brave") and not in_flow_grace and meta["ps_ok"] and meta["a11y_ok"] and not meta["dev_locked"] and meta["screen_on"]:
                 if not meta["brave_focused"]:
                     if _WATCHDOG_STATE["brave_bg_since"] == 0.0:
                         _WATCHDOG_STATE["brave_bg_since"] = time.time()
                     elif (time.time() - _WATCHDOG_STATE["brave_bg_since"]) >= 60.0:
-                        res = action_focus_brave()
-                        if res.get("focused"):
-                            _WATCHDOG_STATE["recoveries"] += 1
-                            _WATCHDOG_STATE["last_recovery"] = f"Refocused Brave at {time.strftime('%H:%M:%S')}"
-                        _WATCHDOG_STATE["brave_bg_since"] = 0.0
+                        if block3_closer._BRAVE_LOCK.acquire(blocking=False):
+                            try:
+                                res = action_focus_brave()
+                            finally:
+                                block3_closer._BRAVE_LOCK.release()
+                            if res.get("focused"):
+                                _WATCHDOG_STATE["recoveries"] += 1
+                                _WATCHDOG_STATE["last_recovery"] = f"Refocused Brave at {time.strftime('%H:%M:%S')}"
+                            _WATCHDOG_STATE["brave_bg_since"] = 0.0
                 else:
                     _WATCHDOG_STATE["brave_bg_since"] = 0.0
             else:
@@ -1057,13 +1070,27 @@ def watchdog_loop() -> None:
                 temp = batt.get("temperature")
                 pct = batt.get("percentage")
                 unplugged = "PLUGGED" not in str(batt.get("plugged") or "").upper()
+                if temp is not None and float(temp) >= 41.0:
+                    if not _WATCHDOG_STATE.get("thermal_tripped"):
+                        _WATCHDOG_STATE["thermal_tripped"] = True
+                        try:
+                            block10_safety.emergency_stop_all(
+                                reason=f"Thermal guard tripped ({temp}°C >= 41°C)",
+                                on_event=append_event,
+                            )
+                        except Exception:
+                            pass
+                elif temp is not None and float(temp) <= 38.5 and _WATCHDOG_STATE.get("thermal_tripped"):
+                    _WATCHDOG_STATE["thermal_tripped"] = False
+
                 if (temp is not None and temp >= 41.0) or (unplugged and pct is not None and pct <= 25):
                     try:
                         CLOSER_PAUSE_FILE.parent.mkdir(parents=True, exist_ok=True)
                         CLOSER_PAUSE_FILE.touch(exist_ok=True)
                     except Exception:
                         pass
-                    append_event("fault", f"Thermal/power safety pause active (battery={pct}%, temp={temp}°C)")
+                    if unplugged and pct is not None and pct <= 25:
+                        append_event("fault", f"Thermal/power safety pause active (battery={pct}%, temp={temp}°C)")
         except Exception as e:
             append_event("warn", f"Watchdog tick error: {str(e)[:120]}")
         time.sleep(30.0)
@@ -1085,6 +1112,8 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         return p, parsed.query or ""
 
     def _is_loopback_direct(self) -> bool:
+        if os.environ.get("NODE_CONTROL_TRUST_LOOPBACK", "0") != "1":
+            return False
         # Proxied Funnel requests carry X-Forwarded-For or Tailscale headers -> NOT direct loopback
         if self.headers.get("X-Forwarded-For") or self.headers.get("Tailscale-User-Login"):
             return False
@@ -1110,9 +1139,16 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             return True
         return False
 
+    def _client_ip(self) -> str:
+        peer = self.client_address[0] if self.client_address else "unknown"
+        if peer in ("127.0.0.1", "::1"):
+            xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+            if xff:
+                return xff
+        return peer
+
     def _client_key(self) -> str:
-        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-        return xff or (self.client_address[0] if self.client_address else "unknown")
+        return self._client_ip()
 
     def _send_json(self, status: int, payload: Any, extra_headers: list[tuple[str, str]] | None = None) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -1167,8 +1203,13 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             return
         if path.startswith("/static/"):
             rel = path[len("/static/"):]
+            static_root = STATIC_DIR.resolve()
             target = (STATIC_DIR / rel).resolve()
-            if str(target).startswith(str(STATIC_DIR.resolve())):
+            try:
+                allowed = target.is_relative_to(static_root)
+            except AttributeError:
+                allowed = (target == static_root) or (static_root in target.parents)
+            if allowed:
                 self._send_file(target)
                 return
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
@@ -1655,16 +1696,25 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
             return
         if path == "/api/v1/block6/build-reel":
-            res = block6_factory.start_build_reel_job(
-                hook_path=str(body.get("hook_path") or ""),
-                broll_path=str(body.get("broll_path") or ""),
-                broll_sec=float(body.get("broll_sec") or 3.5),
-                captions=body.get("captions") if isinstance(body.get("captions"), list) else None,
-                script_text=str(body.get("script_text") or ""),
-                output_name=str(body.get("output_name") or ""),
-                normalize_audio=bool(body.get("normalize_audio", True)),
-                on_event=append_event,
-            )
+            build_kwargs: dict[str, Any] = {
+                "hook_path": str(body.get("hook_path") or ""),
+                "broll_path": str(body.get("broll_path") or ""),
+                "broll_sec": float(body.get("broll_sec") or 3.5),
+                "captions": body.get("captions") if isinstance(body.get("captions"), list) else None,
+                "script_text": str(body.get("script_text") or ""),
+                "output_name": str(body.get("output_name") or ""),
+                "normalize_audio": bool(body.get("normalize_audio", True)),
+                "on_event": append_event,
+            }
+            try:
+                sig_params = inspect.signature(block6_factory.start_build_reel_job).parameters
+                if "page_key" in sig_params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                ):
+                    build_kwargs["page_key"] = str(body.get("page_key") or "")
+            except Exception:
+                pass
+            res = block6_factory.start_build_reel_job(**build_kwargs)
             if res.get("started"):
                 append_event("ok", f"Block 6 started 9:16 Reel build: {res['output_name']}")
             self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})

@@ -64,7 +64,9 @@ FLOW_PERSONA_ASSET = os.environ.get(
 )
 
 FORBIDDEN_MEDICAL_RE = re.compile(
-    r"\b(cura(r|s|n)?|sana(r|s|n)?|medicamento|medicina|tratamiento\s+m[eé]dico|diagn[oó]stico|diabetes|insulina|cure|cures|treat\s+diabetes|replaces\s+medicine)\b",
+    r"\b(cura(r|s|n)?|sana(r|s|n)?|medicamento|medicina|tratamiento\s+m[eé]dico|diagn[oó]stico|"
+    r"diabetes|insulina|metformina|ozempic|enfermedad|presi[oó]n\s+arterial|te\s+mando\s+el\s+enlace|"
+    r"cure|cures|treat\s+diabetes|replaces\s+medicine)\b",
     re.I,
 )
 FORBIDDEN_DM_CTA_RE = re.compile(r"\b(comment\s+link|comenta\s+precio|comenta\s+link|dm\s+me|manda\s+mensaje)\b", re.I)
@@ -135,6 +137,7 @@ _FLOW_JOB: dict[str, Any] = {
     "error": "",
 }
 _FLOW_JOB_LOCK = threading.Lock() if "threading" in globals() else None
+_LEDGER_LOCK = threading.Lock()
 
 
 def _http_json(method: str, url: str, body: dict[str, Any] | None = None, timeout: float = 25.0) -> tuple[bool, int, float, Any]:
@@ -180,7 +183,13 @@ def sanitize_plain_text(text: str) -> str:
     return re.sub(r"\s{2,}", " ", s).strip()
 
 
-def lint_sofia_text(text: str, *, require_amazon: bool = True, forbid_urls: bool = False) -> tuple[bool, list[str]]:
+def lint_sofia_text(
+    text: str,
+    *,
+    require_amazon: bool = True,
+    forbid_urls: bool = False,
+    required_url: str = "",
+) -> tuple[bool, list[str]]:
     issues: list[str] = []
     clean = (text or "").strip()
     if len(clean) < 12:
@@ -196,6 +205,9 @@ def lint_sofia_text(text: str, *, require_amazon: bool = True, forbid_urls: bool
         issues.append("Missing Amazon EE. UU. reference")
     if forbid_urls and re.search(r"https?://|linktw\.in|linktwin\.co", clean, re.I):
         issues.append("URL detected (public comments must have 0 links)")
+    req_u = (required_url or "").strip()
+    if req_u and req_u.lower().split("://", 1)[-1] not in clean.lower():
+        issues.append(f"Missing required link ({req_u})")
     return len(issues) == 0, issues
 
 
@@ -667,13 +679,61 @@ def _upload_ingredient_from_phone(filename: str) -> bool:
             time.sleep(1.8)
 
     sb = _phone_snap()
-    tile = next(
-        (
-            e for e in (sb.get("elements") or [])
-            if filename in (e.get("label") or "") and e.get("resource_id") == "item_root"
-        ),
+    b_els = sb.get("elements") or []
+    list_ref = next(
+        ("@" + str(e["ref"]) for e in b_els if (e.get("label") or "").strip().lower() == "list view"),
         None,
     )
+    if list_ref:
+        _phone_act({"action": "tap", "target": list_ref})
+        time.sleep(1.2)
+        sb = _phone_snap()
+        b_els = sb.get("elements") or []
+
+    def _find_item_root(elements: list[dict[str, Any]]) -> dict[str, Any] | None:
+        fname_low = filename.lower()
+        stem = filename.rsplit(".", 1)[0].lower()
+        exact_hit = next(
+            (e for e in elements if e.get("resource_id") == "item_root" and fname_low in (e.get("label") or "").lower()),
+            None,
+        )
+        if exact_hit:
+            return exact_hit
+        if not stem:
+            return None
+        return next(
+            (e for e in elements if e.get("resource_id") == "item_root" and stem in (e.get("label") or "").lower()),
+            None,
+        )
+
+    tile = _find_item_root(b_els)
+    if not tile:
+        search_ref = next(
+            (
+                "@" + str(e["ref"])
+                for e in b_els
+                if e.get("resource_id") == "option_menu_search"
+                or (e.get("role") == "button" and "search" in (e.get("label") or "").lower())
+            ),
+            None,
+        )
+        if search_ref:
+            _phone_act({"action": "tap", "target": search_ref})
+            time.sleep(1.0)
+            ss = _phone_snap()
+            search_inp = next(
+                (
+                    "@" + str(e["ref"])
+                    for e in (ss.get("elements") or [])
+                    if e.get("role") == "input" and e.get("resource_id") != "url_bar"
+                ),
+                None,
+            )
+            if search_inp:
+                _phone_act({"action": "type", "target": search_inp, "value": filename.rsplit(".", 1)[0], "submit": True})
+                time.sleep(1.8)
+                sb = _phone_snap()
+                tile = _find_item_root(sb.get("elements") or [])
     if not tile:
         return False
     _phone_act({"action": "tap", "target": "@" + str(tile["ref"])})
@@ -776,7 +836,52 @@ def build_product_locked_prompt(visual_prompt: str, spoken_line: str, page_key: 
     return f'{vis} {voice_desc}: "{spoken_line.strip()}"'
 
 
-def _flow_generate_worker(full_prompt: str, on_event: Any = None, required_assets: list[str] | None = None) -> None:
+def _record_flow_credit_debit(credits: int = 24, *, page_key: str = "", source: str = "manual") -> None:
+    """Record a Flow credit debit atomically to credit_ledger.json so daily budgets track manual & Autopilot runs."""
+    with _LEDGER_LOCK:
+        raw: dict[str, Any] = {}
+        try:
+            if LEDGER_PATH.is_file():
+                loaded = json.loads(LEDGER_PATH.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    raw = loaded
+        except Exception:
+            raw = {}
+        entries = raw.get("entries")
+        if not isinstance(entries, list):
+            entries = []
+        start_bal = int(raw.get("starting_balance") or 0)
+        prev_spent = int(raw.get("spent_total") or 0)
+        last_entry = entries[-1] if entries else {}
+        prev_bal = int(last_entry.get("live_balance_after") or max(0, start_bal - prev_spent))
+        new_spent = prev_spent + int(credits)
+        new_bal = max(0, prev_bal - int(credits)) if prev_bal > 0 else 0
+        entries.append({
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "clip_id": f"flow_{int(time.time())}",
+            "model": "Omni 1.2 Flash",
+            "credits": int(credits),
+            "live_balance_after": new_bal,
+            "page_key": (page_key or PAGE_KEY or "sofia").strip().lower(),
+            "source": (source or "manual").strip() or "manual",
+            "bytes": 0,
+            "status": "ok",
+        })
+        raw["spent_total"] = new_spent
+        raw["entries"] = entries
+        LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = LEDGER_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+        tmp.replace(LEDGER_PATH)
+
+
+def _flow_generate_worker(
+    full_prompt: str,
+    on_event: Any = None,
+    required_assets: list[str] | None = None,
+    page_key: str = "",
+    source: str = "manual",
+) -> None:
     def log(lvl: str, msg: str) -> None:
         if callable(on_event):
             try:
@@ -870,6 +975,7 @@ def _flow_generate_worker(full_prompt: str, on_event: Any = None, required_asset
         g_res = _phone_act({"action": "tap", "target": gen_ref2})
         if not g_res.get("ok"):
             raise RuntimeError(f"Failed tapping Start generation: {g_res.get('error')}")
+        _record_flow_credit_debit(24, page_key=page_key, source=source)
         log("ok", f"Flow Ingredients-locked job started in Chrome ({attached_cnt} refs: {', '.join(req_assets)} · 9:16 x1 · 24 cr)")
 
         # Poll up to 150s for rendered thumbnail
@@ -961,6 +1067,7 @@ def start_flow_generate_job(
     role: str = "hook",
     on_event: Any = None,
     page_key: str = "",
+    source: str = "manual",
 ) -> dict[str, Any]:
     lint = lint_flow_prompt(spoken_line=spoken_line, visual_prompt=visual_prompt, role=role)
     if not lint["ok"]:
@@ -988,6 +1095,6 @@ def start_flow_generate_job(
             "error": "",
         })
 
-    t = threading.Thread(target=_flow_generate_worker, args=(full_prompt, on_event, req_assets), daemon=True, name="flow-gen-job")
+    t = threading.Thread(target=_flow_generate_worker, args=(full_prompt, on_event, req_assets, pk, source), daemon=True, name="flow-gen-job")
     t.start()
     return {"ok": True, "lint": lint, "job": get_flow_job()}
