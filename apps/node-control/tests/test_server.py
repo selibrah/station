@@ -7,6 +7,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import block2_ai  # noqa: E402
 import block3_closer  # noqa: E402
+import buyer_memory  # noqa: E402
 import server  # noqa: E402
 
 
@@ -173,6 +174,64 @@ class TestNodeControlBlock1(unittest.TestCase):
             self.assertEqual(stats["hr_count"], 0)
         finally:
             block3_closer.CLOSER_PAUSE_FILE = orig_pause
+
+    def test_buyer_memory_personas_dna_and_human_mute(self):
+        db_p = Path(self.tmp.name) / "crm.db"
+        p1 = buyer_memory.ingest_buyer_touchpoint(
+            "Ramirez Francisco Ramirez",
+            inbound_messages=["Como puedo conseguir uno asi pero no tengo tarjeta"],
+            db_path=db_p,
+        )
+        self.assertEqual(p1["persona_id"], "no_card_cash_buyer")
+        self.assertIn("no_credit_card", p1["objections"])
+
+        p2 = buyer_memory.ingest_buyer_touchpoint(
+            "Evelia Palafox",
+            inbound_messages=["Pork tambien compre la verberina en gotas y nada por 2 meses"],
+            db_path=db_p,
+        )
+        self.assertEqual(p2["persona_id"], "burned_skeptic")
+
+        p3 = buyer_memory.ingest_buyer_touchpoint(
+            "Veronica Cordova",
+            inbound_messages=["Hola buenos en Indio californiaaa", "Esas son para Regular él Azúcar"],
+            db_path=db_p,
+        )
+        self.assertEqual(p3["persona_id"], "wellness_sugar_seeker")
+        self.assertEqual(p3["city_state"], "Indio, CA")
+
+        p4 = buyer_memory.ingest_buyer_touchpoint(
+            "Carlos VIP",
+            inbound_messages=["Quiero 3 frascos para mi familia en Houston"],
+            manual_human_detected=True,
+            db_path=db_p,
+        )
+        self.assertTrue(p4["human_muted"])
+        self.assertIn("Bulk", p4["vip_alert"])
+        self.assertEqual(p4["city_state"], "Houston, TX")
+
+        # Update owner handling guide & verify injected into AI prompt block
+        upd = buyer_memory.update_buyer_profile_manual(
+            "Ramirez Francisco Ramirez",
+            handling_guide="Explain Walmart Amazon Gift Card step by step",
+            db_path=db_p,
+        )
+        self.assertTrue(upd["ok"])
+        prompt_block = buyer_memory.format_memory_and_persona_for_prompt("Ramirez Francisco Ramirez", db_path=db_p)
+        self.assertIn("Walmart Amazon Gift Card", prompt_block)
+        self.assertIn("NO CREDIT CARD", prompt_block)
+
+        # Verify Clientele DNA aggregation
+        dna = buyer_memory.build_clientele_dna(db_path=db_p)
+        self.assertEqual(dna["total_profiles"], 4)
+        self.assertEqual(dna["muted_count"], 1)
+        self.assertGreaterEqual(len(dna["top_objections"]), 3)
+        self.assertGreaterEqual(len(dna["top_cities"]), 2)
+        self.assertEqual(len(dna["vip_alerts"]), 1)
+
+        # Verify Persona Playbook editing
+        pb_res = buyer_memory.update_persona_playbook("burned_skeptic", "Custom skeptic playbook", db_path=db_p)
+        self.assertTrue(pb_res["ok"])
 
 
 if __name__ == "__main__":

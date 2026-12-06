@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import block2_ai
+import buyer_memory
 
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
 POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
@@ -59,6 +60,7 @@ NON_ACTIONABLE_RE = re.compile(r"(sent a gif|sent a sticker|sent a voice message
 
 _CLOSER_CACHE: dict[str, Any] = {
     "last_scan_ts": 0.0,
+    "last_enrich_ts": 0.0,
     "asset_verified": "",
     "leads": [],
     "active_draft": None,
@@ -388,13 +390,46 @@ def scan_brave_inbox(ensure_open: bool = True) -> dict[str, Any]:
     threads = parse_inbox_threads(snap, rates["recent_buyers_24h"])
     active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
 
-    # If Brave is panned onto thread-only view (0 inbox rows), swipe right to reveal inbox list
+    # If Brave is showing a single-thread view (0 inbox rows), swipe right once; if still 0, navigate to clean inbox/all URL
     if not threads:
         _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "right"}, timeout=6.0)
-        time.sleep(0.9)
+        time.sleep(0.8)
         snap2 = _snap_brave(ensure_open=False)
         if snap2.get("ok"):
             threads = parse_inbox_threads(snap2, rates["recent_buyers_24h"])
+    if not threads and ensure_open:
+        snap = _snap_brave(navigate_inbox=True)
+        for _ in range(5):
+            threads = parse_inbox_threads(snap, rates["recent_buyers_24h"])
+            if threads:
+                break
+            time.sleep(1.5)
+            snap = _snap_brave(ensure_open=False)
+        assert_brave_valid(snap)
+        verified_aid = verify_asset_id(snap, DEFAULT_ASSET_ID)
+
+    # Enrich each scanned lead with persistent Buyer Memory, Recurring Persona & Human-Takeover Auto-Mute
+    enriched_threads: list[dict[str, Any]] = []
+    for t in threads:
+        is_manual_reply = (t["preview"].startswith("You:") or t["preview"].startswith("Tú:")) and (t["buyer"].lower() not in rates["recent_buyers_24h"])
+        prof = buyer_memory.ingest_buyer_touchpoint(
+            t["buyer"],
+            inbound_messages=[] if (t["preview"].startswith("You:") or t["preview"].startswith("Tú:")) else [t["preview"]],
+            outbound_messages=[t["preview"].split(":", 1)[1].strip()] if (t["preview"].startswith("You:") or t["preview"].startswith("Tú:")) else [],
+            manual_human_detected=is_manual_reply,
+        )
+        t["persona_id"] = prof.get("persona_id", "curious_general")
+        t["persona_badge"] = prof.get("persona_badge", "Curious")
+        t["persona_label"] = prof.get("persona_label", "General Fan")
+        t["city_state"] = prof.get("city_state", "")
+        t["is_returning"] = bool(prof.get("is_returning"))
+        t["human_muted"] = bool(prof.get("human_muted"))
+        t["vip_alert"] = prof.get("vip_alert", "")
+        t["notes"] = prof.get("notes", [])
+        if t["human_muted"]:
+            t["reason"] = "Human takeover mute (30m)"
+        enriched_threads.append(t)
+    threads = enriched_threads
 
     _CLOSER_CACHE["last_scan_ts"] = time.time()
     _CLOSER_CACHE["asset_verified"] = verified_aid
@@ -410,6 +445,57 @@ def scan_brave_inbox(ensure_open: bool = True) -> dict[str, Any]:
         "hot_count": hot_cnt,
         "leads": threads,
         "active_thread_buyer": active.get("seen_buyer") or "",
+    }
+
+
+def extract_profile_sidebar_bio(snap: dict[str, Any], buyer_name: str) -> str:
+    """Read visible customer metadata from Meta Business Suite right-hand profile column (zero scraping)."""
+    els = snap.get("elements") or []
+    facts: list[str] = []
+    skip_ui = {
+        "Outcomes", "Activity", "Recommended", "Lead stage", "Mark as lead",
+        "Order status", "Clear status", "Select option", "Meta AI business assistant",
+    }
+    for el in els:
+        lbl = (el.get("label") or "").replace("\u200b", "").strip()
+        bounds = el.get("bounds") or []
+        if not lbl or len(lbl) < 4 or lbl in skip_ui:
+            continue
+        # Right sidebar info cues or explicit Facebook profile metadata strings
+        if any(lbl.startswith(p) for p in ("Lives in ", "From ", "Works at ", "Studied at ", "Followed by ", "Local time", "Gender", "Language")):
+            if lbl not in facts:
+                facts.append(lbl)
+        elif bounds and bounds[0] >= 1050 and len(lbl) <= 120 and "Track key business outcomes" not in lbl and lbl != buyer_name:
+            if el.get("role") == "text" and lbl not in facts:
+                facts.append(lbl)
+    return " · ".join(facts[:5])
+
+
+def enrich_active_buyer_profile(buyer: str) -> dict[str, Any]:
+    """Rate-limited human-paced profile context capture from Brave Business Suite sidebar."""
+    now = time.time()
+    wait_left = 15.0 - (now - float(_CLOSER_CACHE.get("last_enrich_ts") or 0.0))
+    if wait_left > 0:
+        return {"ok": False, "error": f"Human-pace cooldown active — wait {int(wait_left) + 1}s before next profile check"}
+
+    snap = _snap_brave(ensure_open=False)
+    assert_brave_valid(snap)
+    verify_asset_id(snap, DEFAULT_ASSET_ID)
+    _CLOSER_CACHE["last_enrich_ts"] = now
+
+    bio = extract_profile_sidebar_bio(snap, buyer)
+    active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
+    prof = buyer_memory.ingest_buyer_touchpoint(
+        buyer,
+        inbound_messages=active.get("buyer_messages") or [],
+        outbound_messages=active.get("page_messages") or [],
+        profile_bio=bio or "Profile inspected in Meta Business Suite",
+    )
+    return {
+        "ok": True,
+        "buyer": buyer,
+        "extracted_bio": bio or "No public city/bio shown in Business Suite sidebar (conversation signals saved)",
+        "profile": prof,
     }
 
 
@@ -446,19 +532,31 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
         active = parse_active_thread(snap, DEFAULT_PAGE_NAME)
 
     locked_buyer = verify_header_lock(active, target_buyer, expected_preview=preview)
+    # Burst-group all consecutive buyer messages + sidebar bio into persistent Buyer Memory & Persona classifier
     msgs = active["buyer_messages"] or ([preview] if preview else [])
+    if preview and not any(preview.lower()[:20] in m.lower() for m in msgs):
+        msgs = [preview] + msgs
+    sidebar_bio = extract_profile_sidebar_bio(snap, locked_buyer)
+    profile = buyer_memory.ingest_buyer_touchpoint(
+        locked_buyer,
+        inbound_messages=msgs,
+        outbound_messages=active["page_messages"],
+        profile_bio=sidebar_bio,
+    )
+    memory_block = buyer_memory.format_memory_and_persona_for_prompt(locked_buyer)
+
     buyer_block = "\n".join(f"- Buyer: {m}" for m in msgs[-5:]) or "- (new inquiry)"
     page_block = "\n".join(f"- Sofía already sent: {m}" for m in (active["page_messages"] or [])[-2:]) or "- (none)"
 
     prompt = (
         f"You are {DEFAULT_PAGE_NAME}, a warm, authentic US Hispanic wellness creator (45+) answering a Messenger DM.\n"
-        f"Buyer name: {locked_buyer}\n"
-        f"What Sofía already sent earlier:\n{page_block}\n"
-        f"Latest messages from the buyer:\n{buyer_block}\n\n"
+        f"{memory_block}\n\n"
+        f"What Sofía already sent earlier (DO NOT repeat verbatim):\n{page_block}\n"
+        f"Latest burst of messages from the buyer (reply to ALL points in ONE unified warm message):\n{buyer_block}\n\n"
         "STRICT RULES:\n"
-        "1. Reply in natural, friendly US Spanish (2-3 short sentences max, <= 340 chars). Directly answer what the buyer asked.\n"
+        "1. Reply in natural, friendly US Spanish (2-3 short sentences max, <= 340 chars). Follow the PERSONA PLAYBOOK and OWNER HANDLING PLAYBOOK above.\n"
         "2. NEVER make medical claims AND NEVER write the words 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', or 'insulina' (not even in negation). Frame positively as 'un suplemento diario sin azúcar de berberina con canela de Ceilán (2 gomitas con la cena) para apoyar tu rutina de bienestar'.\n"
-        "3. Clarify it is sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, listed in English as 'Rootation Berberine Gummies'; if they mention no credit card, mention Amazon gift cards sold at Walmart/Walgreens/OXXO/stores in the US) and we do NOT sell by phone.\n"
+        "3. Clarify it is sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, listed in English as 'Rootation Berberine Gummies'; if they mention no credit card, clearly explain Amazon Gift Cards bought with cash at Walmart/Walgreens/CVS/7-Eleven) and we do NOT sell by phone.\n"
         f"4. Include the official raw URL cleanly (NO Markdown, NO brackets, NO bold asterisks): {BIO_LINK}\n"
         "5. Output ONLY the exact plain-text message to send."
     )
@@ -475,6 +573,7 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
         "ok": True,
         "asset_id_verified": verified_aid,
         "header_lock_buyer": locked_buyer,
+        "profile": profile,
         "buyer_messages": msgs,
         "page_messages": active["page_messages"],
         "reply_ref": active["reply_ref"],
@@ -533,6 +632,7 @@ def send_approved_dm(buyer: str, text: str) -> dict[str, Any]:
             conn.commit()
         finally:
             conn.close()
+        buyer_memory.ingest_buyer_touchpoint(locked_buyer, outbound_messages=[clean_text])
         _CLOSER_CACHE["active_draft"] = None
         # Update cached lead state to replied
         for ld in _CLOSER_CACHE.get("leads") or []:
@@ -654,6 +754,9 @@ def collect_block3_status() -> dict[str, Any]:
     leads = list(_CLOSER_CACHE.get("leads") or [])
     last_scan_ts = float(_CLOSER_CACHE.get("last_scan_ts") or 0.0)
     humanized = build_block3_humanized(paused, rates, leads, last_scan_ts)
+    dna = buyer_memory.build_clientele_dna()
+    personas = buyer_memory.list_personas()
+    profiles = buyer_memory.list_buyer_profiles(limit=25)
     return {
         "ok": True,
         "block": 3,
@@ -665,5 +768,8 @@ def collect_block3_status() -> dict[str, Any]:
         "last_scan_ts": last_scan_ts,
         "leads": leads,
         "active_draft": _CLOSER_CACHE.get("active_draft"),
+        "clientele_dna": dna,
+        "personas": personas,
+        "profiles": profiles,
         "humanized": humanized,
     }

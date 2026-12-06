@@ -576,6 +576,99 @@ button:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-vis
   line-height: 1.4;
 }
 
+.hot-lead-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.draft-profile-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.memory-pill-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  font-size: 12.5px;
+  color: var(--ink-primary);
+}
+
+/* Clientele DNA Grid */
+.dna-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding: 16px;
+}
+
+.dna-subhead {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.dna-bars, .dna-obj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dna-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dna-bar-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dna-obj-item {
+  padding: 10px 12px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dna-obj-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.dna-quote {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+.dna-cities {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 860px) {
+  .dna-grid { grid-template-columns: 1fr; }
+}
+
 .rail-footer {
   margin-top: auto;
   padding-top: 14px;

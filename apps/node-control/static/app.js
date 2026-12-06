@@ -20,6 +20,7 @@
   let latestRuntime = null;
   let latestBlock2 = null;
   let latestBlock3 = null;
+  let lastGeneratedDnaHook = null;
   let activeBlock = 1;
   let currentMode = 'peek';
   let pendingConfirmAction = null;
@@ -651,7 +652,19 @@
     }
     document.getElementById('b3-peek-footer').textContent = h.footer;
 
-    // Easy Peek Hot Buyers Mini-List
+    // Easy Peek VIP Alert Banner
+    const dna = b3.clientele_dna || { total_profiles: 0, vip_alerts: [], persona_breakdown: [], top_objections: [], top_cities: [] };
+    const vipBanner = document.getElementById('b3-vip-banner');
+    if (dna.vip_alerts && dna.vip_alerts.length) {
+      vipBanner.hidden = false;
+      const v = dna.vip_alerts[0];
+      document.getElementById('b3-vip-title').textContent = `VIP Alert: ${v.buyer} — ${v.alert}`;
+      document.getElementById('b3-vip-desc').textContent = `${dna.vip_alerts.length} conversation(s) flagged for personal owner attention.`;
+    } else {
+      vipBanner.hidden = true;
+    }
+
+    // Easy Peek Hot Buyers Mini-List (with Persona + City + Returning badges)
     const hotPanel = document.getElementById('b3-peek-hot-panel');
     const hotList = document.getElementById('b3-peek-hot-list');
     if (pending.length) {
@@ -667,11 +680,31 @@
             <strong class="svc-name"></strong>
             <span class="state-chip ${lvl}"></span>
           </div>
+          <div class="hot-lead-badges"></div>
           <p class="hot-lead-msg"></p>
           <button type="button" class="btn btn-sm btn-primary" data-b3-draft="1">Draft $0 reply</button>
         `;
         card.querySelector('.svc-name').textContent = ld.buyer;
         card.querySelector('.state-chip').textContent = `${ld.tier.toUpperCase()} ${ld.score}`;
+        const bRow = card.querySelector('.hot-lead-badges');
+        if (ld.persona_badge) {
+          const sp = document.createElement('span');
+          sp.className = 'state-chip ok';
+          sp.textContent = ld.persona_badge;
+          bRow.appendChild(sp);
+        }
+        if (ld.city_state) {
+          const sp = document.createElement('span');
+          sp.className = 'state-chip';
+          sp.textContent = ld.city_state;
+          bRow.appendChild(sp);
+        }
+        if (ld.human_muted) {
+          const sp = document.createElement('span');
+          sp.className = 'state-chip warn';
+          sp.textContent = 'Human Muted';
+          bRow.appendChild(sp);
+        }
         card.querySelector('.hot-lead-msg').textContent = `"${ld.preview}"`;
         const btn = card.querySelector('button');
         btn.dataset.buyer = ld.buyer;
@@ -680,6 +713,26 @@
       }
     } else {
       hotPanel.hidden = true;
+    }
+
+    // Easy Peek Clientele DNA Insight Card
+    const dnaPanel = document.getElementById('b3-peek-dna-panel');
+    const dnaBody = document.getElementById('b3-peek-dna-body');
+    if (dna.total_profiles > 0 && (dna.top_objections.length || dna.persona_breakdown.length)) {
+      dnaPanel.hidden = false;
+      const topObj = dna.top_objections[0];
+      const topPer = dna.persona_breakdown[0];
+      document.getElementById('b3-peek-dna-sub').textContent = `${dna.total_profiles} buyer dossiers remembered in SQLite`;
+      dnaBody.innerHTML = '';
+      const p1 = document.createElement('p');
+      p1.style.margin = '0';
+      p1.style.fontSize = '14px';
+      p1.textContent = topObj
+        ? `#1 real buyer signal (${topObj.pct}% of audience): ${topObj.label}${topObj.sample_quotes?.[0] ? ` — e.g. "${topObj.sample_quotes[0]}"` : ''}`
+        : `Top recurring persona: ${topPer.label} (${topPer.pct}% of audience).`;
+      dnaBody.appendChild(p1);
+    } else {
+      dnaPanel.hidden = true;
     }
 
     // Active Draft (synced to BOTH Easy Peek Approval Card & Full Control Workbench)
@@ -709,6 +762,29 @@
       cLint.className = `state-chip ${d.lint_ok ? 'ok' : 'warn'}`;
       document.getElementById('b3-ctrl-draft-meta').textContent = `asset_id=${d.asset_id_verified} · ${d.ai_provider}`;
       document.getElementById('b3-ctrl-draft-buyer').textContent = d.header_lock_buyer;
+      const prof = d.profile || {};
+      document.getElementById('b3-ctrl-draft-persona').textContent = prof.persona_badge || 'Persona';
+      const cityChip = document.getElementById('b3-ctrl-draft-city');
+      if (prof.city_state) {
+        cityChip.hidden = false;
+        cityChip.textContent = prof.city_state;
+      } else {
+        cityChip.hidden = true;
+      }
+      const muteBtn = document.getElementById('b3-btn-mute-active');
+      if (muteBtn) muteBtn.textContent = prof.human_muted ? 'Unmute AI' : 'Mute 30m';
+
+      const memStrip = document.getElementById('b3-ctrl-draft-memory');
+      const memItems = [...(prof.notes || [])];
+      if (prof.handling_guide) memItems.push(`Owner Playbook: ${prof.handling_guide}`);
+      if (prof.profile_bio) memItems.push(`Profile: ${prof.profile_bio}`);
+      if (memItems.length) {
+        memStrip.hidden = false;
+        memStrip.textContent = `Remembered Memory: ${memItems.join(' · ')}`;
+      } else {
+        memStrip.hidden = true;
+      }
+
       document.getElementById('b3-ctrl-draft-msgs').textContent = (d.buyer_messages || []).map((m) => `Buyer: ${m}`).join('\n');
       const cTxt = document.getElementById('b3-ctrl-draft-text');
       if (cTxt.dataset.buyer !== d.header_lock_buyer || !cTxt.value) {
@@ -772,7 +848,7 @@
           <td class="actions-cell"><div class="row-actions"><button type="button" class="btn btn-sm btn-primary" data-b3-draft="1">Open &amp; Draft</button></div></td>
         `;
         tr.querySelector('.svc-name').textContent = ld.buyer;
-        tr.querySelector('.svc-role').textContent = `${ld.day || ''} · ${ld.reason}`;
+        tr.querySelector('.svc-role').textContent = `${ld.persona_badge || 'General'}${ld.city_state ? ' · ' + ld.city_state : ''} · ${ld.reason}`;
         tr.children[1].textContent = ld.preview;
         tr.querySelector('.state-chip').textContent = `${ld.tier.toUpperCase()} ${ld.score}`;
         const btn = tr.querySelector('button');
@@ -784,6 +860,98 @@
         }
         qBody.appendChild(tr);
       }
+    }
+
+    // Clientele DNA Panels (Personas breakdown, Top Objections + Hook buttons, Top Cities)
+    document.getElementById('b3-dna-total').textContent = `${dna.total_profiles || 0} buyer profiles`;
+    const pBars = document.getElementById('b3-dna-personas');
+    pBars.innerHTML = '';
+    if (!dna.persona_breakdown.length) {
+      pBars.textContent = 'Scan Brave Inbox to populate audience persona breakdown.';
+    } else {
+      for (const pb of dna.persona_breakdown) {
+        const row = document.createElement('div');
+        row.className = 'dna-bar-row';
+        row.innerHTML = `<div class="dna-bar-head"><span></span><span class="mono"></span></div><div class="meter-track"><div class="meter-fill" style="width:${Math.max(6, pb.pct)}%"></div></div>`;
+        row.querySelector('.dna-bar-head').children[0].textContent = pb.label;
+        row.querySelector('.dna-bar-head').children[1].textContent = `${pb.count} (${pb.pct}%)`;
+        pBars.appendChild(row);
+      }
+    }
+
+    const objList = document.getElementById('b3-dna-objections');
+    objList.innerHTML = '';
+    if (!dna.top_objections.length) {
+      objList.textContent = 'No objections extracted yet.';
+    } else {
+      for (const ob of dna.top_objections.slice(0, 4)) {
+        const item = document.createElement('div');
+        item.className = 'dna-obj-item';
+        item.innerHTML = `
+          <div class="dna-obj-top">
+            <strong style="font-size:13.5px"></strong>
+            <button type="button" class="btn btn-sm" data-dna-obj="${ob.code}">Make 8s Hook ($0)</button>
+          </div>
+          <span class="dna-quote"></span>
+        `;
+        item.querySelector('strong').textContent = `${ob.label} (${ob.count} · ${ob.pct}%)`;
+        item.querySelector('.dna-quote').textContent = ob.sample_quotes?.[0] ? `Verbatim: "${ob.sample_quotes[0]}"` : '';
+        objList.appendChild(item);
+      }
+    }
+
+    const cityWrap = document.getElementById('b3-dna-cities');
+    cityWrap.innerHTML = '';
+    for (const c of dna.top_cities || []) {
+      const chip = document.createElement('span');
+      chip.className = 'state-chip';
+      chip.textContent = `${c.city} (${c.count})`;
+      cityWrap.appendChild(chip);
+    }
+
+    // Buyer Memory Dossiers Table
+    const dosBody = document.getElementById('b3-dossiers-tbody');
+    const profiles = b3.profiles || [];
+    document.getElementById('b3-dossiers-count').textContent = `${profiles.length} dossiers`;
+    dosBody.innerHTML = '';
+    if (!profiles.length) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td colspan="4" style="color:var(--ink-muted)">Buyer memory dossiers populate automatically as you scan Brave Inbox.</td>';
+      dosBody.appendChild(tr);
+    } else {
+      for (const p of profiles.slice(0, 15)) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <th scope="row"><span class="svc-name"></span><span class="svc-role"></span></th>
+          <td data-label="Persona"><span class="state-chip ok"></span></td>
+          <td data-label="Memory"></td>
+          <td class="actions-cell"><div class="row-actions"><button type="button" class="btn btn-sm" data-edit-dossier="1">Edit</button></div></td>
+        `;
+        tr.querySelector('.svc-name').textContent = p.display_name;
+        tr.querySelector('.svc-role').textContent = `${p.is_returning ? 'Returning' : 'New'} · ${p.total_inbound} in / ${p.total_outbound} out${p.human_muted ? ' · MUTED' : ''}`;
+        tr.querySelector('.state-chip').textContent = p.persona_badge;
+        const memTxt = [p.city_state, ...(p.notes || []).slice(0, 2), p.handling_guide ? `Guide: ${p.handling_guide}` : ''].filter(Boolean).join(' · ') || 'No notes yet';
+        tr.children[2].textContent = memTxt;
+        tr.querySelector('button').dataset.buyer = p.display_name;
+        dosBody.appendChild(tr);
+      }
+    }
+
+    // Editable Persona Playbooks dropdown sync
+    const personas = b3.personas || [];
+    const pbSel = document.getElementById('b3-pb-select');
+    const dosSel = document.getElementById('dos-persona');
+    if (pbSel && personas.length && pbSel.options.length !== personas.length) {
+      const prev = pbSel.value;
+      pbSel.innerHTML = '';
+      dosSel.innerHTML = '';
+      for (const per of personas) {
+        const opt = new Option(`${per.label} (${per.buyer_count})`, per.persona_id);
+        pbSel.add(opt);
+        dosSel.add(new Option(per.label, per.persona_id));
+      }
+      if (prev) pbSel.value = prev;
+      loadSelectedPlaybook();
     }
 
     // Sent History Table
@@ -1071,10 +1239,155 @@
     toggleBlock3Pause(!(latestBlock3?.paused ?? true));
   });
 
+  function loadSelectedPlaybook() {
+    const sel = document.getElementById('b3-pb-select');
+    const per = (latestBlock3?.personas || []).find((p) => p.persona_id === sel?.value);
+    if (!per) return;
+    document.getElementById('b3-pb-prompt').value = per.playbook_prompt || '';
+    document.getElementById('b3-pb-angle').value = per.hook_angle || '';
+  }
+
+  async function generateHookFromDna({ persona_id = '', objection_code = '', btnEl = null }) {
+    if (btnEl) btnEl.disabled = true;
+    notify('Generating 8s Spanish Flow hook from real clientele ($0)...');
+    try {
+      const res = await api('POST', 'api/v1/block3/dna-to-hook', { persona_id, objection_code });
+      const r = res.result;
+      if (!r.ok) {
+        notify(`Hook error: ${r.error}`);
+        return;
+      }
+      lastGeneratedDnaHook = r;
+      const box = document.getElementById('b3-dna-hook-result');
+      box.hidden = false;
+      document.getElementById('b3-dna-hook-topic').textContent = `8s Hook for "${r.topic}" (${(r.ai_latency_ms / 1000).toFixed(1)}s · $0)`;
+      const lChip = document.getElementById('b3-dna-hook-lint');
+      lChip.textContent = r.lint.ok ? `PASS (${r.lint.word_count}w · ~${r.lint.est_spoken_sec}s)` : `${r.lint.errors.length} lint issue(s)`;
+      lChip.className = `state-chip ${r.lint.ok ? 'ok' : 'warn'}`;
+      document.getElementById('b3-dna-hook-spoken').textContent = `"${r.spoken_line}"`;
+      setMode('control');
+      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      notify('8s Flow hook ready — tap Open in Block 2 to generate!');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Hook failed: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  document.getElementById('b3-vip-open-ctrl')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b3-peek-dna-hook-btn')?.addEventListener('click', (e) => generateHookFromDna({ btnEl: e.currentTarget }));
+  document.getElementById('b3-pb-select')?.addEventListener('change', loadSelectedPlaybook);
+  document.getElementById('b3-btn-hook-from-persona')?.addEventListener('click', (e) => {
+    generateHookFromDna({ persona_id: document.getElementById('b3-pb-select').value, btnEl: e.currentTarget });
+  });
+  document.getElementById('b3-btn-hide-hook')?.addEventListener('click', () => {
+    document.getElementById('b3-dna-hook-result').hidden = true;
+  });
+
+  document.getElementById('b3-btn-send-to-flow')?.addEventListener('click', () => {
+    if (!lastGeneratedDnaHook) return;
+    document.getElementById('b2-flow-role').value = 'hook';
+    document.getElementById('b2-flow-spoken').value = lastGeneratedDnaHook.spoken_line;
+    document.getElementById('b2-flow-visual').value = lastGeneratedDnaHook.visual_prompt;
+    document.getElementById('b2-word-counter').textContent = String(lastGeneratedDnaHook.lint?.word_count || 0);
+    setBlock(2);
+    setMode('control');
+    notify('Hook loaded into Block 2 Google Flow Studio!');
+  });
+
+  document.getElementById('b3-btn-save-playbook')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const res = await api('PUT', 'api/v1/block3/persona', {
+        persona_id: document.getElementById('b3-pb-select').value,
+        playbook_prompt: document.getElementById('b3-pb-prompt').value,
+        hook_angle: document.getElementById('b3-pb-angle').value,
+      });
+      renderBlock3(res.block3);
+      notify('Persona Playbook saved to SQLite');
+    } catch (err) {
+      notify(`Save error: ${err.message}`);
+    } finally {
+      e.currentTarget.disabled = false;
+    }
+  });
+
+  document.getElementById('b3-btn-enrich-active')?.addEventListener('click', async (e) => {
+    const buyer = latestBlock3?.active_draft?.header_lock_buyer;
+    if (!buyer) return;
+    e.currentTarget.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block3/enrich-profile', { buyer });
+      renderBlock3(res.block3);
+      notify(res.result.ok ? `Profile enriched: ${res.result.extracted_bio.slice(0, 70)}` : res.result.error);
+    } catch (err) {
+      notify(`Enrich error: ${err.message}`);
+    } finally {
+      e.currentTarget.disabled = false;
+    }
+  });
+
+  document.getElementById('b3-btn-mute-active')?.addEventListener('click', async (e) => {
+    const prof = latestBlock3?.active_draft?.profile;
+    const buyer = latestBlock3?.active_draft?.header_lock_buyer;
+    if (!buyer) return;
+    const nextMin = prof?.human_muted ? 0 : 30;
+    try {
+      const res = await api('PUT', 'api/v1/block3/profile', { buyer_name: buyer, human_mute_minutes: nextMin });
+      renderBlock3(res.block3);
+      notify(nextMin ? `Muted AI on ${buyer} for 30 min (human takeover)` : `Unmuted AI on ${buyer}`);
+    } catch (err) {
+      notify(`Mute error: ${err.message}`);
+    }
+  });
+
+  // Dossier Edit Dialog
+  const dossierDlg = document.getElementById('dossier-dialog');
+  document.getElementById('dos-cancel-btn')?.addEventListener('click', () => dossierDlg?.close());
+  document.getElementById('dossier-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const buyer_name = document.getElementById('dos-buyer-name').value;
+    const notes = document.getElementById('dos-notes').value.split('\n').map((s) => s.trim()).filter(Boolean);
+    try {
+      const res = await api('PUT', 'api/v1/block3/profile', {
+        buyer_name,
+        persona_id: document.getElementById('dos-persona').value,
+        city_state: document.getElementById('dos-city').value,
+        notes,
+        handling_guide: document.getElementById('dos-guide').value,
+      });
+      renderBlock3(res.block3);
+      dossierDlg.close();
+      notify(`Saved memory dossier for ${buyer_name}`);
+    } catch (err) {
+      notify(`Save failed: ${err.message}`);
+    }
+  });
+
   document.addEventListener('click', (e) => {
     const draftBtn = e.target.closest('[data-b3-draft]');
     if (draftBtn) {
       runBlock3Draft(draftBtn.dataset.buyer || '', draftBtn.dataset.preview || '', draftBtn);
+      return;
+    }
+    const dnaObjBtn = e.target.closest('[data-dna-obj]');
+    if (dnaObjBtn) {
+      generateHookFromDna({ objection_code: dnaObjBtn.dataset.dnaObj, btnEl: dnaObjBtn });
+      return;
+    }
+    const editBtn = e.target.closest('[data-edit-dossier]');
+    if (editBtn) {
+      const bname = editBtn.dataset.buyer;
+      const prof = (latestBlock3?.profiles || []).find((p) => p.display_name === bname);
+      if (!prof) return;
+      document.getElementById('dossier-title').textContent = `Memory: ${prof.display_name}`;
+      document.getElementById('dos-buyer-name').value = prof.display_name;
+      document.getElementById('dos-persona').value = prof.persona_id;
+      document.getElementById('dos-city').value = prof.city_state || '';
+      document.getElementById('dos-notes').value = (prof.notes || []).join('\n');
+      document.getElementById('dos-guide').value = prof.handling_guide || '';
+      dossierDlg.showModal();
     }
   });
 

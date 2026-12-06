@@ -36,8 +36,9 @@ from urllib.parse import urlparse
 
 import block2_ai
 import block3_closer
+import buyer_memory
 
-APP_VERSION = "1.2.0-block3"
+APP_VERSION = "1.3.0-block3-crm"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1137,6 +1138,15 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, block3_closer.collect_block3_status())
             return
+        if path == "/api/v1/block3/profiles":
+            if not self._require_auth():
+                return
+            persona_f = ""
+            for kv in query.split("&"):
+                if kv.startswith("persona="):
+                    persona_f = kv.split("=", 1)[1]
+            self._send_json(HTTPStatus.OK, {"ok": True, "profiles": buyer_memory.list_buyer_profiles(limit=50, persona_filter=persona_f)})
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown path: {path}"})
 
@@ -1291,6 +1301,24 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 append_event("fault", f"Block 3 send aborted by Header-Lock: {e}")
                 self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block3": block3_closer.collect_block3_status()})
             return
+        if path == "/api/v1/block3/enrich-profile":
+            try:
+                res = block3_closer.enrich_active_buyer_profile(str(body.get("buyer") or ""))
+                if res.get("ok"):
+                    append_event("ok", f"Enriched profile for {res['buyer']}: {res['extracted_bio'][:90]}")
+                self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+            except block3_closer.CloserSafetyAbort as e:
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block3": block3_closer.collect_block3_status()})
+            return
+        if path == "/api/v1/block3/dna-to-hook":
+            res = buyer_memory.generate_flow_hook_from_dna(
+                persona_id=str(body.get("persona_id") or ""),
+                objection_code=str(body.get("objection_code") or ""),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Generated 8s Flow hook from Clientele DNA ({res['topic']}): {res['spoken_line'][:80]}")
+            self._send_json(HTTPStatus.OK, {"result": res})
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
 
@@ -1318,6 +1346,32 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             paused = block3_closer.set_closer_paused(bool(body.get("paused", True)))
             append_event("warn" if paused else "ok", f"Block 3 Closer master switch -> {'PAUSED (safe)' if paused else 'ACTIVE'}")
             self._send_json(HTTPStatus.OK, {"ok": True, "paused": paused, "block3": block3_closer.collect_block3_status()})
+            return
+        if path == "/api/v1/block3/profile":
+            body = self._read_json_body()
+            res = buyer_memory.update_buyer_profile_manual(
+                str(body.get("buyer_name") or ""),
+                persona_id=body.get("persona_id"),
+                city_state=body.get("city_state"),
+                handling_guide=body.get("handling_guide"),
+                notes=body.get("notes") if isinstance(body.get("notes"), list) else None,
+                profile_bio=body.get("profile_bio"),
+                human_mute_minutes=int(body["human_mute_minutes"]) if "human_mute_minutes" in body else None,
+            )
+            if res.get("ok"):
+                append_event("ok", f"Updated Buyer Memory Dossier for {body.get('buyer_name')}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+            return
+        if path == "/api/v1/block3/persona":
+            body = self._read_json_body()
+            res = buyer_memory.update_persona_playbook(
+                str(body.get("persona_id") or ""),
+                str(body.get("playbook_prompt") or ""),
+                hook_angle=body.get("hook_angle"),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Updated Persona Playbook: {body.get('persona_id')}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown PUT path: {path}"})
 

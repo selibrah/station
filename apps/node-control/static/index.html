@@ -699,6 +699,15 @@
       <div id="block-3-view" hidden>
         <!-- BLOCK 3: EASY PEEK -->
         <div id="panel-b3-peek" class="peek-wrap">
+          <!-- VIP / Escalation Owner Alert Strip (only shown when VIP/complaint detected) -->
+          <section class="alert-strip fault" id="b3-vip-banner" role="status" hidden>
+            <div class="alert-copy">
+              <strong id="b3-vip-title">VIP / Owner Alert</strong>
+              <span id="b3-vip-desc"></span>
+            </div>
+            <button type="button" class="btn btn-sm" id="b3-vip-open-ctrl">Inspect in Full Control</button>
+          </section>
+
           <section class="peek-hero" id="b3-peek-hero">
             <div class="peek-hero-copy">
               <span class="status-badge" id="b3-peek-badge">
@@ -744,6 +753,18 @@
               <span class="mono" id="b3-peek-hot-count">0 waiting</span>
             </div>
             <div class="hot-lead-cards" id="b3-peek-hot-list"></div>
+          </section>
+
+          <!-- Easy Peek Clientele DNA -> 1-Tap Video Hook Card -->
+          <section class="panel" id="b3-peek-dna-panel" hidden>
+            <div class="panel-head">
+              <div>
+                <h2>What your clientele is telling you (Video Fuel)</h2>
+                <span class="panel-sub" id="b3-peek-dna-sub">Learned automatically from real Inbox buyers</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-primary" id="b3-peek-dna-hook-btn">Turn #1 objection into 8s Flow Hook ($0)</button>
+            </div>
+            <div class="tool-body" id="b3-peek-dna-body"></div>
           </section>
 
           <section class="peek-grid" aria-label="Humanized DM Closer status">
@@ -898,10 +919,19 @@
                 </p>
               </div>
               <div class="tool-body" id="b3-ctrl-draft-body" hidden>
-                <div class="spec-item">
-                  <span class="spec-label">Verified Header-Lock recipient</span>
-                  <span class="spec-val" id="b3-ctrl-draft-buyer">—</span>
+                <div class="draft-profile-bar">
+                  <div class="spec-item">
+                    <span class="spec-label">Verified Header-Lock recipient</span>
+                    <span class="spec-val" id="b3-ctrl-draft-buyer">—</span>
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                    <span class="state-chip ok" id="b3-ctrl-draft-persona">Persona</span>
+                    <span class="state-chip" id="b3-ctrl-draft-city" hidden>City</span>
+                    <button type="button" class="btn btn-sm" id="b3-btn-enrich-active">Enrich profile</button>
+                    <button type="button" class="btn btn-sm" id="b3-btn-mute-active">Mute 30m</button>
+                  </div>
                 </div>
+                <div class="memory-pill-strip" id="b3-ctrl-draft-memory" hidden></div>
                 <div class="buyer-quote" id="b3-ctrl-draft-msgs"></div>
                 <label class="field-label" for="b3-ctrl-draft-text">Editable reply (plain text · Amazon EE. UU. link)</label>
                 <textarea id="b3-ctrl-draft-text" class="field-textarea" rows="4"></textarea>
@@ -909,6 +939,88 @@
                 <div class="tool-actions">
                   <button type="button" class="btn btn-primary" id="b3-ctrl-send-btn">Approve &amp; Send DM</button>
                   <button type="button" class="btn btn-sm" id="b3-ctrl-redraft-btn">Regenerate ($0)</button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Clientele DNA & 1-Tap Google Flow Video Fuel -->
+          <section class="panel" aria-labelledby="b3-dna-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b3-dna-heading">Clientele DNA &amp; Reel Video Fuel</h2>
+                <span class="panel-sub">Recurring buyer personas, real objections &amp; US cities turning directly into winning Reels</span>
+              </div>
+              <span class="mono" id="b3-dna-total">0 profiles</span>
+            </div>
+            <div class="dna-grid">
+              <div class="dna-col">
+                <h3 class="dna-subhead">Recurring Personas</h3>
+                <div class="dna-bars" id="b3-dna-personas"></div>
+              </div>
+              <div class="dna-col">
+                <h3 class="dna-subhead">Top Real Objections (tap to turn into 8s Flow Hook)</h3>
+                <div class="dna-obj-list" id="b3-dna-objections"></div>
+                <div class="dna-cities" id="b3-dna-cities"></div>
+              </div>
+            </div>
+            <div class="tool-body" id="b3-dna-hook-result" hidden style="border-top:1px solid var(--border-hairline);background:var(--surface-inset)">
+              <div class="ai-result-top" style="background:transparent;padding:0;border:none">
+                <strong id="b3-dna-hook-topic">Generated 8s Flow Hook ($0)</strong>
+                <span class="state-chip ok" id="b3-dna-hook-lint">PASS</span>
+              </div>
+              <div class="buyer-quote" id="b3-dna-hook-spoken"></div>
+              <div class="tool-actions">
+                <button type="button" class="btn btn-primary" id="b3-btn-send-to-flow">Open in Block 2 (Google Flow Studio)</button>
+                <button type="button" class="btn btn-sm" id="b3-btn-hide-hook">Hide</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Buyer Memory Dossiers & Editable Persona Playbooks -->
+          <div class="ops-grid">
+            <section class="panel" aria-labelledby="b3-dossiers-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b3-dossiers-heading">Buyer Memory Dossiers (SQLite)</h2>
+                  <span class="panel-sub">Dedicated profile memory per buyer — tap to edit handling playbook or notes</span>
+                </div>
+                <span class="mono" id="b3-dossiers-count">0 saved</span>
+              </div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b3-dossiers-heading">
+                <table class="services-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Buyer</th>
+                      <th scope="col">Persona</th>
+                      <th scope="col">Memory &amp; City</th>
+                      <th scope="col" class="col-actions">Edit</th>
+                    </tr>
+                  </thead>
+                  <tbody id="b3-dossiers-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="b3-playbooks-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b3-playbooks-heading">Recurring Persona Playbooks</h2>
+                  <span class="panel-sub">Customize how Sofía converts each recurring buyer type</span>
+                </div>
+              </div>
+              <div class="tool-body">
+                <div class="field-row">
+                  <label class="field-label" for="b3-pb-select" style="margin:0">Persona</label>
+                  <select id="b3-pb-select" class="field-select"></select>
+                </div>
+                <label class="field-label" for="b3-pb-prompt">DM Conversion Playbook (injected into Sofía's $0 AI)</label>
+                <textarea id="b3-pb-prompt" class="field-textarea" rows="4"></textarea>
+                <label class="field-label" for="b3-pb-angle">Video Hook Angle (used for Google Flow Reels)</label>
+                <textarea id="b3-pb-angle" class="field-textarea" rows="2"></textarea>
+                <div class="tool-actions">
+                  <button type="button" class="btn btn-primary" id="b3-btn-save-playbook">Save Playbook</button>
+                  <button type="button" class="btn btn-sm" id="b3-btn-hook-from-persona">Generate Flow Hook ($0)</button>
                 </div>
               </div>
             </section>
@@ -940,6 +1052,31 @@
       </div><!-- /block-3-view -->
     </main>
   </div>
+
+  <!-- Edit Buyer Memory Dossier Modal -->
+  <dialog id="dossier-dialog" class="modal-dialog" closedby="any" aria-labelledby="dossier-title">
+    <form id="dossier-form">
+      <div class="dialog-body">
+        <h1 id="dossier-title">Buyer Memory Dossier</h1>
+        <p id="dossier-subtitle" style="margin-bottom:12px">Personal notes &amp; owner handling guide injected into Sofía's AI replies.</p>
+        <input type="hidden" id="dos-buyer-name">
+        <div class="field-row" style="margin-bottom:10px">
+          <label class="field-label" for="dos-persona" style="margin:0">Persona</label>
+          <select id="dos-persona" class="field-select"></select>
+        </div>
+        <label class="field-label" for="dos-city">City / State</label>
+        <input id="dos-city" type="text" class="auth-input" style="font-family:var(--font-sans);margin-bottom:10px" placeholder="e.g. Indio, CA">
+        <label class="field-label" for="dos-notes">Remembered notes (one per line, max 6)</label>
+        <textarea id="dos-notes" class="field-textarea" rows="3" style="margin-bottom:10px" placeholder="No credit card&#10;Asked about sugar support"></textarea>
+        <label class="field-label" for="dos-guide">Owner Handling Playbook (strict instruction for Sofía)</label>
+        <textarea id="dos-guide" class="field-textarea" rows="2" placeholder="e.g. Always mention Walmart Amazon Gift Card option warmly"></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="dos-cancel-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Memory</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Unlock Session Dialog (for remote Funnel & LAN protection) -->
   <dialog id="auth-dialog" class="modal-dialog" closedby="none" aria-labelledby="auth-title">
