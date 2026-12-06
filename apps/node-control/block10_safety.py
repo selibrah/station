@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import time
@@ -226,13 +227,26 @@ def run_full_safety_audit(*, state_file: Path | None = None, db_path: Path | Non
         "detail": f"HTTP {lnk.get('status')} · {lnk.get('latency_ms')}ms" if lnk.get("ok") else (lnk.get("error") or "Failed"),
     })
 
-    # 6. Legacy Monitor :8787 check (informational)
+    # 6. Legacy Monitor :8787 & Zombie Daemon check (fails loudly if legacy daemons conflict!)
     mon_ok, mon_ms, _ = _probe_http(f"{LEGACY_MONITOR_URL}/api/status", timeout=2.0)
+    zombies: list[str] = []
+    try:
+        ps_out = subprocess.run(["ps", "-ef"], capture_output=True, text=True, timeout=3.0).stdout
+        for ln in ps_out.splitlines():
+            if "closer_daemon.py" in ln and "--daemon" in ln:
+                zombies.append("closer_daemon.py")
+            elif "rootation/monitor/server.py" in ln:
+                zombies.append("monitor/server.py")
+            elif "node3_termux_supervisor.sh" in ln:
+                zombies.append("node3_termux_supervisor.sh")
+    except Exception:
+        pass
+    zombies = sorted(set(zombies))
     checks.append({
         "id": "legacy_monitor",
-        "name": "Legacy Rootation Monitor (:8787)",
-        "ok": True,  # Consolidated into Node Control :19840; informational only
-        "detail": f"Online ({mon_ms}ms) — consolidated in Node Control" if mon_ok else "Retired / consolidated into :19840",
+        "name": "Legacy Daemons & Monitor (:8787)",
+        "ok": (not zombies) and (not mon_ok),
+        "detail": f"CONFLICT: running {', '.join(zombies)}" if zombies else (f"Legacy :8787 still up ({mon_ms}ms)" if mon_ok else "Clean — all legacy daemons retired"),
     })
 
     passed = sum(1 for c in checks if c["ok"])
@@ -294,8 +308,10 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
     st = load_safety_state(state_file)
     b3_auto = block3_closer.get_auto_status()
     b3_rate = block3_closer.get_rate_stats("direct_dm", db_path=db_path)
+    b3_fleet = block3_closer.get_rate_stats("direct_dm", db_path=db_path, all_pages=True)
     b4_auto = block4_comments.get_auto_status()
     b4_rate = block4_comments.get_comment_rates(db_path=db_path)
+    b4_fleet = block4_comments.get_comment_rates(db_path=db_path, all_pages=True)
     b7_cfg = block7_publisher.load_config()
     b7_rate = block7_publisher.get_publish_rates(db_path=db_path)
     b8_cfg = block8_insights.load_config()
@@ -348,12 +364,14 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
 
     c2 = b4_rate["c2dm"]
     pb = b4_rate["public_comment"]
+    c2_f = b4_fleet["c2dm"]
+    pb_f = b4_fleet["public_comment"]
     ap_u = b9_ap["usage"]
     ap_c = b9_ap["config"]
     rate_gauges = [
-        {"name": "Direct Messenger DMs (hr)", "used": b3_rate["hr_count"], "max": b3_rate["max_hr"], "value": f"{b3_rate['hr_count']}/{b3_rate['max_hr']} hr ({b3_rate['day_count']}/{b3_rate['max_day']} day)", "allowed": b3_rate["allowed"]},
-        {"name": "Cold Comment-to-DM / C2DM (hr)", "used": c2["hr_count"], "max": c2["max_hr"], "value": f"{c2['hr_count']}/{c2['max_hr']} hr ({c2['day_count']}/{c2['max_day']} day)", "allowed": c2["allowed"]},
-        {"name": "Public 0-Link Comments (hr)", "used": pb["hr_count"], "max": pb["max_hr"], "value": f"{pb['hr_count']}/{pb['max_hr']} hr ({pb['day_count']}/{pb['max_day']} day)", "allowed": pb["allowed"]},
+        {"name": "Direct Messenger DMs (hr)", "used": b3_rate["hr_count"], "max": b3_rate["max_hr"], "value": f"{b3_fleet['hr_count']}/{b3_rate['max_hr']} hr · {b3_fleet['day_count']} fleet ({b3_rate['day_count']}/{b3_rate['max_day']} pg)", "allowed": b3_rate["allowed"]},
+        {"name": "Cold Comment-to-DM / C2DM (hr)", "used": c2["hr_count"], "max": c2["max_hr"], "value": f"{c2_f['hr_count']}/{c2['max_hr']} hr · {c2_f['day_count']} fleet ({c2['day_count']}/{c2['max_day']} pg)", "allowed": c2["allowed"]},
+        {"name": "Public 0-Link Comments (hr)", "used": pb["hr_count"], "max": pb["max_hr"], "value": f"{pb_f['hr_count']}/{pb['max_hr']} hr · {pb_f['day_count']} fleet ({pb['day_count']}/{pb['max_day']} pg)", "allowed": pb["allowed"]},
         {"name": "Reels Published (day)", "used": b7_rate["day_count"], "max": b7_rate["max_day"], "value": f"{b7_rate['day_count']}/{b7_rate['max_day']} day", "allowed": b7_rate["allowed"]},
         {"name": "Autopilot Flow Credits (day)", "used": ap_u["credits_24h"], "max": ap_c["max_credits_per_day"], "value": f"{ap_u['credits_24h']}/{ap_c['max_credits_per_day']} cr (Bal {ledger.get('live_balance', 0):,} cr)", "allowed": (ap_u["credits_24h"] + 24) <= ap_c["max_credits_per_day"]},
     ]

@@ -321,12 +321,18 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
             sched_by_file[fn] = it
 
     published_rows = _load_published_rows()
+    meta_cache = block5_links._read_json(block5_links.DATA_DIR / "block8_meta_cache.json", {})
+    meta_by_page = meta_cache.get("by_page") if isinstance(meta_cache.get("by_page"), dict) else {}
+    last_sync = block5_links._read_json(block5_links.LAST_SYNC_FILE, {})
+    lens_earnings = last_sync.get("lens_earnings") if isinstance(last_sync.get("lens_earnings"), dict) else {}
+
     dm_cache: dict[str, dict[str, Any]] = {}
     c2dm_cache: dict[str, dict[str, Any]] = {}
 
     profiles: list[dict[str, Any]] = []
     total_dms_today = 0
     total_c2dm_today = 0
+    total_public_today = 0
     total_pub_today = 0
     total_scheduled = 0
 
@@ -353,9 +359,26 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
                 c2dm_cache[asset_id] = block4_comments.get_comment_rates(asset_id=asset_id)
             dm_stats = dm_cache[asset_id]
             c2_stats = c2dm_cache[asset_id].get("c2dm") or {}
+            pub_cm_stats = c2dm_cache[asset_id].get("public_comment") or {}
         else:
             dm_stats = {"hr_count": 0, "max_hr": 12, "day_count": 0, "max_day": 100}
             c2_stats = {"hr_count": 0, "max_hr": 6, "day_count": 0, "max_day": 60}
+            pub_cm_stats = {"hr_count": 0, "max_hr": 15, "day_count": 0, "max_day": 120}
+
+        # Per-page Meta 28d Insights + Amazon Lens attribution
+        pm = meta_by_page.get(pk) or ({} if meta_by_page else (meta_cache if pk == "sofia" else {}))
+        lens_sales = 0.0
+        lens_orders = 0
+        lens_atc = 0
+        lens_clicks = 0
+        for lname, earn in lens_earnings.items():
+            if not isinstance(earn, dict):
+                continue
+            if block5_links.infer_page_key(str(lname)) == pk:
+                lens_sales += float(earn.get("sales_usd") or 0.0)
+                lens_orders += int(earn.get("purchases") or 0)
+                lens_atc += int(earn.get("added_to_cart") or 0)
+                lens_clicks += int(earn.get("clicks") or 0)
 
         page_name_low = page_name.strip().lower()
         matching_pub_all = [
@@ -397,8 +420,10 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
 
         dms_day = int(dm_stats.get("day_count") or 0)
         c2dm_day = int(c2_stats.get("day_count") or 0)
+        public_day = int(pub_cm_stats.get("day_count") or 0)
         total_dms_today += dms_day
         total_c2dm_today += c2dm_day
+        total_public_today += public_day
         total_pub_today += pub_day
         total_scheduled += len(profile_scheduled)
 
@@ -441,11 +466,26 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
                 "c2dm_max_hr": int(c2_stats.get("max_hr") or 6),
                 "c2dm_day": c2dm_day,
                 "c2dm_max_day": int(c2_stats.get("max_day") or 60),
+                "public_hr": int(pub_cm_stats.get("hr_count") or 0),
+                "public_max_hr": int(pub_cm_stats.get("max_hr") or 15),
+                "public_day": public_day,
+                "public_max_day": int(pub_cm_stats.get("max_day") or 120),
                 "pub_hr": pub_hr,
                 "pub_max_hr": daily_reel_cap,
                 "pub_day": pub_day,
                 "pub_max_day": daily_reel_cap,
                 "bio_clicks": bio_clicks,
+                "meta_views": int(pm.get("views") or 0),
+                "meta_views_raw": str(pm.get("views_raw") or "0"),
+                "meta_hold_3s_pct": pm.get("hold_3s_pct"),
+                "meta_net_follows": int(pm.get("net_follows") or 0),
+                "meta_conversations": int(pm.get("conversations") or 0),
+                "meta_response_rate_pct": pm.get("response_rate_pct"),
+                "meta_watch_time": str(pm.get("watch_time") or "—"),
+                "lens_sales_usd": round(lens_sales, 2),
+                "lens_orders": lens_orders,
+                "lens_atc": lens_atc,
+                "lens_clicks": lens_clicks,
                 "ready_reels_count": len(profile_reels),
                 "scheduled_count": len(profile_scheduled),
                 "published_count": len(matching_pub_all),
@@ -475,6 +515,7 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
             "total_scheduled": total_scheduled,
             "total_dms_today": total_dms_today,
             "total_c2dm_today": total_c2dm_today,
+            "total_public_today": total_public_today,
             "total_pub_today": total_pub_today,
         },
         "profiles": profiles,

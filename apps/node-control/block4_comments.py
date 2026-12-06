@@ -86,11 +86,11 @@ DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resol
 AUTO_CFG_FILE = DATA_DIR / "block4_auto.json"
 DEFAULT_AUTO_CONFIG: dict[str, Any] = {
     "paused": False,
-    "sweep_interval_sec": 720,   # 12 min -> naturally <= 5 C2DMs/hr (under 6/hr hard cap)
-    "max_per_sweep": 1,          # 1 hot commenter per sweep (anti-ban human pace)
-    "min_score": 80,             # Hot buying-intent comments only
+    "sweep_interval_sec": 360,   # 6 min rotating across 3 active pages -> ~18 min/page
+    "max_per_sweep": 2,          # Up to 2 hot commenters per sweep (under 6/hr per-page C2DM cap)
+    "min_score": 65,             # Hot + high-intent Spanish questions (aligned with Sprint A C2DM floor)
     "send_c2dm": True,           # Dual: 0-link public reply + Header-Locked C2DM
-    "max_posts_check": 2,        # Inspect up to top 2 newest Reels if #1 is all handled
+    "max_posts_check": 4,        # Inspect up to top 4 Reels per page
 }
 
 _AUTO_SWEEP_LOCK = threading.Lock()
@@ -119,11 +119,11 @@ def load_auto_config() -> dict[str, Any]:
     except Exception:
         pass
     cfg["paused"] = bool(cfg.get("paused", False))
-    cfg["sweep_interval_sec"] = max(360, min(1800, int(cfg.get("sweep_interval_sec", 720))))
-    cfg["max_per_sweep"] = max(1, min(2, int(cfg.get("max_per_sweep", 1))))
-    cfg["min_score"] = max(70, min(95, int(cfg.get("min_score", 80))))
+    cfg["sweep_interval_sec"] = max(240, min(1800, int(cfg.get("sweep_interval_sec", 360))))
+    cfg["max_per_sweep"] = max(1, min(3, int(cfg.get("max_per_sweep", 2))))
+    cfg["min_score"] = max(60, min(95, int(cfg.get("min_score", 65))))
     cfg["send_c2dm"] = bool(cfg.get("send_c2dm", True))
-    cfg["max_posts_check"] = max(1, min(3, int(cfg.get("max_posts_check", 2))))
+    cfg["max_posts_check"] = max(1, min(5, int(cfg.get("max_posts_check", 4))))
     return cfg
 
 
@@ -441,25 +441,42 @@ def _http_json(method: str, url: str, body: dict[str, Any] | None = None, timeou
         return False, 0, round((time.monotonic() - t0) * 1000, 1), str(e)[:240]
 
 
-def get_comment_rates(db_path: Path | None = None, asset_id: str | None = None) -> dict[str, Any]:
+def get_comment_rates(
+    db_path: Path | None = None,
+    asset_id: str | None = None,
+    all_pages: bool = False,
+) -> dict[str, Any]:
     conn = block3_closer.init_db(db_path)
     aid = str(asset_id or _cur_aid())
     try:
         now = time.time()
-        c2dm_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND asset_id=? AND ts>=?", (aid, now - 3600)).fetchone()[0]
-        c2dm_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND asset_id=? AND ts>=?", (aid, now - 86400)).fetchone()[0]
-        pub_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND asset_id=? AND ts>=?", (aid, now - 3600)).fetchone()[0]
-        pub_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND asset_id=? AND ts>=?", (aid, now - 86400)).fetchone()[0]
-        dedup_rows = conn.execute(
-            "SELECT kind, buyer_name FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') AND asset_id=? AND ts>=?",
-            (aid, now - 86400),
-        ).fetchall()
+        if all_pages:
+            c2dm_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND ts>=?", (now - 3600,)).fetchone()[0]
+            c2dm_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND ts>=?", (now - 86400,)).fetchone()[0]
+            pub_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND ts>=?", (now - 3600,)).fetchone()[0]
+            pub_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND ts>=?", (now - 86400,)).fetchone()[0]
+            dedup_rows = conn.execute(
+                "SELECT kind, buyer_name FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') AND ts>=?",
+                (now - 86400,),
+            ).fetchall()
+            rows = conn.execute(
+                "SELECT ts, kind, buyer_name, reply_text, asset_id FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') ORDER BY ts DESC LIMIT 18",
+            ).fetchall()
+        else:
+            c2dm_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND asset_id=? AND ts>=?", (aid, now - 3600)).fetchone()[0]
+            c2dm_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND asset_id=? AND ts>=?", (aid, now - 86400)).fetchone()[0]
+            pub_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND asset_id=? AND ts>=?", (aid, now - 3600)).fetchone()[0]
+            pub_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND asset_id=? AND ts>=?", (aid, now - 86400)).fetchone()[0]
+            dedup_rows = conn.execute(
+                "SELECT kind, buyer_name FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') AND asset_id=? AND ts>=?",
+                (aid, now - 86400),
+            ).fetchall()
+            rows = conn.execute(
+                "SELECT ts, kind, buyer_name, reply_text, asset_id FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') AND asset_id=? ORDER BY ts DESC LIMIT 12",
+                (aid,),
+            ).fetchall()
         recent_c2dm = {r[1].strip().lower() for r in dedup_rows if r[0] == "c2dm" and r[1]}
         recent_pub = {r[1].strip().lower() for r in dedup_rows if r[0] == "public_comment" and r[1]}
-        rows = conn.execute(
-            "SELECT ts, kind, buyer_name, reply_text FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') AND asset_id=? ORDER BY ts DESC LIMIT 12",
-            (aid,),
-        ).fetchall()
     finally:
         conn.close()
 
@@ -485,6 +502,7 @@ def get_comment_rates(db_path: Path | None = None, asset_id: str | None = None) 
                 "kind": r[1],
                 "author": r[2],
                 "text": r[3],
+                "asset_id": str(r[4] or ""),
             }
             for r in rows
         ],
@@ -493,9 +511,27 @@ def get_comment_rates(db_path: Path | None = None, asset_id: str | None = None) 
     }
 
 
+UI_CHROME_AUTHOR_DENYLIST = (
+    "view information about",
+    "identity badge",
+    "top fan",
+    "most relevant",
+    "all comments",
+    "hide or report",
+    "write a comment",
+    "write a public comment",
+    "see more",
+    "meta symbol",
+    "message settings",
+)
+
+
 def score_comment(author: str, text: str, *, already_c2dm: bool = False, already_replied: bool = False) -> dict[str, Any]:
     t = (text or "").strip()
-    if author.strip().lower() == _cur_page().lower():
+    a_low = (author or "").strip().lower()
+    if not a_low or any(bad in a_low for bad in UI_CHROME_AUTHOR_DENYLIST):
+        return {"score": 0, "tier": "page", "c2dm_eligible": False, "needs_reply": False, "reason": "Meta UI chrome ignored"}
+    if a_low == _cur_page().lower():
         return {"score": 0, "tier": "page", "c2dm_eligible": False, "needs_reply": False, "reason": f"{_cur_page()}'s own comment"}
     if already_c2dm and already_replied:
         return {"score": 10, "tier": "handled", "c2dm_eligible": False, "needs_reply": False, "reason": "Public + C2DM already sent"}
@@ -1078,7 +1114,7 @@ def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], c
         c_sync = {"chip": "Working now", "level": "ok", "headline": f"Auto-Comments active on {auto.get('current_author') or 'Reels'}...", "detail": "Sharing Brave cleanly with Block 3 and using 10-18s anti-ban pacing."}
     elif not paused:
         mins = max(1, round((auto.get("next_sweep_in_sec") or cfg["sweep_interval_sec"]) / 60))
-        c_sync = {"chip": "24/7 Active", "level": "ok", "headline": f"Anti-ban Auto-Comments ON (1 commenter every {cfg['sweep_interval_sec']//60}m · next ~{mins}m).", "detail": auto.get("last_summary") or "Never collides with Block 3 DM Closer."}
+        c_sync = {"chip": "24/7 Active", "level": "ok", "headline": f"Anti-ban Auto-Comments ON (up to {cfg['max_per_sweep']} commenters every {cfg['sweep_interval_sec']//60}m · next ~{mins}m).", "detail": auto.get("last_summary") or "Never collides with Block 3 DM Closer."}
     else:
         c_sync = {"chip": "Manual mode", "level": "warn", "headline": "Auto-Comments paused — safe manual approval mode.", "detail": "Tap Start 24/7 Auto-Comments to let your phone answer hot commenters automatically."}
 
@@ -1115,6 +1151,10 @@ def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], c
 
 def collect_block4_status() -> dict[str, Any]:
     rates = get_comment_rates()
+    fleet_rates = get_comment_rates(all_pages=True)
+    rates["c2dm"]["fleet_day_count"] = fleet_rates["c2dm"]["day_count"]
+    rates["public_comment"]["fleet_day_count"] = fleet_rates["public_comment"]["day_count"]
+    rates["recent_actions"] = fleet_rates["recent_actions"]
     posts = list(_COMMENTS_CACHE.get("posts") or [])
     comments = list(_COMMENTS_CACHE.get("comments") or [])
     last_scan_ts = float(_COMMENTS_CACHE.get("last_scan_ts") or 0.0)

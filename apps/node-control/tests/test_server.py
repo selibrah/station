@@ -1196,6 +1196,89 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertEqual(lup_slot["asset_id"], "1538148346050856")
         self.assertEqual(lup_slot["bio_link"], "https://linktwin.co/zrpgtq")
 
+    def test_v262_audit_hardening_fixes(self):
+        import time
+        import block3_closer
+        import block4_comments
+        import block8_insights
+        import block13_profiles
+
+        # 1. Elisa Taborda >420-char auto-fit preserves exact 150% Bio URL cleanly
+        long_reply = (
+            "¡Hola Elisa! Qué alegría saludarte por aquí, amiga. "
+            "Este suplemento diario sin azúcar de berberina con canela de Ceilán (2 gomitas con la cena) "
+            "para apoyar tu rutina de bienestar se vende únicamente por Amazon EE. UU. por unos $32-$40 el frasco "
+            "de 60 gomitas para un mes completo, y no vendemos por teléfono ni en farmacias locales. "
+            "En Amazon aparece en inglés como Rootation Berberine Gummies para que la reconozcas fácil: https://linktw.in/lpsneg"
+        )
+        self.assertGreater(len(long_reply), 420)
+        fitted = block3_closer.fit_reply_within_limit(long_reply, "https://linktw.in/lpsneg", max_chars=410)
+        self.assertLessEqual(len(fitted), 410)
+        self.assertIn("https://linktw.in/lpsneg", fitted)
+
+        # 2. Elisa Saeinz post-send verification immune to static Search/placeholder inputs!
+        post_els_with_search = [
+            {"role": "input", "resource_id": "url_bar", "label": "business.facebook.com/latest/inbox/all?asset_id=1538603465993151"},
+            {"role": "input", "resource_id": "", "label": "Search"},
+            {"role": "input", "resource_id": "", "label": "Reply in Messenger..."},
+            {"role": "button", "resource_id": "", "label": "Send a Like"},
+        ]
+        ok_sent, meta = block3_closer.verify_dm_post_send(post_els_with_search, fitted, "https://linktw.in/lpsneg")
+        self.assertTrue(ok_sent)
+        self.assertTrue(meta["like_restored"])
+        self.assertTrue(meta["composer_cleared"])
+
+        # Fails closed if typed draft is STILL sitting in the composer!
+        post_els_unsent = [
+            {"role": "input", "resource_id": "", "label": fitted},
+            {"role": "button", "resource_id": "", "label": "Send"},
+        ]
+        ok_unsent, meta_u = block3_closer.verify_dm_post_send(post_els_unsent, fitted, "https://linktw.in/lpsneg")
+        self.assertFalse(ok_unsent)
+        self.assertFalse(meta_u["composer_cleared"])
+
+        # 3. Meta UI chrome ignored in Block 3 parse_active_thread & Block 4 score_comment
+        noisy_snap = {
+            "elements": [
+                {"role": "text", "label": "Leads", "bounds": [200, 300, 400, 340]},
+                {"role": "text", "label": "Message settings", "bounds": [200, 340, 400, 380]},
+                {"role": "text", "label": "To-dos", "bounds": [200, 380, 400, 420]},
+                {"role": "text", "label": "Ad replies", "bounds": [200, 420, 400, 460]},
+                {"role": "text", "label": "Meta symbol Liked your Page. 18 hours ago", "bounds": [200, 460, 500, 500]},
+                {"role": "text", "label": "Como lo consigo las gomitas?", "bounds": [200, 520, 600, 560]},
+            ]
+        }
+        parsed_t = block3_closer.parse_active_thread(noisy_snap, "Sofía Bienestar")
+        self.assertEqual(parsed_t["buyer_messages"], ["Como lo consigo las gomitas?"])
+
+        chrome_c = block4_comments.score_comment("View information about identity badges", "Precio")
+        self.assertEqual(chrome_c["tier"], "page")
+        self.assertFalse(chrome_c["needs_reply"])
+
+        # 4. Multi-page all_pages=True aggregation across Sofía + Carlos
+        db_p = Path(self.tmp.name) / "v262_fleet.db"
+        conn = block3_closer.init_db(db_p)
+        now = time.time()
+        conn.execute("INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)", (now, "direct_dm", "1538603465993151", "Ana", "hi",))
+        conn.execute("INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)", (now, "direct_dm", "1503088536215663", "Luis", "hola",))
+        conn.execute("INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)", (now, "public_comment", "1538603465993151", "Rosa", "2 gomitas",))
+        conn.commit()
+        conn.close()
+        sof_only = block3_closer.get_rate_stats("direct_dm", db_path=db_p, asset_id="1538603465993151", all_pages=False)
+        fleet_all = block3_closer.get_rate_stats("direct_dm", db_path=db_p, all_pages=True)
+        self.assertEqual(sof_only["day_count"], 1)
+        self.assertEqual(fleet_all["day_count"], 2)
+
+        # 5. Block 8 per_account + Block 13 real public_day & Meta/Lens metrics
+        b8 = block8_insights.collect_block8_status(db_path=db_p)
+        self.assertIn("per_account", b8)
+        self.assertEqual(b8["ops"]["dms_24h"], 2)
+        self.assertEqual(b8["ops"]["public_24h"], 1)
+        ov = block13_profiles.collect_profiles_overview(pages_file=Path(self.tmp.name) / "v262_pages.json")
+        m0 = ov["profiles"][0]["metrics"]
+        for k in ("public_hr", "public_day", "meta_views", "lens_sales_usd", "lens_orders", "lens_atc"):
+            self.assertIn(k, m0)
+
 
 if __name__ == "__main__":
     unittest.main()

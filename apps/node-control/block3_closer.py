@@ -69,8 +69,8 @@ AUTO_CFG_FILE = Path(os.environ.get("CLOSER_AUTO_CFG_FILE", str(Path.home() / "s
 
 DEFAULT_AUTO_CONFIG: dict[str, Any] = {
     "sweep_interval_sec": 300,  # 5 min safe cadence
-    "min_score": 75,            # Hot leads only by default
-    "max_per_sweep": 2,         # Max 2 buyers per sweep
+    "min_score": 65,            # Hot + warm buying leads (captures 'Hola'/'Info'/unread)
+    "max_per_sweep": 3,         # Max 3 buyers per sweep
     "delay_min_sec": 16,        # Human jitter between sends
     "delay_max_sec": 26,
 }
@@ -185,22 +185,39 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
-def get_rate_stats(kind: str = "direct_dm", db_path: Path | None = None, asset_id: str | None = None) -> dict[str, Any]:
+def get_rate_stats(
+    kind: str = "direct_dm",
+    db_path: Path | None = None,
+    asset_id: str | None = None,
+    all_pages: bool = False,
+) -> dict[str, Any]:
     conn = init_db(db_path)
     aid = str(asset_id or _cur_aid())
     try:
         now = time.time()
-        hr_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?", (kind, aid, now - 3600)).fetchone()[0]
-        day_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?", (kind, aid, now - 86400)).fetchone()[0]
-        dedup_rows = conn.execute(
-            "SELECT buyer_name FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?",
-            (kind, aid, now - 86400),
-        ).fetchall()
+        if all_pages:
+            hr_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND ts>=?", (kind, now - 3600)).fetchone()[0]
+            day_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND ts>=?", (kind, now - 86400)).fetchone()[0]
+            dedup_rows = conn.execute(
+                "SELECT buyer_name FROM brave_sends WHERE kind=? AND ts>=?",
+                (kind, now - 86400),
+            ).fetchall()
+            rows = conn.execute(
+                "SELECT ts, buyer_name, reply_text, verified, asset_id FROM brave_sends WHERE kind=? ORDER BY ts DESC LIMIT 18",
+                (kind,),
+            ).fetchall()
+        else:
+            hr_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?", (kind, aid, now - 3600)).fetchone()[0]
+            day_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?", (kind, aid, now - 86400)).fetchone()[0]
+            dedup_rows = conn.execute(
+                "SELECT buyer_name FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?",
+                (kind, aid, now - 86400),
+            ).fetchall()
+            rows = conn.execute(
+                "SELECT ts, buyer_name, reply_text, verified, asset_id FROM brave_sends WHERE kind=? AND asset_id=? ORDER BY ts DESC LIMIT 12",
+                (kind, aid),
+            ).fetchall()
         recent_buyers = {r[0].strip().lower() for r in dedup_rows if r[0]}
-        rows = conn.execute(
-            "SELECT ts, buyer_name, reply_text, verified FROM brave_sends WHERE kind=? AND asset_id=? ORDER BY ts DESC LIMIT 12",
-            (kind, aid),
-        ).fetchall()
     finally:
         conn.close()
 
@@ -213,6 +230,7 @@ def get_rate_stats(kind: str = "direct_dm", db_path: Path | None = None, asset_i
             "buyer": r[1],
             "reply_text": r[2],
             "verified": bool(r[3]),
+            "asset_id": str(r[4] or ""),
         }
         for r in rows
     ]
@@ -680,7 +698,7 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
     reply_ref = ""
 
     skip_labels = {
-        "Attach a file", "Insert saved reply", "Post a Sticker", "Create Order", "Send a Like",
+        "Attach a file", "Insert saved reply", "Post a Sticker", "Create Order", "Create order", "Send a Like",
         "Meta AI business assistant", "Mark as lead", "Clear status", "Select option", "Select option \u200b",
         "Enable/Disable Brave Shields", "Manage Brave Rewards", "Customize and control Google Chrome",
         "Open the home page", "Bookmark this page", "Search", "Learn more", "Not now", "Connect",
@@ -689,6 +707,9 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
         "Filters", "Open", "Assign this conversation", "Open Drop-down", "Manage lead capture",
         "Add note", "Add label", "All messages", "Messenger", "Main", "Done", "Spam", "Unread",
         "Follow up", "View profile", "Hide", "Edit", "Save", "Cancel", "Close", "More", "Delete",
+        "Leads", "Message settings", "To-dos", "Ad replies", "Notifications", "Settings", "Inbox",
+        "Planner", "Insights", "Content", "Business Feed", "Home", "Help", "Saved replies",
+        "Instant reply", "Away message", "Frequently asked questions", "Activity", "Labels",
     }
 
     for el in els:
@@ -718,6 +739,9 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
                 or clean_lbl.startswith("Remove from Follow up")
                 or clean_lbl.startswith("Mark as ")
                 or clean_lbl.startswith("All messages")
+                or clean_lbl.startswith("Meta symbol")
+                or clean_lbl.startswith("Liked your Page")
+                or clean_lbl.startswith("Followed your Page")
                 or (bounds and bounds[1] < 225)
                 or (bounds and bounds[0] < 170)
                 or re.match(r"^See \d+ tabs?$", clean_lbl)
@@ -927,6 +951,75 @@ def enrich_active_buyer_profile(buyer: str) -> dict[str, Any]:
     }
 
 
+_COMPOSER_PLACEHOLDER_HINTS = (
+    "reply in messenger",
+    "write a reply",
+    "write a message",
+    "type a message",
+    "responder",
+    "escribe un mensaje",
+    "search",
+    "buscar",
+)
+
+
+def fit_reply_within_limit(text: str, bio_link: str, max_chars: int = 410) -> str:
+    """Deterministically fit an AI reply within Meta's 420-char cap while preserving the exact 150% Bio URL."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    url = (bio_link or "").strip()
+    if len(clean) <= max_chars and (not url or url.lower() in clean.lower()):
+        return clean
+    body = clean
+    if url:
+        body = re.sub(re.escape(url), "", body, flags=re.I).strip(" :-–—\n\t")
+    budget = max(80, max_chars - (len(url) + 1 if url else 0))
+    if len(body) > budget:
+        cut = body[:budget]
+        # Prefer ending cleanly on a sentence boundary (., !, ?) in the second half of budget
+        last_sent = max(cut.rfind("."), cut.rfind("!"), cut.rfind("?"))
+        if last_sent >= int(budget * 0.55):
+            body = cut[: last_sent + 1].strip()
+        else:
+            last_sp = cut.rfind(" ")
+            body = (cut[:last_sp] if last_sp >= int(budget * 0.5) else cut).rstrip(" ,;:-") + "."
+    return f"{body} {url}".strip() if url else body
+
+
+def verify_dm_post_send(post_els: list[dict[str, Any]], clean_text: str, bio_link: str) -> tuple[bool, dict[str, Any]]:
+    """Zero-trust post-send delivery check immune to static Search/placeholder input false negatives."""
+    like_restored = any((e.get("label") or "").strip().lower() == "send a like" for e in post_els)
+    send_still_visible = any(
+        e.get("role") == "button" and (e.get("label") or "").strip().lower() in ("send", "enviar", "send message")
+        for e in post_els
+    )
+    bio_slug = (bio_link or "").lower().split("://", 1)[-1].rstrip("/")
+    prefix = (clean_text or "")[:22].strip().lower()
+    bubble_found = any(
+        ((bio_slug and bio_slug in (e.get("label") or "").lower()) or (prefix and prefix in (e.get("label") or "").lower()))
+        and e.get("role") != "input"
+        for e in post_els
+    )
+    draft_probe = (clean_text or "")[:16].strip().lower()
+    draft_still_in_input = False
+    for e in post_els:
+        if e.get("role") != "input" or e.get("resource_id") == "url_bar":
+            continue
+        lbl = (e.get("label") or "").replace("\u200b", "").strip().lower()
+        if not lbl or any(h in lbl for h in _COMPOSER_PLACEHOLDER_HINTS):
+            continue
+        if (draft_probe and draft_probe in lbl) or (bio_slug and bio_slug in lbl):
+            draft_still_in_input = True
+            break
+    composer_cleared = (not draft_still_in_input) and (not send_still_visible)
+    sent_ok = bool((like_restored and composer_cleared) or bubble_found)
+    return sent_ok, {
+        "like_restored": like_restored,
+        "composer_cleared": composer_cleared,
+        "bubble_found": bubble_found,
+        "send_still_visible": send_still_visible,
+    }
+
+
 def _lint_dm_with_bio(text: str) -> tuple[bool, list[str]]:
     ok, issues = block2_ai.lint_sofia_text(text, require_amazon=True, forbid_urls=False)
     bio = _cur_bio()
@@ -1029,6 +1122,20 @@ def open_and_draft_buyer(buyer: str, preview: str = "") -> dict[str, Any]:
 
         draft = block2_ai.sanitize_plain_text(str(ai_data.get("text") or ""))
         lint_ok, lint_issues = _lint_dm_with_bio(draft)
+        # Auto-recover from >420-char AI drafts (e.g. Elisa Taborda) instead of dropping hot buyers!
+        if not lint_ok and any("too long" in str(i).lower() for i in lint_issues):
+            short_prompt = (
+                f"Shorten this Spanish Messenger reply to STRICTLY <= 320 characters total (2 short sentences). "
+                f"Keep the exact URL {_cur_bio()} at the end, keep it warm and compliant (NO medical claims/words). "
+                f"Output ONLY the shortened plain-text message:\n\n{draft}"
+            )
+            r_ok, _, _, r_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": short_prompt, "max_tokens": 130}, timeout=30.0)
+            if r_ok and isinstance(r_data, dict) and r_data.get("ok"):
+                cand_short = block2_ai.sanitize_plain_text(str(r_data.get("text") or ""))
+                if cand_short:
+                    draft = cand_short
+            draft = fit_reply_within_limit(draft, _cur_bio(), max_chars=410)
+            lint_ok, lint_issues = _lint_dm_with_bio(draft)
         rates = get_rate_stats("direct_dm")
 
         draft_packet = {
@@ -1134,22 +1241,14 @@ def send_approved_dm(buyer: str, text: str) -> dict[str, Any]:
             )
 
         # Step 4: Zero-Trust Post-Send Delivery Verification!
+        # Ignore static Search/placeholder inputs (which previously caused false negatives & retry loops!)
         time.sleep(1.8)
         post_snap = _snap_brave(ensure_open=False)
         post_els = post_snap.get("elements") or []
-        like_restored = any((e.get("label") or "").strip().lower() == "send a like" for e in post_els)
-        bio_slug = _cur_bio().lower().split("://", 1)[-1].rstrip("/")
-        bubble_found = any(
-            ((bio_slug and bio_slug in (e.get("label") or "").lower()) or clean_text[:22].lower() in (e.get("label") or "").lower())
-            and e.get("role") != "input"
-            for e in post_els
-        )
-        input_empty = all(
-            len((e.get("label") or "").strip()) < 5
-            for e in post_els
-            if e.get("role") == "input" and e.get("resource_id") != "url_bar"
-        )
-        sent_ok = bool((like_restored and input_empty) or bubble_found)
+        sent_ok, v_meta = verify_dm_post_send(post_els, clean_text, _cur_bio())
+        like_restored = v_meta["like_restored"]
+        input_empty = v_meta["composer_cleared"]
+        bubble_found = v_meta["bubble_found"]
         total_ms = round((time.monotonic() - t0) * 1000, 1)
 
         if sent_ok:
@@ -1297,6 +1396,10 @@ def build_block3_humanized(paused: bool, rates: dict[str, Any], leads: list[dict
 def collect_block3_status() -> dict[str, Any]:
     paused = is_closer_paused()
     rates = get_rate_stats("direct_dm")
+    fleet_rates = get_rate_stats("direct_dm", all_pages=True)
+    rates["fleet_hr_count"] = fleet_rates["hr_count"]
+    rates["fleet_day_count"] = fleet_rates["day_count"]
+    rates["recent_sends"] = fleet_rates["recent_sends"]
     leads = list(_CLOSER_CACHE.get("leads") or [])
     last_scan_ts = float(_CLOSER_CACHE.get("last_scan_ts") or 0.0)
     humanized = build_block3_humanized(paused, rates, leads, last_scan_ts)

@@ -615,9 +615,9 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
     b5 = block5_links.build_link_registry(sync_file=sync_file)
     funnel = compute_funnel_metrics(meta, b5)
 
-    # Operations counts from Blocks 3, 4, 6, 7
-    dm_rates = block3_closer.get_rate_stats("direct_dm", db_path=db_path)
-    c_rates = block4_comments.get_comment_rates(db_path=db_path)
+    # Operations counts across ALL active pages (Sofía + Carlos + Doña Lupita)
+    dm_rates = block3_closer.get_rate_stats("direct_dm", db_path=db_path, all_pages=True)
+    c_rates = block4_comments.get_comment_rates(db_path=db_path, all_pages=True)
     p_rates = block7_publisher.get_publish_rates(db_path=db_path)
     dna = buyer_memory.build_clientele_dna(db_path=db_path)
 
@@ -629,6 +629,54 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         "published_total": int(p_rates.get("total_published") or 0),
         "ready_reels": len(block6_factory.list_ready_reels()),
     }
+
+    # Per-account unified scorecard (Meta 28d + LinkTw.in + Amazon Lens + 24h bot ops + Strategy)
+    by_page_meta = meta.get("by_page") if isinstance(meta.get("by_page"), dict) else {}
+    links_rows = b5.get("links") or []
+    per_account: list[dict[str, Any]] = []
+    for pg in pages_registry.load_pages():
+        pk = str(pg.get("page_key") or "").strip().lower()
+        aid = str(pg.get("asset_id") or "").strip()
+        pm = by_page_meta.get(pk) or {}
+        if not pm and pk == "sofia" and not by_page_meta and meta.get("views"):
+            pm = meta
+        pg_links = [r for r in links_rows if r.get("page_key") == pk]
+        seen_slugs: set[str] = set()
+        unique_lt_clicks = 0
+        for r in pg_links:
+            sl = str(r.get("slug") or "").strip().lower()
+            if sl and sl in seen_slugs:
+                continue
+            if sl:
+                seen_slugs.add(sl)
+            unique_lt_clicks += int(r.get("linktwin_clicks") or 0)
+        pg_dm = block3_closer.get_rate_stats("direct_dm", db_path=db_path, asset_id=aid) if aid else {"day_count": 0}
+        pg_cm = block4_comments.get_comment_rates(db_path=db_path, asset_id=aid) if aid else {"c2dm": {"day_count": 0}, "public_comment": {"day_count": 0}}
+        per_account.append({
+            "page_key": pk,
+            "page_name": pg.get("page_name") or pk,
+            "enabled": bool(pg.get("enabled")),
+            "mode": pg.get("mode") or "exploit",
+            "audience": pg.get("audience") or "",
+            "bio_link": pg.get("bio_link") or "",
+            "views": int(pm.get("views") or 0),
+            "views_raw": pm.get("views_raw") or format_compact_number(int(pm.get("views") or 0)),
+            "viewers": int(pm.get("viewers") or 0),
+            "hold_3s_pct": pm.get("hold_3s_pct"),
+            "watch_time": pm.get("watch_time") or "—",
+            "net_follows": int(pm.get("net_follows") or 0),
+            "visits": int(pm.get("visits") or 0),
+            "conversations": int(pm.get("conversations") or 0),
+            "response_rate_pct": pm.get("response_rate_pct"),
+            "linktwin_clicks": unique_lt_clicks,
+            "lens_clicks": sum(int(r.get("lens_clicks") or 0) for r in pg_links),
+            "atc": sum(int(r.get("added_to_cart") or 0) for r in pg_links),
+            "orders": sum(int(r.get("purchases") or 0) for r in pg_links),
+            "sales_usd": round(sum(float(r.get("sales_usd") or 0.0) for r in pg_links), 2),
+            "dms_24h": int(pg_dm.get("day_count") or 0),
+            "c2dms_24h": int((pg_cm.get("c2dm") or {}).get("day_count") or 0),
+            "public_24h": int((pg_cm.get("public_comment") or {}).get("day_count") or 0),
+        })
 
     # Top Reels performance from last_sync.json meta_content_rows
     raw_rows = last_sync.get("meta_content_rows") or []
@@ -665,6 +713,7 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         "meta": meta,
         "funnel": funnel,
         "ops": ops,
+        "per_account": per_account,
         "top_reels": top_reels,
         "history": history,
         "humanized": humanized,

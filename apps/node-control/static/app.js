@@ -1033,8 +1033,11 @@
     };
 
     setV3('b3-v-hot', hot.length ? `${hot.length} hot` : 'Clear', hot.length ? 'warn' : 'ok', `${pending.length} waiting`, Math.min(100, pending.length * 10), `${leads.length} visible in Brave Inbox`);
-    setV3('b3-v-hr', r.allowed ? 'Safe' : 'Cap hit', r.hr_count >= r.max_hr ? 'warn' : 'ok', `${r.hr_count} / ${r.max_hr}`, Math.round((r.hr_count / r.max_hr) * 100));
-    setV3('b3-v-day', r.day_count < r.max_day ? 'Safe' : 'Cap hit', r.day_count >= r.max_day ? 'warn' : 'ok', `${r.day_count} / ${r.max_day}`, Math.round((r.day_count / r.max_day) * 100));
+    setV3('b3-v-hr', r.allowed ? 'Safe' : 'Cap hit', r.hr_count >= r.max_hr ? 'warn' : 'ok', `${r.hr_count} / ${r.max_hr}`, Math.round((r.hr_count / r.max_hr) * 100), `Per-page cap (${r.fleet_hr_count ?? r.hr_count} across all pages/hr)`);
+    const b3DaySub = r.fleet_day_count != null && r.fleet_day_count !== r.day_count
+      ? `Fleet 24h: ${r.fleet_day_count} DMs · This page: ${r.day_count}/${r.max_day}`
+      : `Max ${r.max_day} Direct DMs / 24h per page`;
+    setV3('b3-v-day', r.day_count < r.max_day ? 'Safe' : 'Cap hit', r.day_count >= r.max_day ? 'warn' : 'ok', `${r.fleet_day_count ?? r.day_count} / ${r.max_day}`, Math.round((r.day_count / r.max_day) * 100), b3DaySub);
     setV3('b3-v-mode', b3.paused ? 'Paused' : (autoSt.running_sweep ? 'Working' : 'Auto 24/7'), b3.paused ? 'warn' : 'ok', b3.paused ? 'Manual Only' : (autoSt.running_sweep ? 'Replying' : 'Active 24/7'), 100);
 
     document.getElementById('b3-pause-switch').checked = Boolean(b3.paused);
@@ -3495,28 +3498,53 @@
     const autoBtn = document.getElementById('b8-btn-toggle-auto');
     if (autoBtn) autoBtn.textContent = cfg.auto_sync_enabled ? 'Auto-Sync 3h: ON' : 'Auto-Sync 3h: OFF';
 
-    // Unified Stepped Funnel Bars (plus per-page Meta breakdown when synced across Sofía / Carlos / Doña Lupita)
+    // Unified Stepped Funnel Bars (plus per-account Scorecard when synced across Sofía / Carlos / Doña Lupita)
     const fWrap = document.getElementById('b8-funnel-bars');
     fWrap.innerHTML = '';
-    const byPage = m.by_page && typeof m.by_page === 'object' ? Object.values(m.by_page) : [];
-    if (byPage.length > 0) {
-      const strip = safeEl('div', {
-        style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' },
+    const perAcc = Array.isArray(b8.per_account) && b8.per_account.length ? b8.per_account : [];
+    if (perAcc.length > 0) {
+      const grid = safeEl('div', {
+        style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px', marginBottom: '12px' },
       });
-      for (const pg of byPage) {
-        const pk = inferCharKey({ page_key: pg.page_key, name: pg.page_name }, 'sofia');
+      for (const acc of perAcc) {
+        const pk = inferCharKey({ page_key: acc.page_key, name: acc.page_name }, 'sofia');
         const isDim = activeCharacter !== 'all' && pk !== activeCharacter;
-        const badge = safeEl(
-          'span',
+        const card = safeEl(
+          'div',
           {
-            className: `state-chip ${pg.ok ? 'ok' : ''}`.trim(),
-            style: isDim ? { opacity: '0.45' } : {},
-            textContent: `${pg.page_name || pk}: ${pg.views_raw || pg.views || 0} views · +${pg.net_follows || 0} fol`,
-          }
+            style: {
+              padding: '10px 12px',
+              border: '1px solid var(--border)',
+              borderRadius: '10px',
+              background: 'var(--bg-subtle, rgba(255,255,255,0.02))',
+              opacity: isDim ? '0.42' : '1',
+            },
+          },
+          safeEl(
+            'div',
+            { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginBottom: '6px' } },
+            PERSONA_META[pk] ? createPersonaBadge(pk) : safeEl('strong', { textContent: acc.page_name || pk }),
+            safeEl('span', { className: `state-chip ${acc.mode === 'crazy_lab' ? 'warn' : 'ok'}`, textContent: acc.mode === 'crazy_lab' ? 'Crazy Lab' : 'Exploit' })
+          ),
+          safeEl('div', {
+            className: 'mono',
+            style: { fontSize: '12px', fontWeight: '600', marginBottom: '3px' },
+            textContent: `${acc.views_raw || 0} views · ${acc.hold_3s_pct != null ? `${acc.hold_3s_pct}% 3s` : '—'} · +${acc.net_follows || 0} fol`,
+          }),
+          safeEl('div', {
+            className: 'mono',
+            style: { fontSize: '11.5px', color: 'var(--ink-secondary)', marginBottom: '3px' },
+            textContent: `$${(acc.sales_usd || 0).toFixed(2)} (${acc.orders || 0} ord · ${acc.atc || 0} ATC) · ${acc.linktwin_clicks || 0} LT clicks`,
+          }),
+          safeEl('div', {
+            className: 'mono',
+            style: { fontSize: '11px', color: 'var(--ink-muted)' },
+            textContent: `24h: ${acc.dms_24h || 0} DM · ${acc.c2dms_24h || 0} C2DM · ${acc.public_24h || 0} Pub · Resp ${acc.response_rate_pct != null ? `${acc.response_rate_pct}%` : '—'}`,
+          })
         );
-        strip.appendChild(badge);
+        grid.appendChild(card);
       }
-      fWrap.appendChild(strip);
+      fWrap.appendChild(grid);
     }
     const stages = [
       { label: '1. Meta Organic Views (28d)', val: `${(f.views || 0).toLocaleString()} (${m.non_follower_pct ?? '—'}% non-followers)`, pct: 100 },
@@ -5559,14 +5587,37 @@
         checksRow
       );
 
-      // 3 Anti-Ban Capacity Bars
+      // Per-Account Live Performance Strip (Meta 28d + Amazon Lens + Strategy)
       const m = p.metrics || {};
+      const perfStrip = safeEl(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '6px',
+            padding: '8px 10px',
+            borderRadius: '8px',
+            border: '1px solid var(--border)',
+            background: 'var(--bg-subtle, rgba(255,255,255,0.02))',
+            fontSize: '12px',
+          },
+        },
+        safeEl('span', { className: 'state-chip ok', textContent: `Views: ${m.meta_views_raw || '0'}` }),
+        safeEl('span', { className: 'state-chip', textContent: `3s Hold: ${m.meta_hold_3s_pct != null ? `${m.meta_hold_3s_pct}%` : '—'}` }),
+        safeEl('span', { className: 'state-chip', textContent: `+${m.meta_net_follows ?? 0} fol` }),
+        safeEl('span', { className: `state-chip ${(m.meta_response_rate_pct ?? 100) < 50 ? 'warn' : 'ok'}`, textContent: `Resp: ${m.meta_response_rate_pct != null ? `${m.meta_response_rate_pct}%` : '—'}` }),
+        safeEl('span', { className: `state-chip ${(m.lens_sales_usd || 0) > 0 ? 'ok' : ''}`.trim(), textContent: `Lens: $${Number(m.lens_sales_usd || 0).toFixed(2)} (${m.lens_orders ?? 0} ord · ${m.lens_atc ?? 0} ATC)` })
+      );
+
+      // 4 Accurate Anti-Ban Capacity Bars (DMs, C2DMs, Public Comments, Reels Published)
       const capsGrid = safeEl(
         'div',
         { className: 'profile-caps' },
-        buildCapBar('DMs/hr', m.dms_hr, m.dms_max_hr || 12, m.dms_day, m.dms_max_day || 40),
-        buildCapBar('C2DMs/hr', m.c2dm_hr, m.c2dm_max_hr || 10, m.c2dm_day, m.c2dm_max_day || 30),
-        buildCapBar('Public/hr', m.pub_hr, m.pub_max_hr || 15, m.pub_day, m.pub_max_day || 45)
+        buildCapBar('DMs/hr', m.dms_hr, m.dms_max_hr || 12, m.dms_day, m.dms_max_day || 100),
+        buildCapBar('C2DMs/hr', m.c2dm_hr, m.c2dm_max_hr || 6, m.c2dm_day, m.c2dm_max_day || 60),
+        buildCapBar('Public/hr', m.public_hr ?? 0, m.public_max_hr || 15, m.public_day ?? 0, m.public_max_day || 120),
+        buildCapBar('Reels/day', m.pub_day ?? 0, m.pub_max_day || p.daily_reel_cap || 2, m.pub_day ?? 0, m.pub_max_day || p.daily_reel_cap || 2)
       );
 
       // Assets Visual Strip
@@ -5577,7 +5628,7 @@
       if (personaThumb) assetsStrip.appendChild(personaThumb);
       if (jarThumb) assetsStrip.appendChild(jarThumb);
       if (coverThumb) assetsStrip.appendChild(coverThumb);
-      const ctaReady = Boolean(p.assets?.cta_master_ok ?? p.assets?.cta_master ?? p.health?.checks?.cta_master);
+      const ctaReady = Boolean(p.assets?.cta_master_ready ?? p.assets?.cta_master_ok ?? p.assets?.cta_master);
       assetsStrip.appendChild(safeEl('span', {
         className: `state-chip ${ctaReady ? 'ok' : 'warn'}`,
         textContent: ctaReady ? '✓ CTA Master Locked' : 'CTA Master Check',
@@ -5691,6 +5742,7 @@
         },
         head,
         healthBox,
+        perfStrip,
         capsGrid,
         safeEl('div', {}, safeEl('p', { className: 'profile-section-label', textContent: 'Locked Ingredients & Assets' }), assetsStrip),
         safeEl('div', {}, safeEl('p', { className: 'profile-section-label', textContent: `Exclusive Ready Reels (${pReels.length})` }), reelsStrip),
