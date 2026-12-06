@@ -97,8 +97,8 @@
             <li><button type="button" class="block-btn active" data-block="1"><span>1. Phone Runtime 24/7</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="2"><span>2. Pocket AI &amp; Flow</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="3"><span>3. Messenger DM Closer</span><span class="block-pill">Live</span></button></li>
-            <li class="block-item"><span>4. Comments &amp; C2DM</span><span class="block-pill">Next</span></li>
-            <li class="block-item"><span>5. Amazon Lens &amp; Links</span><span class="block-pill">Soon</span></li>
+            <li><button type="button" class="block-btn" data-block="4"><span>4. Comments &amp; C2DM</span><span class="block-pill">Live</span></button></li>
+            <li class="block-item"><span>5. Amazon Lens &amp; Links</span><span class="block-pill">Next</span></li>
             <li class="block-item"><span>6. Reels Video Factory</span><span class="block-pill">Soon</span></li>
             <li class="block-item"><span>7. Reels Auto-Publisher</span><span class="block-pill">Soon</span></li>
             <li class="block-item"><span>8. Insights &amp; Telemetry</span><span class="block-pill">Soon</span></li>
@@ -122,6 +122,7 @@
         <button type="button" class="block-strip-btn active" data-block="1">1. Runtime 24/7</button>
         <button type="button" class="block-strip-btn" data-block="2">2. Pocket AI &amp; Flow</button>
         <button type="button" class="block-strip-btn" data-block="3">3. DM Closer</button>
+        <button type="button" class="block-strip-btn" data-block="4">4. Comments &amp; C2DM</button>
       </nav>
 
       <!-- Top Mode Switcher + Live Sync Indicator -->
@@ -1072,6 +1073,290 @@
           </section>
         </div>
       </div><!-- /block-3-view -->
+
+      <!-- BLOCK 4 CONTAINER: FACEBOOK COMMENTS & C2DM (0-LINK PUBLIC + HEADER-LOCKED C2DM) -->
+      <div id="block-4-view" hidden>
+        <!-- BLOCK 4: EASY PEEK -->
+        <div id="panel-b4-peek" class="peek-wrap">
+          <section class="peek-hero" id="b4-peek-hero">
+            <div class="peek-hero-copy">
+              <span class="status-badge" id="b4-peek-badge">
+                <span class="led" id="b4-peek-led" style="margin-top:0" aria-hidden="true"></span>
+                <span id="b4-peek-badge-text">Checking Comments Engine...</span>
+              </span>
+              <h1 class="peek-verdict" id="b4-peek-verdict">Facebook Comments &amp; C2DM guard is ready on your S20 FE.</h1>
+              <p class="peek-explain" id="b4-peek-explain">Reads Reel comments directly from Brave, enforces 0 URLs in public replies, and caps private C2DMs at 6/hr.</p>
+            </div>
+            <div class="peek-cta-stack">
+              <button type="button" class="btn btn-primary btn-lg" id="b4-peek-scan">Scan Facebook Comments</button>
+              <button type="button" class="btn" id="b4-peek-open-control">Open Comments Workbench</button>
+            </div>
+          </section>
+
+          <!-- Easy Peek Dual Draft Approval Card (0-Link Public Reply + Private C2DM) -->
+          <section class="panel draft-approval-card" id="b4-peek-draft-card" hidden aria-live="polite">
+            <div class="panel-head">
+              <div>
+                <h2 id="b4-peek-draft-author">Dual draft ready</h2>
+                <span class="panel-sub" id="b4-peek-draft-meta">$0 Pocket AI · public_sent=false · c2dm_sent=false</span>
+              </div>
+              <span class="state-chip ok" id="b4-peek-draft-persona">Persona</span>
+            </div>
+            <div class="tool-body">
+              <div class="buyer-quote" id="b4-peek-draft-quote"></div>
+              <div class="dual-draft-grid">
+                <div class="draft-subcard">
+                  <div class="hot-lead-top">
+                    <strong class="field-label" style="margin:0">1. Public Comment Reply (0 Links)</strong>
+                    <span class="state-chip ok" id="b4-peek-pub-lint">0-Link PASS</span>
+                  </div>
+                  <textarea id="b4-peek-pub-text" class="field-textarea" rows="3"></textarea>
+                  <ul class="lint-issues" id="b4-peek-pub-issues" hidden></ul>
+                  <button type="button" class="btn btn-primary btn-sm" id="b4-peek-send-pub">Approve &amp; Post Public Reply</button>
+                </div>
+
+                <div class="draft-subcard">
+                  <div class="hot-lead-top">
+                    <strong class="field-label" style="margin:0">2. Private C2DM (Amazon Link)</strong>
+                    <span class="state-chip ok" id="b4-peek-c2dm-lint">Compliance PASS</span>
+                  </div>
+                  <textarea id="b4-peek-c2dm-text" class="field-textarea" rows="3"></textarea>
+                  <ul class="lint-issues" id="b4-peek-c2dm-issues" hidden></ul>
+                  <button type="button" class="btn btn-primary btn-sm" id="b4-peek-send-c2dm">Approve &amp; Send C2DM</button>
+                </div>
+              </div>
+              <div class="tool-actions">
+                <span class="mono" style="font-size:12px;color:var(--ink-muted)">Each send requires explicit confirmation &amp; Header-Lock verification.</span>
+                <button type="button" class="btn btn-sm" id="b4-peek-dismiss-draft">Dismiss</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Easy Peek Hot Reel Commenters Quick Cards -->
+          <section class="panel" id="b4-peek-hot-panel" hidden>
+            <div class="panel-head">
+              <div>
+                <h2>Commenters on active Reel</h2>
+                <span class="panel-sub" id="b4-peek-hot-sub">Tap any commenter to draft both a 0-link public reply &amp; a private C2DM at $0</span>
+              </div>
+              <span class="mono" id="b4-peek-hot-count">0 found</span>
+            </div>
+            <div class="hot-lead-cards" id="b4-peek-hot-list"></div>
+          </section>
+
+          <section class="peek-grid" aria-label="Humanized Comments and C2DM status">
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Hot Reel commenters</span>
+                <span class="state-chip" id="b4-pk-comments-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b4-pk-comments-human">Checking recent Reel comments...</p>
+              <p class="peek-card-why" id="b4-pk-comments-why">Scores price/product intent and flags who is eligible for C2DM.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">C2DM anti-spam cap</span>
+                <span class="state-chip" id="b4-pk-c2dm-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b4-pk-c2dm-human">Checking hourly C2DM count...</p>
+              <p class="peek-card-why" id="b4-pk-c2dm-why">Hard SQLite ceiling of 6/hr and 60/day protects Sofía's page.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">0-Link public reply guard</span>
+                <span class="state-chip" id="b4-pk-public-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b4-pk-public-human">Checking public comment guard...</p>
+              <p class="peek-card-why" id="b4-pk-public-why">Blocks every URL in public replies to preserve reach &amp; 150% bio commission.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Sync with Block 3</span>
+                <span class="state-chip" id="b4-pk-sync-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b4-pk-sync-human">Shared Brave lock active...</p>
+              <p class="peek-card-why" id="b4-pk-sync-why">Never fights with the 24/7 DM Auto-Closer and feeds Buyer Memory.</p>
+            </article>
+          </section>
+
+          <div class="peek-footer-bar">
+            <span id="b4-peek-footer">Syncing Block 4 telemetry...</span>
+            <div class="peek-footer-actions">
+              <button type="button" class="btn btn-sm" id="b4-peek-refresh">Refresh status</button>
+              <button type="button" class="btn btn-sm" id="b4-peek-goto-ctrl-2">Posts &amp; Dual Workbench</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 4: FULL CONTROL & QUICK FIX -->
+        <div id="panel-b4-control" class="control-wrap" hidden>
+          <!-- 4 Calibrated Vitals -->
+          <section class="vitals-grid" aria-label="Comments and C2DM vitals">
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Hot Commenters</span>
+                <span class="state-chip" id="b4-v-hot-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b4-v-hot-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b4-v-hot-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b4-v-hot-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">C2DM Safe Cap</span>
+                <span class="state-chip" id="b4-v-c2dm-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b4-v-c2dm-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b4-v-c2dm-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b4-v-c2dm-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">Public Reply Pace</span>
+                <span class="state-chip" id="b4-v-pub-chip">—</span>
+              </div>
+              <div class="vital-reading" id="b4-v-pub-val">—</div>
+              <div class="meter-track"><div class="meter-fill" id="b4-v-pub-bar" style="width: 0%"></div></div>
+              <div class="vital-sub" id="b4-v-pub-sub">—</div>
+            </article>
+
+            <article class="vital-box">
+              <div class="vital-top">
+                <span class="vital-name">0-Link &amp; Header-Lock</span>
+                <span class="state-chip ok" id="b4-v-guard-chip">Active</span>
+              </div>
+              <div class="vital-reading" id="b4-v-guard-val">0 URLs</div>
+              <div class="meter-track"><div class="meter-fill" id="b4-v-guard-bar" style="width: 100%"></div></div>
+              <div class="vital-sub" id="b4-v-guard-sub">Modal recipient lock + asset_id=1538603465993151</div>
+            </article>
+          </section>
+
+          <!-- Main Split: Active Reel Comments Queue + Dual Reply Workbench -->
+          <div class="ops-grid">
+            <section class="panel" aria-labelledby="b4-comments-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b4-comments-heading">Active Reel Comments Queue</h2>
+                  <span class="panel-sub" id="b4-active-post-sub">Scan Facebook Comments in Brave to inspect live commenters</span>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" id="b4-ctrl-scan">Scan Comments</button>
+              </div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b4-comments-heading">
+                <table class="services-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Commenter</th>
+                      <th scope="col">Comment</th>
+                      <th scope="col">Intent</th>
+                      <th scope="col" class="col-actions">Draft ($0)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="b4-comments-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="b4-workbench-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b4-workbench-heading">Dual Reply Workbench (0-Link + C2DM)</h2>
+                  <span class="panel-sub" id="b4-ctrl-draft-meta">Select any commenter to draft both replies at $0</span>
+                </div>
+                <span class="state-chip ok" id="b4-ctrl-draft-persona" hidden>Persona</span>
+              </div>
+              <div class="tool-body" id="b4-ctrl-draft-empty">
+                <p style="margin:0;color:var(--ink-muted);font-size:13.5px">
+                  Tap <strong>Draft ($0)</strong> on any commenter to generate BOTH a clean <strong>0-link public comment reply</strong> and a personalized <strong>Header-Locked C2DM</strong> with your official Amazon link. Nothing posts until you confirm.
+                </p>
+              </div>
+              <div class="tool-body" id="b4-ctrl-draft-body" hidden>
+                <div class="draft-profile-bar">
+                  <strong id="b4-ctrl-draft-author" style="font-size:15px">—</strong>
+                  <span class="mono" id="b4-ctrl-draft-status" style="font-size:12px;color:var(--ink-muted)">0 sent</span>
+                </div>
+                <div class="buyer-quote" id="b4-ctrl-draft-quote"></div>
+
+                <div class="draft-subcard">
+                  <div class="hot-lead-top">
+                    <label class="field-label" for="b4-ctrl-pub-text" style="margin:0">Public Comment Reply (0 URLs · <span id="b4-ctrl-pub-chars">0</span>/160)</label>
+                    <span class="state-chip ok" id="b4-ctrl-pub-lint">0-Link PASS</span>
+                  </div>
+                  <textarea id="b4-ctrl-pub-text" class="field-textarea" rows="3"></textarea>
+                  <ul class="lint-issues" id="b4-ctrl-pub-issues" hidden></ul>
+                  <div class="tool-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="b4-ctrl-send-pub">Approve &amp; Post Public Reply</button>
+                  </div>
+                </div>
+
+                <div class="draft-subcard">
+                  <div class="hot-lead-top">
+                    <label class="field-label" for="b4-ctrl-c2dm-text" style="margin:0">Private C2DM via "Reply in Messenger" (Amazon link)</label>
+                    <span class="state-chip ok" id="b4-ctrl-c2dm-lint">Compliance PASS</span>
+                  </div>
+                  <textarea id="b4-ctrl-c2dm-text" class="field-textarea" rows="4"></textarea>
+                  <ul class="lint-issues" id="b4-ctrl-c2dm-issues" hidden></ul>
+                  <div class="tool-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="b4-ctrl-send-c2dm">Approve &amp; Send C2DM (Header-Locked)</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Reel Posts Selector Table -->
+          <section class="panel" aria-labelledby="b4-posts-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b4-posts-heading">Facebook Reel Posts (Business Suite)</h2>
+                <span class="panel-sub">Tap Inspect to switch Brave to that Reel and load its commenters</span>
+              </div>
+              <span class="mono" id="b4-posts-count">0 posts</span>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b4-posts-heading">
+              <table class="services-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Reel / Post</th>
+                    <th scope="col">Latest activity</th>
+                    <th scope="col">Day</th>
+                    <th scope="col" class="col-actions">Open</th>
+                  </tr>
+                </thead>
+                <tbody id="b4-posts-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Recent Public Replies & C2DM History -->
+          <section class="panel" aria-labelledby="b4-sent-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b4-sent-heading">Recent Comments &amp; C2DM Log (SQLite)</h2>
+                <span class="panel-sub">Every verified public reply &amp; private C2DM logged against your hourly/daily ceilings</span>
+              </div>
+              <span class="mono" id="b4-sent-count">0 recent</span>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b4-sent-heading">
+              <table class="services-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Type</th>
+                    <th scope="col">Commenter</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Message sent</th>
+                  </tr>
+                </thead>
+                <tbody id="b4-sent-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div><!-- /block-4-view -->
     </main>
   </div>
 

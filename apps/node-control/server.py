@@ -36,9 +36,10 @@ from urllib.parse import urlparse
 
 import block2_ai
 import block3_closer
+import block4_comments
 import buyer_memory
 
-APP_VERSION = "1.4.0-block3-auto"
+APP_VERSION = "1.5.0-block4-comments"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1117,7 +1118,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3]})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1146,6 +1147,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 if kv.startswith("persona="):
                     persona_f = kv.split("=", 1)[1]
             self._send_json(HTTPStatus.OK, {"ok": True, "profiles": buyer_memory.list_buyer_profiles(limit=50, persona_filter=persona_f)})
+            return
+        if path == "/api/v1/block4/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block4_comments.collect_block4_status())
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown path: {path}"})
@@ -1333,6 +1339,48 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             append_event("ok", "Triggered 1-shot safe Auto-Closer sweep")
             time.sleep(0.15)
             self._send_json(HTTPStatus.OK, {"result": {"ok": True, "started": True}, "block3": block3_closer.collect_block3_status()})
+            return
+        if path == "/api/v1/block4/scan-posts":
+            try:
+                res = block4_comments.scan_facebook_comments(post_ref=str(body.get("post_ref") or ""))
+                append_event("ok", f"Block 4 scanned Facebook Comments: {res['posts_count']} posts, {res['hot_count']} hot commenters")
+                self._send_json(HTTPStatus.OK, {"result": res, "block4": block4_comments.collect_block4_status()})
+            except block3_closer.CloserSafetyAbort as e:
+                append_event("fault", f"Block 4 safety abort: {e}")
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "error": str(e)}, "block4": block4_comments.collect_block4_status()})
+            return
+        if path == "/api/v1/block4/draft-comment":
+            res = block4_comments.draft_comment_and_c2dm(
+                author=str(body.get("author") or ""),
+                comment_text=str(body.get("comment_text") or ""),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Block 4 drafted 0-link reply + C2DM for {res['author']} ({res['ai_latency_ms']} ms)")
+            self._send_json(HTTPStatus.OK, {"result": res, "block4": block4_comments.collect_block4_status()})
+            return
+        if path == "/api/v1/block4/send-public-reply":
+            try:
+                res = block4_comments.send_public_comment_reply(
+                    author=str(body.get("author") or ""),
+                    reply_text=str(body.get("reply_text") or ""),
+                )
+                if res.get("sent"):
+                    append_event("ok", f"Block 4 POSTED 0-link public comment reply to {res['author']}")
+                self._send_json(HTTPStatus.OK, {"result": res, "block4": block4_comments.collect_block4_status()})
+            except block3_closer.CloserSafetyAbort as e:
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block4": block4_comments.collect_block4_status()})
+            return
+        if path == "/api/v1/block4/send-c2dm":
+            try:
+                res = block4_comments.send_c2dm_private_reply(
+                    author=str(body.get("author") or ""),
+                    dm_text=str(body.get("dm_text") or ""),
+                )
+                if res.get("sent"):
+                    append_event("ok", f"Block 4 SENT C2DM private reply to {res['author']} ({res['latency_ms']} ms)")
+                self._send_json(HTTPStatus.OK, {"result": res, "block4": block4_comments.collect_block4_status()})
+            except block3_closer.CloserSafetyAbort as e:
+                self._send_json(HTTPStatus.OK, {"result": {"ok": False, "sent": False, "error": str(e)}, "block4": block4_comments.collect_block4_status()})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})

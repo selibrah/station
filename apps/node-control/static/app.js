@@ -20,6 +20,7 @@
   let latestRuntime = null;
   let latestBlock2 = null;
   let latestBlock3 = null;
+  let latestBlock4 = null;
   let lastGeneratedDnaHook = null;
   let activeBlock = 1;
   let currentMode = 'peek';
@@ -140,7 +141,7 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1, 2, or 3)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1, 2, 3, or 4)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
@@ -149,6 +150,7 @@
     document.getElementById('block-1-view').hidden = activeBlock !== 1;
     document.getElementById('block-2-view').hidden = activeBlock !== 2;
     document.getElementById('block-3-view').hidden = activeBlock !== 3;
+    document.getElementById('block-4-view').hidden = activeBlock !== 4;
 
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
@@ -156,6 +158,8 @@
     document.getElementById('panel-b2-control').hidden = isPeek;
     document.getElementById('panel-b3-peek').hidden = !isPeek;
     document.getElementById('panel-b3-control').hidden = isPeek;
+    document.getElementById('panel-b4-peek').hidden = !isPeek;
+    document.getElementById('panel-b4-control').hidden = isPeek;
 
     document.querySelectorAll('[data-block]').forEach((el) => {
       el.classList.toggle('active', Number(el.dataset.block) === activeBlock);
@@ -169,12 +173,13 @@
   }
 
   function setBlock(num) {
-    activeBlock = [1, 2, 3].includes(num) ? num : 1;
+    activeBlock = [1, 2, 3, 4].includes(num) ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
     if (activeBlock === 2) refreshBlock2(true);
     if (activeBlock === 3) refreshBlock3(true);
+    if (activeBlock === 4) refreshBlock4(true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
@@ -185,6 +190,8 @@
   document.getElementById('b2-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b3-peek-open-control')?.addEventListener('click', () => setMode('control'));
   document.getElementById('b3-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b4-peek-open-control')?.addEventListener('click', () => setMode('control'));
+  document.getElementById('b4-peek-goto-ctrl-2')?.addEventListener('click', () => setMode('control'));
 
   document.addEventListener('click', (e) => {
     const blkBtn = e.target.closest('[data-block]');
@@ -195,7 +202,7 @@
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
     const savedBlk = Number(localStorage.getItem('snc_block'));
-    if ([1, 2, 3].includes(savedBlk)) activeBlock = savedBlk;
+    if ([1, 2, 3, 4].includes(savedBlk)) activeBlock = savedBlk;
   } catch (_) {}
   syncVisibility();
 
@@ -1712,6 +1719,436 @@
     });
   });
 
+  // ---- BLOCK 4: FACEBOOK COMMENTS & C2DM (0-LINK PUBLIC + HEADER-LOCKED C2DM) ----
+  function renderIssuesList(ulEl, issues) {
+    if (!ulEl) return;
+    if (issues && issues.length) {
+      ulEl.hidden = false;
+      ulEl.className = 'lint-issues';
+      ulEl.innerHTML = '';
+      for (const msg of issues) {
+        const li = document.createElement('li');
+        li.textContent = msg;
+        ulEl.appendChild(li);
+      }
+    } else {
+      ulEl.hidden = true;
+      ulEl.innerHTML = '';
+    }
+  }
+
+  function renderBlock4(b4) {
+    latestBlock4 = b4;
+    const h = b4.humanized;
+    const r = b4.rates || { c2dm: { hr_count: 0, max_hr: 6, day_count: 0, max_day: 60, allowed: true }, public_comment: { hr_count: 0, max_hr: 15, day_count: 0, max_day: 120, allowed: true }, recent_actions: [] };
+    const posts = b4.posts || [];
+    const comments = b4.comments || [];
+    const hot = comments.filter((c) => c.tier === 'hot');
+    const c2dmReady = comments.filter((c) => c.c2dm_eligible && c.has_c2dm);
+
+    // Easy Peek Hero
+    document.getElementById('b4-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b4-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b4-peek-led').className = `led ${h.level}`;
+    document.getElementById('b4-peek-badge-text').textContent = h.badge;
+    document.getElementById('b4-peek-verdict').textContent = h.verdict;
+    document.getElementById('b4-peek-explain').textContent = h.explain;
+    document.getElementById('b4-peek-footer').textContent = h.footer;
+
+    for (const k of ['comments', 'c2dm', 'public', 'sync']) {
+      const c = h.cards[k];
+      const chip = document.getElementById(`b4-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b4-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b4-pk-${k}-why`).textContent = c.detail;
+    }
+
+    // Easy Peek Hot Commenters Cards
+    const hotPanel = document.getElementById('b4-peek-hot-panel');
+    const hotList = document.getElementById('b4-peek-hot-list');
+    const actionable = comments.filter((c) => c.tier !== 'page');
+    if (actionable.length) {
+      hotPanel.hidden = false;
+      document.getElementById('b4-peek-hot-sub').textContent = b4.active_post_title
+        ? `Active Reel: ${b4.active_post_title}`
+        : 'Tap any commenter to draft both a 0-link public reply & a private C2DM at $0';
+      document.getElementById('b4-peek-hot-count').textContent = `${hot.length} hot · ${c2dmReady.length} C2DM ready`;
+      hotList.innerHTML = '';
+      for (const cm of actionable.slice(0, 6)) {
+        const card = document.createElement('div');
+        card.className = 'hot-lead-card';
+        const lvl = cm.tier === 'hot' ? 'warn' : 'ok';
+        card.innerHTML = `
+          <div class="hot-lead-top">
+            <strong class="svc-name"></strong>
+            <span class="state-chip ${lvl}"></span>
+          </div>
+          <div class="hot-lead-badges"></div>
+          <p class="hot-lead-msg"></p>
+          <button type="button" class="btn btn-sm btn-primary" data-b4-draft="1">Draft Public + C2DM ($0)</button>
+        `;
+        card.querySelector('.svc-name').textContent = `${cm.author}${cm.age ? ` · ${cm.age}` : ''}`;
+        card.querySelector('.state-chip').textContent = `${cm.tier.toUpperCase()} ${cm.score}`;
+        const bRow = card.querySelector('.hot-lead-badges');
+        if (cm.persona_badge) {
+          const sp = document.createElement('span');
+          sp.className = 'state-chip ok';
+          sp.textContent = cm.persona_badge;
+          bRow.appendChild(sp);
+        }
+        if (cm.c2dm_eligible && cm.has_c2dm) {
+          const sp = document.createElement('span');
+          sp.className = 'state-chip warn';
+          sp.textContent = 'C2DM Ready';
+          bRow.appendChild(sp);
+        }
+        card.querySelector('.hot-lead-msg').textContent = `"${cm.text}"`;
+        const btn = card.querySelector('button');
+        btn.dataset.author = cm.author;
+        btn.dataset.text = cm.text;
+        hotList.appendChild(card);
+      }
+    } else {
+      hotPanel.hidden = true;
+    }
+
+    // Active Dual Draft (synced to BOTH Easy Peek & Full Control)
+    const d = b4.active_draft;
+    const pCard = document.getElementById('b4-peek-draft-card');
+    const cEmpty = document.getElementById('b4-ctrl-draft-empty');
+    const cBody = document.getElementById('b4-ctrl-draft-body');
+    const cPer = document.getElementById('b4-ctrl-draft-persona');
+    if (d && d.ok) {
+      pCard.hidden = false;
+      document.getElementById('b4-peek-draft-author').textContent = `Dual draft for ${d.author}`;
+      document.getElementById('b4-peek-draft-meta').textContent =
+        `${(d.ai_latency_ms / 1000).toFixed(1)}s ($0) · public=${d.public_sent ? 'SENT' : 'false'} · c2dm=${d.c2dm_sent ? 'SENT' : 'false'}`;
+      document.getElementById('b4-peek-draft-persona').textContent = d.persona_badge || 'Buyer';
+      document.getElementById('b4-peek-draft-quote').textContent = `${d.author}: "${d.comment_text}"`;
+
+      const pPubLint = document.getElementById('b4-peek-pub-lint');
+      pPubLint.textContent = d.public_sent ? 'Posted' : d.public_lint_ok ? '0-Link PASS' : 'Needs edit';
+      pPubLint.className = `state-chip ${d.public_lint_ok || d.public_sent ? 'ok' : 'warn'}`;
+      const pC2Lint = document.getElementById('b4-peek-c2dm-lint');
+      pC2Lint.textContent = d.c2dm_sent ? 'C2DM Sent' : d.c2dm_lint_ok ? 'Compliance PASS' : 'Needs edit';
+      pC2Lint.className = `state-chip ${d.c2dm_lint_ok || d.c2dm_sent ? 'ok' : 'warn'}`;
+
+      const pPubTxt = document.getElementById('b4-peek-pub-text');
+      const pC2Txt = document.getElementById('b4-peek-c2dm-text');
+      if (pPubTxt.dataset.author !== d.author || !pPubTxt.value) {
+        pPubTxt.value = d.public_reply || '';
+        pPubTxt.dataset.author = d.author;
+      }
+      if (pC2Txt.dataset.author !== d.author || !pC2Txt.value) {
+        pC2Txt.value = d.c2dm_reply || '';
+        pC2Txt.dataset.author = d.author;
+      }
+      renderIssuesList(document.getElementById('b4-peek-pub-issues'), d.public_lint_issues);
+      renderIssuesList(document.getElementById('b4-peek-c2dm-issues'), d.c2dm_lint_issues);
+      document.getElementById('b4-peek-send-pub').disabled = Boolean(d.public_sent);
+      document.getElementById('b4-peek-send-c2dm').disabled = Boolean(d.c2dm_sent);
+
+      // Full Control Workbench sync
+      cEmpty.hidden = true;
+      cBody.hidden = false;
+      cPer.hidden = false;
+      cPer.textContent = d.persona_badge || 'Buyer';
+      document.getElementById('b4-ctrl-draft-meta').textContent = `Drafted in ${(d.ai_latency_ms / 1000).toFixed(1)}s at $0 · 0-Link + Header-Lock`;
+      document.getElementById('b4-ctrl-draft-author').textContent = d.author;
+      document.getElementById('b4-ctrl-draft-status').textContent = `public=${d.public_sent ? 'SENT' : 'pending'} · c2dm=${d.c2dm_sent ? 'SENT' : 'pending'}`;
+      document.getElementById('b4-ctrl-draft-quote').textContent = `${d.author}: "${d.comment_text}"`;
+
+      const cPubLint = document.getElementById('b4-ctrl-pub-lint');
+      cPubLint.textContent = d.public_sent ? 'Posted' : d.public_lint_ok ? '0-Link PASS' : 'Needs edit';
+      cPubLint.className = `state-chip ${d.public_lint_ok || d.public_sent ? 'ok' : 'warn'}`;
+      const cC2Lint = document.getElementById('b4-ctrl-c2dm-lint');
+      cC2Lint.textContent = d.c2dm_sent ? 'C2DM Sent' : d.c2dm_lint_ok ? 'Compliance PASS' : 'Needs edit';
+      cC2Lint.className = `state-chip ${d.c2dm_lint_ok || d.c2dm_sent ? 'ok' : 'warn'}`;
+
+      const cPubTxt = document.getElementById('b4-ctrl-pub-text');
+      const cC2Txt = document.getElementById('b4-ctrl-c2dm-text');
+      if (cPubTxt.dataset.author !== d.author || !cPubTxt.value) {
+        cPubTxt.value = d.public_reply || '';
+        cPubTxt.dataset.author = d.author;
+      }
+      if (cC2Txt.dataset.author !== d.author || !cC2Txt.value) {
+        cC2Txt.value = d.c2dm_reply || '';
+        cC2Txt.dataset.author = d.author;
+      }
+      document.getElementById('b4-ctrl-pub-chars').textContent = String((cPubTxt.value || '').length);
+      renderIssuesList(document.getElementById('b4-ctrl-pub-issues'), d.public_lint_issues);
+      renderIssuesList(document.getElementById('b4-ctrl-c2dm-issues'), d.c2dm_lint_issues);
+      document.getElementById('b4-ctrl-send-pub').disabled = Boolean(d.public_sent);
+      document.getElementById('b4-ctrl-send-c2dm').disabled = Boolean(d.c2dm_sent);
+    } else {
+      pCard.hidden = true;
+      cEmpty.hidden = false;
+      cBody.hidden = true;
+      cPer.hidden = true;
+    }
+
+    // Full Control 4 Vitals
+    const setV = (id, chipText, lvl, val, pct, sub) => {
+      const chip = document.getElementById(`${id}-chip`);
+      chip.textContent = chipText;
+      chip.className = `state-chip ${lvl}`;
+      document.getElementById(`${id}-val`).textContent = val;
+      const bar = document.getElementById(`${id}-bar`);
+      bar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+      bar.className = `meter-fill ${lvl === 'ok' ? '' : lvl}`.trim();
+      document.getElementById(`${id}-sub`).textContent = sub;
+    };
+
+    setV(
+      'b4-v-hot',
+      hot.length ? `${hot.length} hot` : b4.last_scan_ts ? 'Checked' : 'Idle',
+      hot.length ? 'warn' : 'ok',
+      `${hot.length} / ${comments.length}`,
+      comments.length ? Math.round((hot.length / comments.length) * 100) : 8,
+      `${c2dmReady.length} C2DM eligible · ${posts.length} Reels visible`
+    );
+
+    const c2 = r.c2dm;
+    setV(
+      'b4-v-c2dm',
+      c2.allowed ? 'Safe' : 'Cap hit',
+      c2.allowed ? 'ok' : 'warn',
+      `${c2.hr_count} / ${c2.max_hr} hr`,
+      Math.round((c2.hr_count / Math.max(1, c2.max_hr)) * 100),
+      `${c2.day_count} / ${c2.max_day} today (hard anti-spam limit)`
+    );
+
+    const pb = r.public_comment;
+    setV(
+      'b4-v-pub',
+      pb.allowed ? 'Safe' : 'Cap hit',
+      pb.allowed ? 'ok' : 'warn',
+      `${pb.hr_count} / ${pb.max_hr} hr`,
+      Math.round((pb.hr_count / Math.max(1, pb.max_hr)) * 100),
+      `${pb.day_count} / ${pb.max_day} today · 0-Link Linter ON`
+    );
+
+    // Active Reel Comments Table
+    document.getElementById('b4-active-post-sub').textContent = b4.active_post_title
+      ? `Active Reel: ${b4.active_post_title}`
+      : 'Scan Facebook Comments in Brave to inspect live commenters';
+    const cBodyEl = document.getElementById('b4-comments-tbody');
+    cBodyEl.innerHTML = '';
+    if (!comments.length) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td colspan="4" style="color:var(--ink-muted)">Tap Scan Comments to load commenters from Brave Business Suite.</td>';
+      cBodyEl.appendChild(tr);
+    } else {
+      for (const cm of comments) {
+        const tr = document.createElement('tr');
+        const lvl = cm.tier === 'hot' ? 'warn' : cm.tier === 'handled' ? 'ok' : 'ok';
+        tr.innerHTML = `
+          <th scope="row"><span class="svc-name"></span><span class="svc-role"></span></th>
+          <td data-label="Comment"></td>
+          <td data-label="Intent"><span class="state-chip ${lvl}"></span></td>
+          <td class="actions-cell"><button type="button" class="btn btn-sm btn-primary" data-b4-draft="1">Draft ($0)</button></td>
+        `;
+        tr.querySelector('.svc-name').textContent = `${cm.author}${cm.age ? ` (${cm.age})` : ''}`;
+        tr.querySelector('.svc-role').textContent = `${cm.persona_badge || cm.reason}${cm.has_c2dm ? ' · C2DM' : ''}`;
+        tr.children[1].textContent = cm.text;
+        tr.querySelector('.state-chip').textContent = `${cm.tier.toUpperCase()} ${cm.score}`;
+        const btn = tr.querySelector('button');
+        btn.dataset.author = cm.author;
+        btn.dataset.text = cm.text;
+        if (cm.tier === 'page') btn.disabled = true;
+        cBodyEl.appendChild(tr);
+      }
+    }
+
+    // Facebook Reel Posts Table
+    document.getElementById('b4-posts-count').textContent = `${posts.length} posts`;
+    const pBodyEl = document.getElementById('b4-posts-tbody');
+    pBodyEl.innerHTML = '';
+    if (!posts.length) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td colspan="4" style="color:var(--ink-muted)">No Reel posts scanned yet. Tap Scan Comments above.</td>';
+      pBodyEl.appendChild(tr);
+    } else {
+      for (const p of posts) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <th scope="row"><span class="svc-name"></span></th>
+          <td data-label="Latest activity"></td>
+          <td class="mono" data-label="Day"></td>
+          <td class="actions-cell"><button type="button" class="btn btn-sm" data-b4-open-post="1">Inspect</button></td>
+        `;
+        tr.querySelector('.svc-name').textContent = p.title;
+        tr.children[1].textContent = p.snippet;
+        tr.children[2].textContent = p.day || '—';
+        tr.querySelector('button').dataset.postRef = p.ref;
+        pBodyEl.appendChild(tr);
+      }
+    }
+
+    // Recent Public Replies & C2DM History Table
+    const acts = r.recent_actions || [];
+    document.getElementById('b4-sent-count').textContent = `${acts.length} recent`;
+    const sBodyEl = document.getElementById('b4-sent-tbody');
+    sBodyEl.innerHTML = '';
+    if (!acts.length) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td colspan="4" style="color:var(--ink-muted)">No public comment replies or C2DMs sent yet — 0 unsolicited sends.</td>';
+      sBodyEl.appendChild(tr);
+    } else {
+      for (const a of acts) {
+        const tr = document.createElement('tr');
+        const isC2 = a.kind === 'c2dm';
+        tr.innerHTML = `
+          <th scope="row"><span class="state-chip ${isC2 ? 'warn' : 'ok'}"></span></th>
+          <td data-label="Commenter"></td>
+          <td class="mono" data-label="Time"></td>
+          <td data-label="Message"></td>
+        `;
+        tr.querySelector('.state-chip').textContent = isC2 ? 'C2DM' : 'Public 0-Link';
+        tr.children[1].textContent = a.author;
+        tr.children[2].textContent = a.time;
+        tr.children[3].textContent = a.text;
+        sBodyEl.appendChild(tr);
+      }
+    }
+  }
+
+  async function refreshBlock4(silent = true) {
+    try {
+      const b4 = await api('GET', 'api/v1/block4/status');
+      renderBlock4(b4);
+      if (!silent) notify('Comments & C2DM status refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 4 error: ${err.message}`);
+    }
+  }
+
+  async function runBlock4Scan(postRef, btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    try {
+      notify(postRef ? 'Opening Reel post in Brave...' : 'Scanning Facebook Comments in Brave...');
+      const res = await api('POST', 'api/v1/block4/scan-posts', { post_ref: postRef || '' });
+      renderBlock4(res.block4);
+      if (res.result.ok) {
+        notify(`Scanned ${res.result.posts_count} Reels · ${res.result.hot_count} hot / ${res.result.comments_count} comments`);
+      } else {
+        notify(`Scan blocked: ${res.result.error}`);
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Scan failed: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  async function runBlock4Draft(author, text, btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    try {
+      notify(`Drafting 0-link public reply + C2DM for ${author} ($0)...`);
+      const res = await api('POST', 'api/v1/block4/draft-comment', { author, comment_text: text });
+      renderBlock4(res.block4);
+      if (res.result.ok) {
+        document.getElementById('b4-peek-pub-text').value = res.result.public_reply;
+        document.getElementById('b4-peek-c2dm-text').value = res.result.c2dm_reply;
+        document.getElementById('b4-ctrl-pub-text').value = res.result.public_reply;
+        document.getElementById('b4-ctrl-c2dm-text').value = res.result.c2dm_reply;
+        document.getElementById('b4-ctrl-pub-chars').textContent = String((res.result.public_reply || '').length);
+        notify(`Dual draft ready for ${author} — review before sending`);
+      } else {
+        notify(`Draft error: ${res.result.error}`);
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Draft failed: ${err.message}`);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  function confirmAndSendPublic(author, text) {
+    const clean = (text || '').trim();
+    if (!author || !clean) { notify('Missing commenter or reply text'); return; }
+    if (/(https?:\/\/|www\.|linktw\.in|amzn\.to|amazon\.com)/i.test(clean)) {
+      notify('Blocked: Public comments must contain ZERO URLs or links');
+      return;
+    }
+    openConfirm(
+      `Post public comment reply to ${author}?`,
+      `0-Link Guard verified. Will post publicly on Facebook Reel: "${clean.slice(0, 160)}"`,
+      'Post Public Reply',
+      async () => {
+        try {
+          const res = await api('POST', 'api/v1/block4/send-public-reply', { author, reply_text: clean });
+          renderBlock4(res.block4);
+          if (res.result.sent) {
+            notify(`Public reply posted to ${author} (${res.result.latency_ms}ms)`);
+          } else {
+            notify(`Blocked: ${res.result.error}`);
+          }
+        } catch (err) {
+          if (err.message !== 'AUTH_REQUIRED') notify(`Public post failed: ${err.message}`);
+        }
+      }
+    );
+  }
+
+  function confirmAndSendC2DM(author, text) {
+    const clean = (text || '').trim();
+    if (!author || !clean) { notify('Missing commenter or C2DM text'); return; }
+    openConfirm(
+      `Send private C2DM to ${author}?`,
+      `Will open "Reply in Messenger", verify Header-Lock (${author}), and send: "${clean.slice(0, 180)}${clean.length > 180 ? '...' : ''}"`,
+      'Send C2DM now',
+      async () => {
+        try {
+          const res = await api('POST', 'api/v1/block4/send-c2dm', { author, dm_text: clean });
+          renderBlock4(res.block4);
+          if (res.result.sent) {
+            notify(`Header-Locked C2DM sent to ${author} (${res.result.latency_ms}ms)`);
+          } else {
+            notify(`Blocked: ${res.result.error}`);
+          }
+        } catch (err) {
+          if (err.message !== 'AUTH_REQUIRED') notify(`C2DM failed: ${err.message}`);
+        }
+      }
+    );
+  }
+
+  document.getElementById('b4-peek-scan')?.addEventListener('click', (e) => runBlock4Scan('', e.currentTarget));
+  document.getElementById('b4-ctrl-scan')?.addEventListener('click', (e) => runBlock4Scan('', e.currentTarget));
+  document.getElementById('b4-peek-refresh')?.addEventListener('click', () => refreshBlock4(false));
+  document.getElementById('b4-peek-dismiss-draft')?.addEventListener('click', () => {
+    document.getElementById('b4-peek-draft-card').hidden = true;
+  });
+  document.getElementById('b4-ctrl-pub-text')?.addEventListener('input', (e) => {
+    document.getElementById('b4-ctrl-pub-chars').textContent = String((e.currentTarget.value || '').length);
+  });
+  document.getElementById('b4-peek-send-pub')?.addEventListener('click', () => {
+    confirmAndSendPublic(latestBlock4?.active_draft?.author, document.getElementById('b4-peek-pub-text').value);
+  });
+  document.getElementById('b4-peek-send-c2dm')?.addEventListener('click', () => {
+    confirmAndSendC2DM(latestBlock4?.active_draft?.author, document.getElementById('b4-peek-c2dm-text').value);
+  });
+  document.getElementById('b4-ctrl-send-pub')?.addEventListener('click', () => {
+    confirmAndSendPublic(latestBlock4?.active_draft?.author, document.getElementById('b4-ctrl-pub-text').value);
+  });
+  document.getElementById('b4-ctrl-send-c2dm')?.addEventListener('click', () => {
+    confirmAndSendC2DM(latestBlock4?.active_draft?.author, document.getElementById('b4-ctrl-c2dm-text').value);
+  });
+
+  document.getElementById('block-4-view')?.addEventListener('click', (e) => {
+    const draftBtn = e.target.closest('[data-b4-draft]');
+    if (draftBtn) {
+      runBlock4Draft(draftBtn.dataset.author, draftBtn.dataset.text, draftBtn);
+      return;
+    }
+    const postBtn = e.target.closest('[data-b4-open-post]');
+    if (postBtn) {
+      runBlock4Scan(postBtn.dataset.postRef, postBtn);
+    }
+  });
+
   // Live polling (pauses when tab is hidden to save mobile battery; faster 4s when Flow job runs)
   function startPolling() {
     stopPolling();
@@ -1720,6 +2157,7 @@
         refreshRuntime(false, true);
         if (activeBlock === 2 || latestBlock2?.flow_job?.running) refreshBlock2(true);
         if (activeBlock === 3) refreshBlock3(true);
+        if (activeBlock === 4) refreshBlock4(true);
       }
     }, 6000);
   }
@@ -1731,6 +2169,7 @@
       refreshRuntime(false, true);
       if (activeBlock === 2) refreshBlock2(true);
       if (activeBlock === 3) refreshBlock3(true);
+      if (activeBlock === 4) refreshBlock4(true);
       startPolling();
     } else {
       stopPolling();
@@ -1740,5 +2179,6 @@
   refreshRuntime(true, true);
   refreshBlock2(true);
   refreshBlock3(true);
+  refreshBlock4(true);
   startPolling();
 })();

@@ -669,6 +669,27 @@ button:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-vis
   .dna-grid { grid-template-columns: 1fr; }
 }
 
+/* Block 4 Dual Draft Cards (0-Link Public + Private C2DM) */
+.dual-draft-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.draft-subcard {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (max-width: 860px) {
+  .dual-draft-grid { grid-template-columns: 1fr; }
+}
+
 .rail-footer {
   margin-top: auto;
   padding-top: 14px;

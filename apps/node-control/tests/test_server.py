@@ -263,6 +263,84 @@ class TestNodeControlBlock1(unittest.TestCase):
         finally:
             block3_closer.AUTO_CFG_FILE = orig_cfg
 
+    def test_block4_0link_linter_comment_scoring_and_parsers(self):
+        import time
+        import block4_comments
+
+        # 0-Link Public Comment Linter
+        ok_pub, issues_pub = block4_comments.lint_public_comment_reply(
+            "Hola Palmy! Son 2 gomitas sin azúcar con la cena. Te dejé los detalles por Messenger!"
+        )
+        self.assertTrue(ok_pub, f"Clean public comment should pass: {issues_pub}")
+
+        for bad in [
+            "Aquí tienes el enlace https://linktw.in/lpsneg",
+            "Búscalas en linktw.in/lpsneg hoy",
+            "Cómpralas en amazon.com ahora",
+            "Visita www.amazon.com para pedirlas",
+            "Estas gomitas curan la diabetes rápido",
+            "Hola " + ("a" * 165),
+        ]:
+            ok_bad, _ = block4_comments.lint_public_comment_reply(bad)
+            self.assertFalse(ok_bad, f"Should block forbidden public reply: {bad}")
+
+        # Comment scoring
+        s_hot = block4_comments.score_comment("Palmy Adams", "Unos dicen una y tu dices 2")
+        self.assertEqual(s_hot["tier"], "hot")
+        self.assertTrue(s_hot["c2dm_eligible"])
+
+        s_warm = block4_comments.score_comment("Maria Lopez", "Gracias bendiciones")
+        self.assertEqual(s_warm["tier"], "warm")
+        self.assertFalse(s_warm["c2dm_eligible"])
+
+        s_page = block4_comments.score_comment("Sofía Bienestar", "Hola amigas")
+        self.assertEqual(s_page["tier"], "page")
+        self.assertFalse(s_page["needs_reply"])
+
+        # Snapshot parsers (left posts + right comments)
+        fake_snap = {
+            "ok": True,
+            "elements": [
+                {"ref": 10, "role": "image", "label": "Facebook", "bounds": [80, 220, 110, 250]},
+                {"ref": 11, "role": "text", "label": "Dos gomitas sin azúcar con la cena", "bounds": [120, 220, 410, 250]},
+                {"ref": 12, "role": "text", "label": "Palmy Adams commented", "bounds": [120, 255, 410, 280]},
+                {"ref": 13, "role": "text", "label": "Today", "bounds": [360, 255, 420, 280]},
+                {"ref": 50, "role": "button", "label": "Palmy Adams", "bounds": [500, 300, 650, 330]},
+                {"ref": 51, "role": "button", "label": "2h", "bounds": [660, 300, 700, 330]},
+                {"ref": 52, "role": "text", "label": "Unos dicen una y tu dices 2", "bounds": [500, 335, 950, 370]},
+                {"ref": 53, "role": "button", "label": "Like", "bounds": [500, 380, 550, 410]},
+                {"ref": 54, "role": "button", "label": "Reply", "bounds": [560, 380, 620, 410]},
+                {"ref": 55, "role": "button", "label": "Send message", "bounds": [630, 380, 740, 410]},
+            ],
+        }
+        posts = block4_comments.parse_comment_posts(fake_snap)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["ref"], "@11")
+        self.assertTrue(posts[0]["has_new"])
+
+        comments = block4_comments.parse_post_comments(fake_snap)
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0]["author"], "Palmy Adams")
+        self.assertEqual(comments[0]["reply_ref"], "@54")
+        self.assertEqual(comments[0]["c2dm_ref"], "@55")
+        self.assertTrue(comments[0]["c2dm_eligible"])
+
+        # SQLite C2DM (6/hr) & Public Comment (15/hr) rate caps
+        db_p = Path(self.tmp.name) / "b4_rates.db"
+        conn = block3_closer.init_db(db_p)
+        now = time.time()
+        for idx in range(6):
+            conn.execute(
+                "INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)",
+                (now - idx * 60, "c2dm", "1538603465993151", f"Buyer {idx}", "Hola"),
+            )
+        conn.commit()
+        conn.close()
+        rates = block4_comments.get_comment_rates(db_p)
+        self.assertEqual(rates["c2dm"]["hr_count"], 6)
+        self.assertFalse(rates["c2dm"]["allowed"])
+        self.assertTrue(rates["public_comment"]["allowed"])
+
 
 if __name__ == "__main__":
     unittest.main()
