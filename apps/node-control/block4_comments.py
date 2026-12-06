@@ -421,6 +421,88 @@ def draft_comment_and_c2dm(author: str, comment_text: str) -> dict[str, Any]:
     return packet
 
 
+def _ensure_commenter_visible(author: str) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
+    """Ensure Brave is on Facebook Comments with `author` visible (recovers cleanly if Block 3 Auto-Closer ran during draft)."""
+    snap = _snap_comments_page(navigate=False)
+    url = block3_closer.extract_url_bar(snap) if snap.get("ok") else ""
+    m_open = any("Reply in Messenger" in (e.get("label") or "") for e in (snap.get("elements") or []))
+    on_fb = (
+        snap.get("ok")
+        and not m_open
+        and (snap.get("package") or "").lower() == BRAVE_PKG
+        and "inbox/facebook" in url
+        and DEFAULT_ASSET_ID[:12] in url
+    )
+    if on_fb:
+        block3_closer.assert_brave_valid(snap)
+        verified_aid = block3_closer.verify_asset_id(snap, DEFAULT_ASSET_ID)
+        comments = parse_post_comments(snap)
+        target = next((c for c in comments if c["author"].lower() == author.strip().lower()), None)
+        if target:
+            return snap, verified_aid, target
+
+    # Re-open Facebook Comments cleanly and select the Reel containing `author`
+    snap = _snap_comments_page(navigate=True)
+    for _ in range(5):
+        if parse_comment_posts(snap):
+            time.sleep(1.5)
+            snap = _snap_comments_page(navigate=False)
+            break
+        time.sleep(1.5)
+        snap = _snap_comments_page(navigate=False)
+
+    block3_closer.assert_brave_valid(snap)
+    verified_aid = block3_closer.verify_asset_id(snap, DEFAULT_ASSET_ID)
+    comments = parse_post_comments(snap)
+    target = next((c for c in comments if c["author"].lower() == author.strip().lower()), None)
+    if target:
+        return snap, verified_aid, target
+
+    posts = parse_comment_posts(snap)
+    active_title = (_COMMENTS_CACHE.get("active_post_title") or "").strip().lower()
+    first_tok = author.strip().lower().split()[0] if author.strip() else ""
+    cand_post = (
+        next((p for p in posts if first_tok and first_tok in (p.get("snippet") or "").lower()), None)
+        or next((p for p in posts if active_title and active_title[:30] in (p.get("title") or "").lower()), None)
+        or (posts[0] if posts else None)
+    )
+    if cand_post:
+        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": cand_post["ref"]}, timeout=8.0)
+        time.sleep(2.4)
+        snap = _snap_comments_page(navigate=False)
+        block3_closer.assert_brave_valid(snap)
+        comments = parse_post_comments(snap)
+        target = next((c for c in comments if c["author"].lower() == author.strip().lower()), None)
+    return snap, verified_aid, target
+
+
+def find_inline_reply_input(snap: dict[str, Any], author: str, reply_bounds: list[int] | None = None) -> str | None:
+    """Locate the inline reply box opened by Meta Business Suite after tapping Reply (label switches to author's @mention)."""
+    els = snap.get("elements") or []
+    a_low = author.strip().lower()
+    a_first = a_low.split()[0] if a_low else ""
+    ry = (reply_bounds or [0, 0, 0, 0])[1]
+
+    # 1. Exact match: indented input (x >= 520) whose label contains author name or 'Reply as'
+    for e in els:
+        if e.get("role") != "input" or e.get("resource_id") == "url_bar":
+            continue
+        b = e.get("bounds") or [0, 0, 0, 0]
+        lbl = (e.get("label") or "").strip().lower()
+        if b[0] >= 520 and (a_low in lbl or (a_first and a_first in lbl) or "reply as" in lbl):
+            return f"@{e['ref']}"
+
+    # 2. Geometric fallback: indented input directly below the tapped Reply button
+    if ry > 0:
+        for e in els:
+            if e.get("role") != "input" or e.get("resource_id") == "url_bar":
+                continue
+            b = e.get("bounds") or [0, 0, 0, 0]
+            if b[0] >= 520 and 0 <= (b[1] - ry) <= 180:
+                return f"@{e['ref']}"
+    return None
+
+
 def send_public_comment_reply(author: str, reply_text: str) -> dict[str, Any]:
     """Post a zero-URL verified public reply to the target commenter inside Brave."""
     clean = block2_ai.sanitize_plain_text(reply_text)
@@ -433,25 +515,20 @@ def send_public_comment_reply(author: str, reply_text: str) -> dict[str, Any]:
         return {"ok": False, "sent": False, "error": "Public comment hourly/daily cap reached"}
 
     with block3_closer._BRAVE_LOCK:
-        snap = _snap_comments_page(navigate=False)
-        block3_closer.assert_brave_valid(snap)
-        verified_aid = block3_closer.verify_asset_id(snap, DEFAULT_ASSET_ID)
-
-        comments = parse_post_comments(snap)
-        target = next((c for c in comments if c["author"].lower() == author.strip().lower()), None)
+        snap, verified_aid, target = _ensure_commenter_visible(author)
         if not target:
             return {"ok": False, "sent": False, "error": f"Commenter '{author}' not visible on active Reel — re-scan post first"}
 
-        # Tap commenter's Reply button to focus/open their inline 'Reply as Sofía Bienestar' input
+        reply_el = next((e for e in (snap.get("elements") or []) if f"@{e.get('ref')}" == target["reply_ref"]), None)
+        reply_bounds = (reply_el or {}).get("bounds")
+
+        # Tap commenter's Reply button to open/focus their inline reply box
         _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": target["reply_ref"]}, timeout=8.0)
-        time.sleep(1.0)
+        time.sleep(1.2)
         snap2 = _snap_comments_page(navigate=False)
-        reply_input = next(
-            (f"@{e['ref']}" for e in (snap2.get("elements") or []) if e.get("role") == "input" and "Reply as" in (e.get("label") or "")),
-            None,
-        )
+        reply_input = find_inline_reply_input(snap2, author, reply_bounds)
         if not reply_input:
-            return {"ok": False, "sent": False, "error": "Could not locate 'Reply as Sofía Bienestar' input box"}
+            return {"ok": False, "sent": False, "error": f"Could not locate inline reply input for '{author}'"}
 
         t0 = time.monotonic()
         ok, code, _, data = _http_json(
@@ -460,9 +537,31 @@ def send_public_comment_reply(author: str, reply_text: str) -> dict[str, Any]:
             {"action": "type", "target": reply_input, "value": clean, "submit": True, "include_snapshot": False},
             timeout=12.0,
         )
-        time.sleep(1.8)
-        post_snap = _snap_comments_page(navigate=False)
-        posted = any(clean[:18].lower() in (e.get("label") or "").lower() for e in (post_snap.get("elements") or []) if e.get("role") != "input")
+        posted = False
+        probe = clean[:18].lower()
+        for attempt in range(3):
+            time.sleep(1.5)
+            post_snap = _snap_comments_page(navigate=False)
+            els_after = post_snap.get("elements") or []
+            if any(probe in (e.get("label") or "").lower() for e in els_after if e.get("role") != "input"):
+                posted = True
+                break
+            # If text is still sitting in the reply box on attempt 0, tap an explicit Comment/Send button near the input
+            if attempt == 0:
+                submit_btn = next(
+                    (
+                        f"@{e['ref']}"
+                        for e in els_after
+                        if e.get("role") == "button"
+                        and (e.get("bounds") or [0])[0] >= 520
+                        and (e.get("label") or "").strip().lower() in ("comment", "send", "post")
+                        and (not reply_bounds or 0 <= ((e.get("bounds") or [0, 0])[1] - reply_bounds[1]) <= 200)
+                    ),
+                    None,
+                )
+                if submit_btn:
+                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": submit_btn, "include_snapshot": False}, timeout=8.0)
+
         sent_ok = bool(ok and isinstance(data, dict) and data.get("ok") and posted)
         ms = round((time.monotonic() - t0) * 1000, 1)
 
@@ -494,12 +593,7 @@ def send_c2dm_private_reply(author: str, dm_text: str) -> dict[str, Any]:
         return {"ok": False, "sent": False, "error": f"C2DM cap reached ({rates['c2dm']['hr_count']}/6 hr, {rates['c2dm']['day_count']}/60 day)"}
 
     with block3_closer._BRAVE_LOCK:
-        snap = _snap_comments_page(navigate=False)
-        block3_closer.assert_brave_valid(snap)
-        verified_aid = block3_closer.verify_asset_id(snap, DEFAULT_ASSET_ID)
-
-        comments = parse_post_comments(snap)
-        target = next((c for c in comments if c["author"].lower() == author.strip().lower()), None)
+        snap, verified_aid, target = _ensure_commenter_visible(author)
         if not target or not target.get("c2dm_ref"):
             return {"ok": False, "sent": False, "error": f"No 'Send message' button found for '{author}' on current post"}
 
@@ -538,9 +632,14 @@ def send_c2dm_private_reply(author: str, dm_text: str) -> dict[str, Any]:
             {"action": "tap", "target": send_ref, "include_snapshot": False},
             timeout=10.0,
         )
-        time.sleep(1.8)
-        after_snap = _snap_comments_page(navigate=False)
-        modal_closed = not any("Reply in Messenger" in (e.get("label") or "") for e in (after_snap.get("elements") or []))
+        modal_closed = False
+        for _ in range(3):
+            time.sleep(1.5)
+            after_snap = _snap_comments_page(navigate=False)
+            els_after = after_snap.get("elements") or []
+            if not any("Reply in Messenger" in (e.get("label") or "") for e in els_after):
+                modal_closed = True
+                break
         sent_ok = bool(s_ok and isinstance(s_data, dict) and s_data.get("ok") and modal_closed)
         ms = round((time.monotonic() - t0) * 1000, 1)
 

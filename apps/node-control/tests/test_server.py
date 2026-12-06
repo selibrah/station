@@ -325,6 +325,15 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertEqual(comments[0]["c2dm_ref"], "@55")
         self.assertTrue(comments[0]["c2dm_eligible"])
 
+        # Inline reply input matcher (Meta replaces placeholder with @mentioned commenter's name)
+        reply_snap = {
+            "elements": [
+                {"ref": "e131", "role": "input", "bounds": [629, 1059, 795, 1078], "label": "Olga Gomez"},
+                {"ref": "e158", "role": "input", "bounds": [479, 2093, 915, 2111], "label": "Comment as Sofía Bienestar"},
+            ]
+        }
+        self.assertEqual(block4_comments.find_inline_reply_input(reply_snap, "Olga Gomez", [630, 1035, 656, 1048]), "@e131")
+
         # SQLite C2DM (6/hr) & Public Comment (15/hr) rate caps
         db_p = Path(self.tmp.name) / "b4_rates.db"
         conn = block3_closer.init_db(db_p)
