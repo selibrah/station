@@ -1077,6 +1077,27 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertNotIn("67-year-old", grad["sofia_exp"]["visual_prompt"].lower())
         self.assertNotIn("grandmother", grad["carlos_exp"]["visual_prompt"].lower())
 
+    def test_block13_profiles_overview_and_asset_allowlist(self):
+        import block13_profiles
+
+        pf = Path(self.tmp.name) / "b13_pages.json"
+        ov = block13_profiles.collect_profiles_overview(pages_file=pf)
+        self.assertTrue(ov["ok"])
+        self.assertEqual(ov["summary"]["total_profiles"], 3)
+        keys = [p["page_key"] for p in ov["profiles"]]
+        self.assertEqual(keys, ["sofia", "carlos", "lupita"])
+        for p in ov["profiles"]:
+            self.assertIn("health", p)
+            self.assertIn("metrics", p)
+            self.assertIn("assets", p)
+            self.assertIn("reels", p)
+            self.assertIn(p["health"]["level"], ("ok", "warn", "fault"))
+
+        # Strict path traversal & kind allowlist enforcement
+        self.assertIsNone(block13_profiles.resolve_profile_asset("../etc/passwd", "avatar"))
+        self.assertIsNone(block13_profiles.resolve_profile_asset("sofia", "../../etc/hosts"))
+        self.assertIsNone(block13_profiles.resolve_profile_asset("sofia", "unknown_kind"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,12 +46,13 @@ import block9_strategist
 import block10_safety
 import block11_fleet
 import block12_chronicle
+import block13_profiles
 import buyer_memory
 import node_platform
 import pages_registry
 import pc_tunnel_setup
 
-APP_VERSION = "2.5.0-sprint-a-hardened"
+APP_VERSION = "2.6.0-profiles-visual-ui"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1223,7 +1224,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                     "version": APP_VERSION,
                     "device_type": node_platform.DEVICE_TYPE,
                     "os_label": node_platform.os_summary(),
-                    "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+                    "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
                 },
             )
             return
@@ -1295,6 +1296,32 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, {"ok": True, "pages": pages_registry.load_pages()})
             return
+        if path == "/api/v1/profiles/overview":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block13_profiles.collect_profiles_overview())
+            return
+        if path == "/api/v1/profiles/asset":
+            if not self._require_auth():
+                return
+            from urllib.parse import parse_qs as _parse_qs
+            qp = _parse_qs(query)
+            key = (qp.get("key") or [""])[0]
+            kind = (qp.get("kind") or [""])[0]
+            asset_path = block13_profiles.resolve_profile_asset(key, kind)
+            if not asset_path or not asset_path.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Profile asset not found"})
+                return
+            ctype = "image/png" if asset_path.suffix.lower() == ".png" else "image/jpeg"
+            raw = asset_path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if path == "/api/v1/setup/status":
             if not self._require_auth():
                 return
@@ -1350,7 +1377,8 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             from urllib.parse import parse_qs as _parse_qs
-            fname = (_parse_qs(query).get("file") or [""])[0]
+            qp = _parse_qs(query)
+            fname = (qp.get("file") or qp.get("name") or [""])[0]
             mp4 = block6_factory.resolve_safe_media_path(fname, "ready")
             jpg = block6_factory.ensure_thumbnail(mp4) if mp4 else None
             if not jpg or not jpg.exists():

@@ -30,11 +30,14 @@
   let latestBlock10 = null;
   let latestBlock11 = null;
   let latestBlock12 = null;
+  let latestProfilesOverview = null;
+  let profilesOverviewInFlight = false;
   let b11ProvisionInitialized = false;
   let b12Window = '7d';
   let b12PackFmt = 'md';
   let b6PreviewBeats = [];
   let b5FilterMode = 'sofia';
+  let activeCharacter = 'all';
   let lastGeneratedDnaHook = null;
   let b0TunnelDirty = false;
   let b0FbActionMsg = null;
@@ -45,6 +48,88 @@
   let pendingConfirmAction = null;
   let pollTimer = null;
   let inFlight = false;
+
+  const PERSONA_META = {
+    sofia: { key: 'sofia', label: 'Sofía', fullName: 'Sofía Bienestar', accent: 'sofia' },
+    carlos: { key: 'carlos', label: 'Carlos', fullName: 'Carlos Rutina Real', accent: 'carlos' },
+    lupita: { key: 'lupita', label: 'Doña Lupita', fullName: 'Doña Lupita Sin Filtro', accent: 'lupita' },
+    maya: { key: 'maya', label: 'Maya', fullName: 'Maya', accent: 'maya' },
+  };
+
+  function safeEl(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v === undefined || v === null || v === false) continue;
+        if (k === 'className') node.className = v;
+        else if (k === 'textContent') node.textContent = String(v);
+        else if (k === 'dataset' && typeof v === 'object') {
+          for (const [dk, dv] of Object.entries(v)) {
+            if (dv !== undefined && dv !== null) node.dataset[dk] = String(dv);
+          }
+        } else if (k === 'style' && typeof v === 'object') {
+          Object.assign(node.style, v);
+        } else if (k === 'hidden') {
+          node.hidden = Boolean(v);
+        } else if (k === 'disabled') {
+          node.disabled = Boolean(v);
+        } else {
+          node.setAttribute(k, String(v));
+        }
+      }
+    }
+    for (const ch of children) {
+      if (ch === undefined || ch === null || ch === false) continue;
+      node.append(typeof ch === 'string' || typeof ch === 'number' ? document.createTextNode(String(ch)) : ch);
+    }
+    return node;
+  }
+
+  function safeAssetUrl(url) {
+    const s = String(url || '').trim();
+    if (!s) return '';
+    if (/^(api\/|static\/|\/api\/|\/static\/|https?:\/\/)/i.test(s)) return s;
+    return '';
+  }
+
+  function thumbUrlForFile(name) {
+    const clean = String(name || '').trim();
+    if (!clean) return '';
+    return `api/v1/block6/thumb?file=${encodeURIComponent(clean)}&name=${encodeURIComponent(clean)}`;
+  }
+
+  function inferCharKey(item, defaultKey = 'sofia') {
+    if (item && typeof item === 'object') {
+      const explicit = String(item.page_key || item.persona || item.character || '').trim().toLowerCase();
+      if (PERSONA_META[explicit]) return explicit;
+    }
+    const raw = typeof item === 'string'
+      ? item
+      : `${item?.name || ''} ${item?.filename || ''} ${item?.title || ''} ${item?.label || ''} ${item?.creative_id || ''} ${item?.shorturl || ''}`;
+    const low = raw.toLowerCase();
+    if (low.includes('carlos') || low.includes('slgfhg')) return 'carlos';
+    if (low.includes('lupita') || low.includes('abuela') || low.includes('lab_')) return 'lupita';
+    if (low.includes('maya')) return 'maya';
+    if (low.includes('sofia') || low.includes('lpsneg') || item?.is_sofia === true) return 'sofia';
+    return defaultKey;
+  }
+
+  function createPersonaBadge(charKey) {
+    const meta = PERSONA_META[charKey] || PERSONA_META.sofia;
+    return safeEl(
+      'span',
+      { className: `persona-badge persona-badge--${meta.accent}` },
+      safeEl('span', { className: `char-dot char-dot--${meta.accent}`, 'aria-hidden': 'true' }),
+      meta.label
+    );
+  }
+
+  function hasActiveFormFocus(container) {
+    if (!container) return false;
+    const active = document.activeElement;
+    if (!active || !container.contains(active)) return false;
+    return ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
+  }
 
   // Clone desktop rail content into mobile drawer so fleet & 11-block roadmap stay synced
   const navSrc = document.getElementById('rail-nav-source');
@@ -159,13 +244,13 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (0..12)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (0..13)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
     document.getElementById('tab-control').setAttribute('aria-selected', String(!isPeek));
 
-    for (let i = 0; i <= 12; i++) {
+    for (let i = 0; i <= 13; i++) {
       const v = document.getElementById(`block-${i}-view`);
       if (v) v.hidden = activeBlock !== i;
     }
@@ -184,29 +269,82 @@
     });
   }
 
+  function updateCharBarUI() {
+    const bar = document.getElementById('global-char-bar');
+    if (!bar) return;
+    bar.querySelectorAll('.char-pill').forEach((btn) => {
+      const isMatch = btn.dataset.char === activeCharacter;
+      btn.classList.toggle('active', isMatch);
+      btn.setAttribute('aria-pressed', String(isMatch));
+    });
+
+    const counts = { all: 0, sofia: 0, carlos: 0, lupita: 0 };
+    if (latestProfilesOverview?.profiles?.length) {
+      for (const p of latestProfilesOverview.profiles) {
+        const k = String(p.page_key || '').toLowerCase();
+        const cnt = Number(p.metrics?.ready_reels_count ?? p.reels?.length ?? 0);
+        if (Object.hasOwn(counts, k)) counts[k] = cnt;
+        counts.all += cnt;
+      }
+    } else if (latestBlock6?.reels?.length) {
+      for (const r of latestBlock6.reels) {
+        const k = inferCharKey(r);
+        if (Object.hasOwn(counts, k)) counts[k] += 1;
+        counts.all += 1;
+      }
+    }
+    bar.querySelectorAll('[data-char-count]').forEach((el) => {
+      const k = el.dataset.charCount;
+      if (Object.hasOwn(counts, k)) el.textContent = String(counts[k]);
+    });
+  }
+
+  function setActiveCharacter(charKey) {
+    const clean = ['all', 'sofia', 'carlos', 'lupita', 'maya'].includes(charKey) ? charKey : 'all';
+    activeCharacter = clean;
+    try { localStorage.setItem('snc_active_char', activeCharacter); } catch (_) {}
+    updateCharBarUI();
+    if (latestProfilesOverview) renderProfilesOverview(latestProfilesOverview);
+    if (latestBlock5) renderBlock5(latestBlock5);
+    if (latestBlock6) renderBlock6(latestBlock6);
+    if (latestBlock7) renderBlock7(latestBlock7);
+    if (latestBlock9) renderBlock9(latestBlock9);
+  }
+
+  document.getElementById('global-char-bar')?.addEventListener('click', (e) => {
+    const pill = e.target.closest('.char-pill[data-char]');
+    if (pill) setActiveCharacter(pill.dataset.char);
+  });
+
   function setMode(mode) {
     currentMode = mode;
     syncVisibility();
     try { localStorage.setItem('snc_mode', mode); } catch (_) {}
   }
 
+  function refreshBlockByNum(num, silent = true) {
+    if (num === 0) return refreshSetupWizard(silent);
+    if (num === 2) return refreshBlock2(silent);
+    if (num === 3) return refreshBlock3(silent);
+    if (num === 4) return refreshBlock4(silent);
+    if (num === 5) return refreshBlock5(silent);
+    if (num === 6) return refreshBlock6(silent);
+    if (num === 7) return refreshBlock7(silent);
+    if (num === 8) return refreshBlock8(silent);
+    if (num === 9) return refreshBlock9(silent);
+    if (num === 10) return refreshBlock10(silent);
+    if (num === 11) return refreshBlock11(silent);
+    if (num === 12) return refreshBlock12(silent);
+    if (num === 13) return refreshProfilesOverview(silent);
+    return Promise.resolve();
+  }
+
   function setBlock(num) {
-    activeBlock = num >= 0 && num <= 12 ? num : 1;
+    activeBlock = num >= 0 && num <= 13 ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
-    if (activeBlock === 0) refreshSetupWizard(true);
-    if (activeBlock === 2) refreshBlock2(true);
-    if (activeBlock === 3) refreshBlock3(true);
-    if (activeBlock === 4) refreshBlock4(true);
-    if (activeBlock === 5) refreshBlock5(true);
-    if (activeBlock === 6) refreshBlock6(true);
-    if (activeBlock === 7) refreshBlock7(true);
-    if (activeBlock === 8) refreshBlock8(true);
-    if (activeBlock === 9) refreshBlock9(true);
-    if (activeBlock === 10) refreshBlock10(true);
-    if (activeBlock === 11) refreshBlock11(true);
-    if (activeBlock === 12) refreshBlock12(true);
+    refreshBlockByNum(activeBlock, true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
@@ -229,10 +367,15 @@
     const rawBlk = localStorage.getItem('snc_block');
     if (rawBlk !== null) {
       const savedBlk = Number(rawBlk);
-      if (Number.isInteger(savedBlk) && savedBlk >= 0 && savedBlk <= 12) activeBlock = savedBlk;
+      if (Number.isInteger(savedBlk) && savedBlk >= 0 && savedBlk <= 13) activeBlock = savedBlk;
+    }
+    const savedChar = localStorage.getItem('snc_active_char');
+    if (savedChar && ['all', 'sofia', 'carlos', 'lupita', 'maya'].includes(savedChar)) {
+      activeCharacter = savedChar;
     }
   } catch (_) {}
   syncVisibility();
+  updateCharBarUI();
 
   // Confirmation Dialog
   const confirmDialog = document.getElementById('confirm-dialog');
@@ -336,13 +479,18 @@
     const batt = rt.hardware.battery;
     const ram = rt.hardware.ram;
 
-    // Header & Rail sync
+    // Header & Rail sync (updates BOTH desktop rail AND cloned mobile drawer)
+    const nodeNameText = `${node.name} · ${node.page_name}`;
+    const nodeIpText = `${node.tailscale_ip} · ${node.id.split('-')[0]}`;
     document.getElementById('mobile-node-name').textContent = `${node.name} · ${node.page_name.split(' ')[0]}`;
     document.getElementById('mobile-led').className = `led ${h.level}`;
     document.getElementById('mobile-live-pill').textContent = 'Live';
-    document.getElementById('rail-led-s20fe').className = `led ${h.level}`;
-    document.getElementById('rail-node-name').textContent = `${node.name} · ${node.page_name}`;
-    document.getElementById('rail-node-ip').textContent = `${node.tailscale_ip} · ${node.id.split('-')[0]}`;
+    document.querySelectorAll('[data-role="rail-node-led"]').forEach((el) => { el.className = `led ${h.level}`; });
+    document.querySelectorAll('[data-role="rail-node-name"]').forEach((el) => { el.textContent = nodeNameText; });
+    document.querySelectorAll('[data-role="rail-node-ip"]').forEach((el) => { el.textContent = nodeIpText; });
+    document.querySelectorAll('[data-role="rail-node-badge"]').forEach((el) => {
+      el.textContent = h.level === 'ok' ? 'Live' : h.level === 'warn' ? 'Warn' : 'Alert';
+    });
     document.getElementById('sync-status').textContent = `Live · ${new Date().toTimeString().slice(0, 8)}`;
 
     // VIEW 1: EASY PEEK
@@ -1237,23 +1385,12 @@
   }
 
   // Wire buttons
-  function refreshActiveBlockNow() {
-    refreshRuntime(true, false);
-    if (activeBlock === 0) refreshSetupWizard(true);
-    if (activeBlock === 2) refreshBlock2(true);
-    if (activeBlock === 3) refreshBlock3(true);
-    if (activeBlock === 4) refreshBlock4(true);
-    if (activeBlock === 5) refreshBlock5(true);
-    if (activeBlock === 6) refreshBlock6(true);
-    if (activeBlock === 7) refreshBlock7(true);
-    if (activeBlock === 8) refreshBlock8(true);
-    if (activeBlock === 9) refreshBlock9(true);
-    if (activeBlock === 10) refreshBlock10(true);
-    if (activeBlock === 11) refreshBlock11(true);
-    if (activeBlock === 12) refreshBlock12(true);
+  function refreshActiveBlockNow(silent = false) {
+    if (!silent || !inFlight) refreshRuntime(true, silent);
+    if (activeBlock !== 1) refreshBlockByNum(activeBlock, true);
   }
-  document.getElementById('btn-top-refresh').addEventListener('click', refreshActiveBlockNow);
-  document.getElementById('mobile-refresh').addEventListener('click', refreshActiveBlockNow);
+  document.getElementById('btn-top-refresh').addEventListener('click', () => refreshActiveBlockNow(false));
+  document.getElementById('mobile-refresh').addEventListener('click', () => refreshActiveBlockNow(false));
   document.getElementById('btn-retry-conn').addEventListener('click', () => refreshRuntime(true, false));
   document.getElementById('peek-recheck').addEventListener('click', () => refreshRuntime(true, false));
 
@@ -2362,33 +2499,34 @@
 
     const subList = document.getElementById('b5-subslugs-list');
     const subs = b5.subslugs || [];
-    subList.innerHTML = '';
-    if (!subs.length) {
-      const p = document.createElement('p');
-      p.style.margin = '0';
-      p.style.fontSize = '13px';
-      p.style.color = 'var(--ink-muted)';
-      p.textContent = 'No custom 150% Bio sub-slugs minted yet. Mint one above before launching a new Reel to track its isolated clicks.';
-      subList.appendChild(p);
-    } else {
-      for (const s of subs.slice(0, 6)) {
-        const div = document.createElement('div');
-        div.className = 'dna-obj-item';
-        div.innerHTML = `
-          <div class="dna-obj-top">
-            <strong class="svc-name"></strong>
-            <div style="display:flex;gap:6px;align-items:center">
-              <span class="state-chip ok"></span>
-              <button type="button" class="btn btn-sm" data-b5-copy="1">Copy</button>
-            </div>
-          </div>
-          <span class="mono" style="font-size:12.5px;color:var(--ink-secondary)"></span>
-        `;
-        div.querySelector('.svc-name').textContent = `${s.label} (${s.created_at_human || ''})`;
-        div.querySelector('.state-chip').textContent = `${s.linktwin_clicks || 0} clicks · 150%`;
-        div.querySelector('.mono').textContent = `${s.shorturl} -> ${s.creative_id || s.asin}`;
-        div.querySelector('button').dataset.url = s.shorturl;
-        subList.appendChild(div);
+    if (subList && !hasActiveFormFocus(subList)) {
+      subList.replaceChildren();
+      if (!subs.length) {
+        subList.appendChild(safeEl('p', {
+          style: { margin: '0', fontSize: '13px', color: 'var(--ink-muted)' },
+          textContent: 'No custom 150% Bio sub-slugs minted yet. Mint one above before launching a new Reel to track its isolated clicks.',
+        }));
+      } else {
+        for (const s of subs.slice(0, 6)) {
+          const copyBtn = safeEl('button', { type: 'button', className: 'btn btn-sm', dataset: { b5Copy: '1', url: s.shorturl || '' }, textContent: 'Copy' });
+          const div = safeEl(
+            'div',
+            { className: 'dna-obj-item' },
+            safeEl(
+              'div',
+              { className: 'dna-obj-top' },
+              safeEl('strong', { className: 'svc-name', textContent: `${s.label} (${s.created_at_human || ''})` }),
+              safeEl(
+                'div',
+                { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+                safeEl('span', { className: 'state-chip ok', textContent: `${s.linktwin_clicks || 0} clicks · 150%` }),
+                copyBtn
+              )
+            ),
+            safeEl('span', { className: 'mono', style: { fontSize: '12.5px', color: 'var(--ink-secondary)' }, textContent: `${s.shorturl} -> ${s.creative_id || s.asin}` })
+          );
+          subList.appendChild(div);
+        }
       }
     }
 
@@ -2432,7 +2570,7 @@
       chipWrap.appendChild(sp);
     }
 
-    // Links Registry Table
+    // Links Registry Table (respects Global Character Filter Bar + local filter)
     const fSof = document.getElementById('b5-filter-sofia');
     const fAll = document.getElementById('b5-filter-all');
     if (fSof && fAll) {
@@ -2440,32 +2578,48 @@
       fAll.className = b5FilterMode === 'all' ? 'btn btn-sm btn-primary' : 'btn btn-sm';
     }
     const allLinks = b5.links || [];
-    const shown = b5FilterMode === 'sofia' ? allLinks.filter((l) => l.is_sofia) : allLinks;
-    document.getElementById('b5-links-sub').textContent = `ASIN ${audit.asin || 'B0GSP9ZCBF'} · Showing ${shown.length} of ${allLinks.length} links`;
+    const shown = activeCharacter !== 'all'
+      ? allLinks.filter((l) => inferCharKey(l, 'other') === activeCharacter)
+      : (b5FilterMode === 'sofia' ? allLinks.filter((l) => l.is_sofia) : allLinks);
+    const charSuffix = activeCharacter !== 'all' ? ` · Filter: ${(PERSONA_META[activeCharacter]?.label || activeCharacter)}` : '';
+    document.getElementById('b5-links-sub').textContent = `ASIN ${audit.asin || 'B0GSP9ZCBF'} · Showing ${shown.length} of ${allLinks.length} links${charSuffix}`;
     const tbody = document.getElementById('b5-links-tbody');
-    tbody.innerHTML = '';
-    for (const l of shown) {
-      const tr = document.createElement('tr');
-      const tierCls = l.multiplier >= 1.5 ? 'ok' : 'warn';
-      const hTag = l.health_ok === true ? ` · ${l.health_ms}ms OK` : l.health_ok === false ? ' · FAIL' : '';
-      tr.innerHTML = `
-        <th scope="row"><span class="svc-name"></span><span class="svc-role mono"></span></th>
-        <td data-label="Tier"><span class="state-chip ${tierCls}"></span></td>
-        <td class="mono" data-label="Shortlink"></td>
-        <td class="mono" data-label="Sales / Orders / ATC"></td>
-        <td class="mono" data-label="Clicks (LT / Lens)"></td>
-        <td class="actions-cell"><button type="button" class="btn btn-sm" data-b5-copy="1">Copy</button></td>
-      `;
-      tr.querySelector('.svc-name').textContent = l.is_primary_bio ? `${l.name} ★` : l.name;
-      tr.querySelector('.svc-role').textContent = `${l.creative_id || '—'}${hTag}`;
-      tr.querySelector('.state-chip').textContent = l.tier_label;
-      tr.children[2].textContent = l.shorturl || '—';
-      tr.children[3].textContent = `$${l.sales_usd.toFixed(2)} · ${l.purchases} ord · ${l.added_to_cart} ATC`;
-      tr.children[4].textContent = `${l.linktwin_clicks} / ${l.lens_clicks}`;
-      const btn = tr.querySelector('button');
-      btn.dataset.url = l.shorturl || '';
-      if (!l.shorturl) btn.disabled = true;
-      tbody.appendChild(tr);
+    if (tbody && !hasActiveFormFocus(tbody)) {
+      tbody.replaceChildren();
+      if (!shown.length) {
+        const emptyRow = safeEl('tr', {}, safeEl('td', { colSpan: 6, style: { color: 'var(--ink-muted)' }, textContent: 'No links match the active character filter.' }));
+        tbody.appendChild(emptyRow);
+      } else {
+        for (const l of shown) {
+          const tierCls = l.multiplier >= 1.5 ? 'ok' : 'warn';
+          const hTag = l.health_ok === true ? ` · ${l.health_ms}ms OK` : l.health_ok === false ? ' · FAIL' : '';
+          const linkChar = inferCharKey(l, 'other');
+          const copyBtn = safeEl('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            dataset: { b5Copy: '1', url: l.shorturl || '' },
+            disabled: !l.shorturl,
+            textContent: 'Copy',
+          });
+          const nameRow = safeEl(
+            'div',
+            { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' } },
+            safeEl('span', { className: 'svc-name', textContent: l.is_primary_bio ? `${l.name} ★` : l.name }),
+            PERSONA_META[linkChar] ? createPersonaBadge(linkChar) : null
+          );
+          const tr = safeEl(
+            'tr',
+            {},
+            safeEl('th', { scope: 'row' }, nameRow, safeEl('span', { className: 'svc-role mono', textContent: `${l.creative_id || '—'}${hTag}` })),
+            safeEl('td', { dataset: { label: 'Tier' } }, safeEl('span', { className: `state-chip ${tierCls}`, textContent: l.tier_label })),
+            safeEl('td', { className: 'mono', dataset: { label: 'Shortlink' }, textContent: l.shorturl || '—' }),
+            safeEl('td', { className: 'mono', dataset: { label: 'Sales / Orders / ATC' }, textContent: `$${l.sales_usd.toFixed(2)} · ${l.purchases} ord · ${l.added_to_cart} ATC` }),
+            safeEl('td', { className: 'mono', dataset: { label: 'Clicks (LT / Lens)' }, textContent: `${l.linktwin_clicks} / ${l.lens_clicks}` }),
+            safeEl('td', { className: 'actions-cell' }, copyBtn)
+          );
+          tbody.appendChild(tr);
+        }
+      }
     }
   }
 
@@ -2575,6 +2729,7 @@
     const tc = b6.toolchain || {};
     const src = b6.sources || { hooks: [], broll: [] };
     const reels = b6.reels || [];
+    const visibleReels = activeCharacter === 'all' ? reels : reels.filter((r) => inferCharKey(r) === activeCharacter);
     const job = b6.build_job || {};
 
     // Easy Peek Hero
@@ -2615,38 +2770,56 @@
     const buildBtn = document.getElementById('b6-btn-build');
     if (buildBtn) buildBtn.disabled = Boolean(job.running);
 
-    // Easy Peek Latest Reels Thumbnail Strip (top 4)
+    // Easy Peek Latest Reels Thumbnail Strip (top 6, filtered & persona-badged)
     const rPanel = document.getElementById('b6-peek-reels-panel');
     const rList = document.getElementById('b6-peek-reels-list');
     if (reels.length) {
       rPanel.hidden = false;
-      document.getElementById('b6-peek-reels-count').textContent = `${reels.length} ready`;
-      // Only rebuild thumb strip if list changed so thumbnails stay smooth
-      const sig = reels.slice(0, 6).map((r) => `${r.name}:${r.size_mb}`).join('|');
-      if (rList.dataset.sig !== sig) {
+      const charNote = activeCharacter !== 'all' ? ` · ${PERSONA_META[activeCharacter]?.label || activeCharacter}` : '';
+      document.getElementById('b6-peek-reels-count').textContent = `${visibleReels.length} ready${charNote}`;
+      // Only rebuild thumb strip if list or character filter changed so thumbnails stay smooth
+      const sig = `${activeCharacter}::${visibleReels.slice(0, 6).map((r) => `${r.name}:${r.size_mb}`).join('|')}`;
+      if (rList && rList.dataset.sig !== sig && !hasActiveFormFocus(rList)) {
         rList.dataset.sig = sig;
-        rList.innerHTML = '';
-        for (const r of reels.slice(0, 6)) {
-          const card = document.createElement('div');
-          card.className = 'reel-thumb-card';
-          const pass = Boolean(r.qa?.passed);
-          card.innerHTML = `
-            <img class="reel-thumb-img" loading="lazy" alt="Reel preview">
-            <div class="reel-thumb-meta">
-              <span class="reel-thumb-name"></span>
-              <span class="mono" style="font-size:11.5px;color:var(--ink-muted)"></span>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                <span class="state-chip ${pass ? 'ok' : 'warn'}"></span>
-                <button type="button" class="btn btn-sm btn-primary" data-b6-watch="1">Watch</button>
-              </div>
-            </div>
-          `;
-          card.querySelector('img').src = `api/v1/block6/thumb?file=${encodeURIComponent(r.name)}`;
-          card.querySelector('.reel-thumb-name').textContent = r.name.replace(/\.mp4$/i, '');
-          card.querySelector('.mono').textContent = `${r.duration_sec}s · ${r.size_mb} MB`;
-          card.querySelector('.state-chip').textContent = pass ? 'PASS' : 'Check';
-          card.querySelector('button').dataset.file = r.name;
-          rList.appendChild(card);
+        rList.replaceChildren();
+        if (!visibleReels.length) {
+          rList.appendChild(safeEl('p', {
+            style: { margin: '0', fontSize: '13px', color: 'var(--ink-muted)' },
+            textContent: `No Ready Reels for ${PERSONA_META[activeCharacter]?.label || activeCharacter} yet. Switch to All or generate one in Block 2.`,
+          }));
+        } else {
+          for (const r of visibleReels.slice(0, 6)) {
+            const pass = Boolean(r.qa?.passed);
+            const charKey = inferCharKey(r);
+            const img = safeEl('img', {
+              className: 'reel-thumb-img',
+              width: 170,
+              height: 264,
+              loading: 'lazy',
+              alt: `${r.name} preview`,
+              src: thumbUrlForFile(r.name),
+            });
+            img.addEventListener('error', () => { img.style.opacity = '0.35'; });
+            const card = safeEl(
+              'div',
+              { className: 'reel-thumb-card' },
+              img,
+              safeEl(
+                'div',
+                { className: 'reel-thumb-meta' },
+                createPersonaBadge(charKey),
+                safeEl('span', { className: 'reel-thumb-name', textContent: r.name.replace(/\.mp4$/i, '') }),
+                safeEl('span', { className: 'mono', style: { fontSize: '12px', color: 'var(--ink-muted)' }, textContent: `${r.duration_sec}s · ${r.size_mb} MB` }),
+                safeEl(
+                  'div',
+                  { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' } },
+                  safeEl('span', { className: `state-chip ${pass ? 'ok' : 'warn'}`, textContent: pass ? 'PASS' : 'Check' }),
+                  safeEl('button', { type: 'button', className: 'btn btn-sm btn-primary', dataset: { b6Watch: '1', file: r.name }, textContent: 'Watch' })
+                )
+              )
+            );
+            rList.appendChild(card);
+          }
         }
       }
     } else {
@@ -2665,19 +2838,19 @@
       document.getElementById(`${id}-sub`).textContent = sub;
     };
 
-    const passCnt = reels.filter((r) => r.qa?.passed).length;
-    setV('b6-v-queue', `${passCnt} PASS`, reels.length ? 'ok' : 'warn', `${reels.length} Reels`, Math.min(100, reels.length * 10), 'Stored in ~/rootation/ready_to_post/');
+    const passCnt = visibleReels.filter((r) => r.qa?.passed).length;
+    setV('b6-v-queue', `${passCnt} PASS`, visibleReels.length ? 'ok' : 'warn', `${visibleReels.length} Reels`, Math.min(100, visibleReels.length * 10), 'Stored in ~/rootation/ready_to_post/');
     setV('b6-v-src', `${(src.broll || []).length} 4K Jar`, (src.hooks || []).length ? 'ok' : 'warn', `${(src.hooks || []).length} Hooks`, Math.min(100, ((src.hooks || []).length + (src.broll || []).length) * 12), 'Flow downloads + 4K iPhone jar B-roll');
     setV('b6-v-tool', tc.ready ? 'Ready' : 'Missing', tc.ready ? 'ok' : 'fault', tc.ready ? 'FFmpeg 9.1' : 'Offline', tc.ready ? 100 : 10, `Pillow ${tc.pillow_version || '?'} · Cyan Captions y=700`);
     setV('b6-v-job', job.running ? 'Rendering' : job.state === 'done' ? 'Done' : 'Idle', job.running ? 'warn' : job.state === 'error' ? 'fault' : 'ok', job.running ? 'Working' : job.output_file ? `${job.duration_sec}s` : 'Ready', job.running ? 60 : 100, job.stage || '$0 standalone on-phone encoder');
 
-    // Populate Hook & B-roll dropdowns (only when options change)
+    // Populate Hook & B-roll dropdowns (only when options change and not focused)
     const hSel = document.getElementById('b6-hook-select');
     const hSig = (src.hooks || []).map((x) => x.path).join('|');
-    if (hSel && hSel.dataset.sig !== hSig) {
+    if (hSel && hSel.dataset.sig !== hSig && !hasActiveFormFocus(hSel.parentElement)) {
       const prev = hSel.value;
       hSel.dataset.sig = hSig;
-      hSel.innerHTML = '';
+      hSel.replaceChildren();
       for (const hk of src.hooks || []) {
         const tag = hk.source === 'flow_download' ? '[Flow]' : '[Gen]';
         hSel.add(new Option(`${tag} ${hk.name} (${hk.duration_sec}s · ${hk.width}×${hk.height})`, hk.path));
@@ -2687,10 +2860,10 @@
 
     const bSel = document.getElementById('b6-broll-select');
     const bSig = (src.broll || []).map((x) => x.path).join('|');
-    if (bSel && bSel.dataset.sig !== bSig) {
+    if (bSel && bSel.dataset.sig !== bSig && !hasActiveFormFocus(bSel.parentElement)) {
       const prev = bSel.value;
       bSel.dataset.sig = bSig;
-      bSel.innerHTML = '';
+      bSel.replaceChildren();
       bSel.add(new Option('None (Hook clip + captions only)', ''));
       for (const br of src.broll || []) {
         bSel.add(new Option(`[4K Jar] ${br.name} (${br.duration_sec}s · ${br.size_mb} MB)`, br.path));
@@ -2699,33 +2872,63 @@
     }
 
     // Ready-to-Post Queue Table
-    document.getElementById('b6-queue-count').textContent = `${reels.length} reels`;
+    document.getElementById('b6-queue-count').textContent = `${visibleReels.length} reels`;
     const qBody = document.getElementById('b6-queue-tbody');
-    qBody.innerHTML = '';
-    for (const r of reels) {
-      const tr = document.createElement('tr');
-      const pass = Boolean(r.qa?.passed);
-      tr.innerHTML = `
-        <th scope="row"><span class="svc-name mono"></span><span class="svc-role"></span></th>
-        <td class="mono" data-label="Format"></td>
-        <td class="mono" data-label="Size"></td>
-        <td data-label="Sentinel QA"><span class="state-chip ${pass ? 'ok' : 'warn'}"></span></td>
-        <td class="actions-cell">
-          <div class="row-actions">
-            <button type="button" class="btn btn-sm btn-primary" data-b6-watch="1">Watch</button>
-            <button type="button" class="btn btn-sm" data-b6-inspect="1">Inspect LUFS</button>
-          </div>
-        </td>
-      `;
-      tr.querySelector('.svc-name').textContent = r.name;
-      tr.querySelector('.svc-role').textContent = r.mtime_human || '';
-      tr.children[1].textContent = `${r.width}×${r.height} · ${r.duration_sec}s`;
-      tr.children[2].textContent = `${r.size_mb} MB`;
-      tr.querySelector('.state-chip').textContent = r.qa?.label || 'Check';
-      tr.querySelector('[data-b6-watch]').dataset.file = r.name;
-      tr.querySelector('[data-b6-inspect]').dataset.file = r.name;
-      qBody.appendChild(tr);
+    if (qBody && !hasActiveFormFocus(qBody)) {
+      qBody.replaceChildren();
+      if (!visibleReels.length) {
+        qBody.appendChild(safeEl('tr', {}, safeEl('td', { colSpan: 5, style: { color: 'var(--ink-muted)' }, textContent: 'No Reels match the selected character filter.' })));
+      } else {
+        for (const r of visibleReels) {
+          const pass = Boolean(r.qa?.passed);
+          const charKey = inferCharKey(r);
+          const thumb = safeEl('img', {
+            className: 'reel-mini-thumb',
+            width: 36,
+            height: 64,
+            loading: 'lazy',
+            alt: `${r.name} thumbnail`,
+            src: thumbUrlForFile(r.name),
+          });
+          thumb.addEventListener('error', () => { thumb.style.opacity = '0.35'; });
+          const thCell = safeEl(
+            'th',
+            { scope: 'row' },
+            safeEl(
+              'div',
+              { className: 'reel-row-wrap' },
+              thumb,
+              safeEl(
+                'div',
+                {},
+                safeEl('span', { className: 'svc-name mono', textContent: r.name }),
+                safeEl('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', marginTop: '4px' } }, createPersonaBadge(charKey), safeEl('span', { className: 'svc-role', textContent: r.mtime_human || '' }))
+              )
+            )
+          );
+          const tr = safeEl(
+            'tr',
+            {},
+            thCell,
+            safeEl('td', { className: 'mono', dataset: { label: 'Format' }, textContent: `${r.width}×${r.height} · ${r.duration_sec}s` }),
+            safeEl('td', { className: 'mono', dataset: { label: 'Size' }, textContent: `${r.size_mb} MB` }),
+            safeEl('td', { dataset: { label: 'Sentinel QA' } }, safeEl('span', { className: `state-chip ${pass ? 'ok' : 'warn'}`, textContent: r.qa?.label || 'Check' })),
+            safeEl(
+              'td',
+              { className: 'actions-cell' },
+              safeEl(
+                'div',
+                { className: 'row-actions' },
+                safeEl('button', { type: 'button', className: 'btn btn-sm btn-primary', dataset: { b6Watch: '1', file: r.name }, textContent: 'Watch' }),
+                safeEl('button', { type: 'button', className: 'btn btn-sm', dataset: { b6Inspect: '1', file: r.name }, textContent: 'Inspect LUFS' })
+              )
+            )
+          );
+          qBody.appendChild(tr);
+        }
+      }
     }
+    updateCharBarUI();
   }
 
   async function refreshBlock6(silent = true) {
@@ -2912,91 +3115,178 @@
     };
 
     const queued = sched.filter((x) => x.status === 'scheduled');
-    setV('b7-v-ready', `${reels.filter((x) => x.passed).length} PASS`, reels.length ? 'ok' : 'warn', `${reels.length} MP4s`, Math.min(100, reels.length * 10), 'From Block 6 ready_to_post/');
+    const visibleReels = activeCharacter === 'all' ? reels : reels.filter((x) => inferCharKey(x) === activeCharacter);
+    const visibleSched = activeCharacter === 'all' ? sched : sched.filter((x) => inferCharKey(x) === activeCharacter);
+    setV('b7-v-ready', `${visibleReels.filter((x) => x.passed).length} PASS`, visibleReels.length ? 'ok' : 'warn', `${visibleReels.length} MP4s`, Math.min(100, visibleReels.length * 10), 'From Block 6 ready_to_post/');
     setV('b7-v-cap', r.allowed ? 'Safe' : 'Cap hit', r.allowed ? 'ok' : 'warn', `${r.day_count} / ${r.max_day}`, Math.round((r.day_count / Math.max(1, r.max_day)) * 100), `${r.total_published} total published via phone`);
     setV('b7-v-sched', cfg.scheduler_paused ? 'Paused' : 'Active', cfg.scheduler_paused ? 'warn' : 'ok', `${queued.length} queued`, Math.min(100, queued.length * 25), queued[0] ? `Next: ${queued[0].scheduled_human}` : '12:00 PM & 7:30 PM EST slots');
 
-    // Ready Reels Dropdown
+    // Ready Reels Dropdown + Visual Thumb Picker (filtered & persona-badged)
     const rSel = document.getElementById('b7-reel-select');
-    const rSig = reels.map((x) => x.name).join('|');
-    if (rSel && rSel.dataset.sig !== rSig) {
+    const rSig = `${activeCharacter}::${visibleReels.map((x) => x.name).join('|')}`;
+    if (rSel && rSel.dataset.sig !== rSig && !hasActiveFormFocus(rSel.parentElement)) {
       const prev = rSel.value;
       rSel.dataset.sig = rSig;
-      rSel.innerHTML = '';
-      for (const rl of reels) {
+      rSel.replaceChildren();
+      for (const rl of visibleReels) {
         rSel.add(new Option(`${rl.passed ? '✓ ' : ''}${rl.name} (${rl.duration_sec}s · ${rl.size_mb} MB)`, rl.name));
       }
-      if (prev) rSel.value = prev;
+      if (prev && visibleReels.some((x) => x.name === prev)) rSel.value = prev;
+    }
+
+    const rThumbs = document.getElementById('b7-ready-thumbs');
+    if (rThumbs && !hasActiveFormFocus(rThumbs)) {
+      rThumbs.replaceChildren();
+      if (!visibleReels.length) {
+        rThumbs.appendChild(safeEl('span', { style: { fontSize: '12.5px', color: 'var(--ink-muted)' }, textContent: 'No Ready Reels for this character filter.' }));
+      } else {
+        const selectedName = rSel?.value || visibleReels[0]?.name || '';
+        for (const rl of visibleReels.slice(0, 12)) {
+          const charKey = inferCharKey(rl);
+          const img = safeEl('img', {
+            width: 96,
+            height: 150,
+            loading: 'lazy',
+            alt: `${rl.name} preview`,
+            src: thumbUrlForFile(rl.name),
+          });
+          img.addEventListener('error', () => { img.style.opacity = '0.35'; });
+          const btn = safeEl(
+            'button',
+            {
+              type: 'button',
+              className: `b7-ready-thumb-btn${rl.name === selectedName ? ' active' : ''}`,
+              title: rl.name,
+            },
+            img,
+            safeEl(
+              'div',
+              { className: 'b7-ready-thumb-meta' },
+              createPersonaBadge(charKey),
+              safeEl('span', { className: 'mono', style: { fontSize: '12px' }, textContent: `${rl.duration_sec}s` })
+            )
+          );
+          btn.addEventListener('click', () => {
+            if (rSel) rSel.value = rl.name;
+            rThumbs.querySelectorAll('.b7-ready-thumb-btn').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+          });
+          rThumbs.appendChild(btn);
+        }
+      }
     }
 
     // US Prime-Time Slots Dropdown
     const sSel = document.getElementById('b7-slot-select');
     const slots = b7.prime_slots || [];
     const sSig = slots.map((x) => x.iso).join('|');
-    if (sSel && sSel.dataset.sig !== sSig) {
+    if (sSel && sSel.dataset.sig !== sSig && !hasActiveFormFocus(sSel.parentElement)) {
       sSel.dataset.sig = sSig;
-      sSel.innerHTML = '';
+      sSel.replaceChildren();
       for (const sl of slots) {
         sSel.add(new Option(sl.label, String(sl.ts)));
       }
     }
 
-    // Scheduled Queue List
+    // Scheduled Queue List (with live 9:16 thumbnail + persona badge)
     const sList = document.getElementById('b7-sched-list');
-    sList.innerHTML = '';
-    if (!sched.length) {
-      const p = document.createElement('p');
-      p.style.margin = '0';
-      p.style.fontSize = '13.5px';
-      p.style.color = 'var(--ink-muted)';
-      p.textContent = 'No Reels scheduled yet. Pick a Reel on the left, draft a #ad caption, and schedule it for US Prime Time.';
-      sList.appendChild(p);
-    } else {
-      for (const it of sched) {
-        const div = document.createElement('div');
-        div.className = 'dna-obj-item';
-        const stCls = it.status === 'published' ? 'ok' : it.status === 'failed' ? 'fault' : 'warn';
-        div.innerHTML = `
-          <div class="dna-obj-top">
-            <strong class="mono" style="font-size:12.5px"></strong>
-            <div style="display:flex;gap:6px;align-items:center">
-              <span class="state-chip ${stCls}"></span>
-              <button type="button" class="btn btn-sm" data-b7-unsched="1">Remove</button>
-            </div>
-          </div>
-          <span style="font-size:12.5px;color:var(--ink-secondary)"></span>
-        `;
-        div.querySelector('strong').textContent = it.filename;
-        div.querySelector('.state-chip').textContent = `${it.status.toUpperCase()} · ${it.scheduled_human}`;
-        div.children[1].textContent = it.error ? `Error: ${it.error}` : it.caption.slice(0, 120);
-        div.querySelector('button').dataset.id = it.id;
-        sList.appendChild(div);
+    if (sList && !hasActiveFormFocus(sList)) {
+      sList.replaceChildren();
+      if (!visibleSched.length) {
+        sList.appendChild(safeEl('p', {
+          style: { margin: '0', fontSize: '13.5px', color: 'var(--ink-muted)' },
+          textContent: activeCharacter === 'all'
+            ? 'No Reels scheduled yet. Pick a Reel on the left, draft a #ad caption, and schedule it for US Prime Time.'
+            : `No scheduled Reels for ${PERSONA_META[activeCharacter]?.label || activeCharacter} yet.`,
+        }));
+      } else {
+        for (const it of visibleSched) {
+          const stCls = it.status === 'published' ? 'ok' : it.status === 'failed' ? 'fault' : 'warn';
+          const charKey = inferCharKey(it);
+          const thumb = safeEl('img', {
+            className: 'reel-mini-thumb',
+            width: 36,
+            height: 64,
+            loading: 'lazy',
+            alt: `${it.filename} preview`,
+            src: thumbUrlForFile(it.filename),
+          });
+          thumb.addEventListener('error', () => { thumb.style.opacity = '0.35'; });
+          const div = safeEl(
+            'div',
+            { className: 'dna-obj-item' },
+            safeEl(
+              'div',
+              { className: 'reel-row-wrap', style: { justifyContent: 'space-between', alignItems: 'flex-start' } },
+              safeEl(
+                'div',
+                { className: 'reel-row-wrap', style: { minWidth: '0', flex: '1' } },
+                thumb,
+                safeEl(
+                  'div',
+                  { style: { minWidth: '0', flex: '1', display: 'flex', flexDirection: 'column', gap: '4px' } },
+                  safeEl('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' } }, createPersonaBadge(charKey), safeEl('strong', { className: 'mono', style: { fontSize: '12.5px', wordBreak: 'break-word' }, textContent: it.filename })),
+                  safeEl('span', { style: { fontSize: '12.5px', color: 'var(--ink-secondary)' }, textContent: it.error ? `Error: ${it.error}` : String(it.caption || '').slice(0, 120) })
+                )
+              ),
+              safeEl(
+                'div',
+                { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
+                safeEl('span', { className: `state-chip ${stCls}`, textContent: `${String(it.status || '').toUpperCase()} · ${it.scheduled_human}` }),
+                safeEl('button', { type: 'button', className: 'btn btn-sm', dataset: { b7Unsched: '1', id: it.id }, textContent: 'Remove' })
+              )
+            )
+          );
+          sList.appendChild(div);
+        }
       }
     }
 
-    // Published History Table
-    const hist = r.recent_publishes || [];
+    // Published History Table (with live 9:16 thumbnail + persona badge)
+    const histAll = r.recent_publishes || [];
+    const hist = activeCharacter === 'all' ? histAll : histAll.filter((row) => inferCharKey(row) === activeCharacter);
     document.getElementById('b7-hist-count').textContent = `${hist.length} recent`;
     const hBody = document.getElementById('b7-hist-tbody');
-    hBody.innerHTML = '';
-    if (!hist.length) {
-      const tr = document.createElement('tr');
-      tr.innerHTML = '<td colspan="4" style="color:var(--ink-muted)">No Reels published via Block 7 yet — 0 unsolicited publishes.</td>';
-      hBody.appendChild(tr);
-    } else {
-      for (const row of hist) {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-          <th scope="row"><span class="svc-name mono"></span></th>
-          <td class="mono" data-label="Time"></td>
-          <td data-label="AI Label"><span class="state-chip ok"></span></td>
-          <td data-label="Caption"></td>
-        `;
-        tr.querySelector('.svc-name').textContent = row.filename;
-        tr.children[1].textContent = row.time;
-        tr.querySelector('.state-chip').textContent = row.ai_label_set ? 'AI ON' : 'Standard';
-        tr.children[3].textContent = row.caption;
-        hBody.appendChild(tr);
+    if (hBody && !hasActiveFormFocus(hBody)) {
+      hBody.replaceChildren();
+      if (!hist.length) {
+        hBody.appendChild(safeEl('tr', {}, safeEl('td', { colSpan: 4, style: { color: 'var(--ink-muted)' }, textContent: 'No Reels published via Block 7 match this filter yet — 0 unsolicited publishes.' })));
+      } else {
+        for (const row of hist) {
+          const charKey = inferCharKey(row);
+          const thumb = safeEl('img', {
+            className: 'reel-mini-thumb',
+            width: 36,
+            height: 64,
+            loading: 'lazy',
+            alt: `${row.filename} preview`,
+            src: thumbUrlForFile(row.filename),
+          });
+          thumb.addEventListener('error', () => { thumb.style.opacity = '0.35'; });
+          const tr = safeEl(
+            'tr',
+            {},
+            safeEl(
+              'th',
+              { scope: 'row' },
+              safeEl(
+                'div',
+                { className: 'reel-row-wrap' },
+                thumb,
+                safeEl(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                  createPersonaBadge(charKey),
+                  safeEl('span', { className: 'svc-name mono', textContent: row.filename })
+                )
+              )
+            ),
+            safeEl('td', { className: 'mono', dataset: { label: 'Time' }, textContent: row.time }),
+            safeEl('td', { dataset: { label: 'AI Label' } }, safeEl('span', { className: 'state-chip ok', textContent: row.ai_label_set ? 'AI ON' : 'Standard' })),
+            safeEl('td', { dataset: { label: 'Caption' }, textContent: row.caption })
+          );
+          hBody.appendChild(tr);
+        }
       }
     }
   }
@@ -3516,30 +3806,19 @@
 
     // Multi-Page Barbell Roster (Sofía + Carlos + Doña Lupita Lab)
     const pList = document.getElementById('b9-pages-list');
-    if (pList) {
+    if (pList && !hasActiveFormFocus(pList)) {
       const pages = b9.pages || [];
       const activeCnt = pages.filter((p) => p.enabled && p.asset_id).length;
       const chip = document.getElementById('b9-pages-active-chip');
       if (chip) chip.textContent = `${activeCnt} Active`;
-      pList.innerHTML = '';
+      pList.replaceChildren();
       for (const pg of pages) {
-        const div = document.createElement('div');
-        div.className = 'dna-obj-item';
+        const isCharMatch = activeCharacter !== 'all' && pg.page_key === activeCharacter;
+        const isCharDim = activeCharacter !== 'all' && pg.page_key !== activeCharacter;
+        const meta = PERSONA_META[pg.page_key] || PERSONA_META.sofia;
         const modeChip = pg.mode === 'crazy_lab' ? 'CRAZY LAB' : 'EXPLOIT';
-        div.innerHTML = `
-          <div class="dna-obj-top">
-            <strong style="font-size:13px"></strong>
-            <div style="display:flex;gap:6px;align-items:center">
-              <span class="state-chip ${pg.enabled ? 'ok' : 'warn'}" style="font-size:11px"></span>
-              <input type="checkbox" switch class="b9-page-toggle">
-            </div>
-          </div>
-          <div class="mono" style="font-size:11.5px;color:var(--ink-muted);margin-top:3px"></div>
-          <div class="b9-aid-row" style="display:flex;gap:6px;margin-top:6px;align-items:center"></div>
-        `;
-        div.querySelector('strong').textContent = `${pg.page_name} (${modeChip})`;
-        div.querySelector('.state-chip').textContent = pg.enabled ? 'ACTIVE' : (pg.asset_id ? 'PAUSED' : 'NEED ASSET ID');
-        const sw = div.querySelector('.b9-page-toggle');
+
+        const sw = safeEl('input', { type: 'checkbox', switch: '', className: 'b9-page-toggle' });
         sw.checked = Boolean(pg.enabled);
         sw.addEventListener('change', async () => {
           try {
@@ -3549,6 +3828,7 @@
               notify(res.result?.error || 'Could not update page');
             } else {
               renderBlock9(res.block9);
+              refreshProfilesOverview(true);
               notify(`${pg.page_name}: ${sw.checked ? 'ACTIVE' : 'PAUSED'}`);
             }
           } catch (err) {
@@ -3556,19 +3836,16 @@
             if (err.message !== 'AUTH_REQUIRED') notify(`Page toggle error: ${err.message}`);
           }
         });
-        div.querySelector('.mono').textContent = `asset_id: ${pg.asset_id || 'not set'} · ref: ${pg.persona_asset} · ${pg.bio_link}`;
 
+        const aidRow = safeEl('div', { className: 'b9-aid-row', style: { display: 'flex', gap: '6px', marginTop: '6px', alignItems: 'center' } });
         if (!pg.asset_id) {
-          const row = div.querySelector('.b9-aid-row');
-          const inp = document.createElement('input');
-          inp.type = 'text';
-          inp.className = 'auth-input';
-          inp.style.cssText = 'margin:0;flex:1;font-family:var(--font-mono);font-size:12px;padding:6px 8px';
-          inp.placeholder = 'Paste Facebook Business Suite asset_id...';
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'btn btn-sm btn-primary';
-          btn.textContent = 'Activate';
+          const inp = safeEl('input', {
+            type: 'text',
+            className: 'auth-input',
+            style: { margin: '0', flex: '1', fontFamily: 'var(--font-mono)', fontSize: '12px', padding: '6px 8px' },
+            placeholder: 'Paste Facebook Business Suite asset_id...',
+          });
+          const btn = safeEl('button', { type: 'button', className: 'btn btn-sm btn-primary', textContent: 'Activate' });
           btn.addEventListener('click', async () => {
             const aid = inp.value.trim();
             if (!aid) return notify('Paste numeric asset_id from business.facebook.com/?asset_id=...');
@@ -3576,6 +3853,7 @@
               const res = await api('POST', 'api/v1/pages/update', { page_key: pg.page_key, asset_id: aid, enabled: true });
               if (res.result?.ok) {
                 renderBlock9(res.block9);
+                refreshProfilesOverview(true);
                 notify(`${pg.page_name} ACTIVATED live!`);
               } else {
                 notify(res.result?.error || 'Invalid asset_id');
@@ -3584,9 +3862,30 @@
               if (err.message !== 'AUTH_REQUIRED') notify(`Activate error: ${err.message}`);
             }
           });
-          row.appendChild(inp);
-          row.appendChild(btn);
+          aidRow.append(inp, btn);
         }
+
+        const div = safeEl(
+          'div',
+          {
+            className: `dna-obj-item${isCharMatch ? ' char-card-highlight' : ''}${isCharDim ? ' char-card-dim' : ''}`,
+            dataset: { charCard: pg.page_key },
+            style: { borderTop: `3px solid var(--char-${meta.accent})` },
+          },
+          safeEl(
+            'div',
+            { className: 'dna-obj-top' },
+            safeEl('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' } }, createPersonaBadge(pg.page_key), safeEl('strong', { style: { fontSize: '13px' }, textContent: `${pg.page_name} (${modeChip})` })),
+            safeEl(
+              'div',
+              { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+              safeEl('span', { className: `state-chip ${pg.enabled ? 'ok' : 'warn'}`, style: { fontSize: '12px' }, textContent: pg.enabled ? 'ACTIVE' : (pg.asset_id ? 'PAUSED' : 'NEED ASSET ID') }),
+              sw
+            )
+          ),
+          safeEl('div', { className: 'mono', style: { fontSize: '12px', color: 'var(--ink-muted)', marginTop: '3px' }, textContent: `asset_id: ${pg.asset_id || 'not set'} · ref: ${pg.persona_asset} · ${pg.bio_link}` }),
+          aidRow
+        );
         pList.appendChild(div);
       }
     }
@@ -4091,8 +4390,9 @@
       renderProvisionOutput(b11.default_provision);
     }
 
-    // Fleet Nodes Table
+    // Fleet Nodes Table (skip wipe if user is editing inside container)
     const tbody = document.getElementById('b11-nodes-tbody');
+    if (!tbody || hasActiveFormFocus(tbody)) return;
     tbody.innerHTML = '';
     for (const n of nodes) {
       const tr = document.createElement('tr');
@@ -5016,6 +5316,372 @@
     }
   });
 
+  // ---- BLOCK 13: PROFILES & ASSETS HUB ----
+  function normalizeHealthChecks(checks) {
+    if (Array.isArray(checks)) {
+      return checks.map((c) => ({
+        label: String(c.label || c.name || c.key || 'Check'),
+        ok: Boolean(c.ok ?? c.passed ?? c.ready),
+      }));
+    }
+    if (checks && typeof checks === 'object') {
+      const labelMap = {
+        fb_page_id: 'FB Page ID',
+        page_id: 'FB Page ID',
+        asset_id: 'FB Page ID',
+        bio_link_150: '150% Bio Link',
+        bio_link: '150% Bio Link',
+        bio_150: '150% Bio Link',
+        persona_ref: 'Persona Ref',
+        persona: 'Persona Ref',
+        cta_master: 'CTA Master',
+      };
+      return Object.entries(checks).map(([k, v]) => ({
+        label: labelMap[k] || k.replace(/_/g, ' '),
+        ok: Boolean(typeof v === 'object' && v !== null ? (v.ok ?? v.ready ?? v.passed) : v),
+      }));
+    }
+    return [];
+  }
+
+  function buildCapBar(title, cur, max, dayCur, dayMax) {
+    const safeCur = Number(cur || 0);
+    const safeMax = Math.max(1, Number(max || 1));
+    const pct = Math.min(100, Math.round((safeCur / safeMax) * 100));
+    const lvl = pct >= 90 ? 'fault' : pct >= 70 ? 'warn' : '';
+    return safeEl(
+      'div',
+      { className: 'cap-box' },
+      safeEl(
+        'div',
+        { className: 'cap-top' },
+        safeEl('span', { textContent: title }),
+        safeEl('span', { className: 'mono', textContent: `${safeCur}/${safeMax}` })
+      ),
+      safeEl(
+        'div',
+        { className: 'meter-track' },
+        safeEl('div', { className: `meter-fill ${lvl}`.trim(), style: { width: `${Math.max(4, pct)}%` } })
+      ),
+      safeEl('span', { className: 'cap-sub', textContent: `Today: ${Number(dayCur || 0)}/${Number(dayMax || 0)}` })
+    );
+  }
+
+  function buildAssetThumb(label, url) {
+    const safeUrl = safeAssetUrl(url);
+    if (!safeUrl) return null;
+    const img = safeEl('img', {
+      className: 'asset-thumb-img',
+      width: 44,
+      height: 44,
+      loading: 'lazy',
+      alt: label,
+      src: safeUrl,
+    });
+    const box = safeEl(
+      'div',
+      { className: 'asset-thumb-box' },
+      img,
+      safeEl('span', { className: 'asset-thumb-label', textContent: label })
+    );
+    img.addEventListener('error', () => { img.hidden = true; });
+    return box;
+  }
+
+  function renderProfilesOverview(data) {
+    latestProfilesOverview = data;
+    updateCharBarUI();
+
+    const profiles = data?.profiles || [];
+    const summary = data?.summary || {};
+    const activeCount = summary.active_profiles ?? profiles.filter((p) => p.enabled).length;
+    const totalReels = summary.total_ready_reels ?? profiles.reduce((acc, p) => acc + Number(p.metrics?.ready_reels_count ?? p.reels?.length ?? 0), 0);
+    const totalSched = summary.total_scheduled ?? profiles.reduce((acc, p) => acc + Number(p.metrics?.scheduled_count ?? p.scheduled_items?.length ?? 0), 0);
+    const totalDms = summary.dms_today ?? profiles.reduce((acc, p) => acc + Number(p.metrics?.dms_day ?? 0), 0);
+    const totalC2dms = summary.c2dms_today ?? profiles.reduce((acc, p) => acc + Number(p.metrics?.c2dm_day ?? 0), 0);
+
+    const setTxt = (id, val) => { const n = document.getElementById(id); if (n) n.textContent = String(val); };
+    setTxt('b13-sum-active', `${activeCount} / ${profiles.length || 0}`);
+    setTxt('b13-sum-reels', totalReels);
+    setTxt('b13-sum-scheduled', totalSched);
+    setTxt('b13-sum-dms', totalDms);
+    setTxt('b13-sum-c2dms', totalC2dms);
+    setTxt('b13-nav-pill', `${activeCount} On`);
+
+    const grid = document.getElementById('b13-profiles-grid');
+    if (!grid || hasActiveFormFocus(grid)) return;
+    grid.replaceChildren();
+
+    if (!profiles.length) {
+      grid.appendChild(safeEl('p', {
+        style: { margin: '0', fontSize: '14px', color: 'var(--ink-muted)' },
+        textContent: 'No character profiles returned by /api/v1/profiles/overview yet.',
+      }));
+      return;
+    }
+
+    const ordered = activeCharacter === 'all'
+      ? profiles
+      : [...profiles].sort((a, b) => (a.page_key === activeCharacter ? -1 : b.page_key === activeCharacter ? 1 : 0));
+
+    for (const p of ordered) {
+      const pk = String(p.page_key || 'sofia').toLowerCase();
+      const accent = String(p.accent || PERSONA_META[pk]?.accent || 'sofia').toLowerCase();
+      const isMatch = activeCharacter !== 'all' && pk === activeCharacter;
+      const isDim = activeCharacter !== 'all' && pk !== activeCharacter;
+      const initials = String(p.page_name || pk).split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || 'SN';
+
+      // Portrait (64x64 circular + initials fallback)
+      const avatarWrap = safeEl(
+        'div',
+        { className: 'profile-avatar-wrap' },
+        safeEl('span', { className: 'profile-avatar-fallback', textContent: initials })
+      );
+      const portraitSrc = safeAssetUrl(p.avatar_url || p.persona_url);
+      if (portraitSrc) {
+        const avatarImg = safeEl('img', {
+          className: 'profile-avatar-img',
+          width: 64,
+          height: 64,
+          loading: 'lazy',
+          alt: `${p.page_name || pk} portrait`,
+          src: portraitSrc,
+        });
+        avatarImg.addEventListener('error', () => { avatarImg.hidden = true; });
+        avatarWrap.appendChild(avatarImg);
+      }
+
+      // Active/Paused toggle button
+      const toggleBtn = safeEl('button', {
+        type: 'button',
+        className: `btn btn-sm ${p.enabled ? 'btn-primary' : ''}`.trim(),
+        textContent: p.enabled ? 'Active' : 'Paused',
+      });
+      toggleBtn.addEventListener('click', async () => {
+        toggleBtn.disabled = true;
+        try {
+          const res = await api('POST', 'api/v1/pages/update', { page_key: pk, enabled: !p.enabled });
+          if (res.result?.ok) {
+            if (res.block9 && latestBlock9) renderBlock9(res.block9);
+            await refreshProfilesOverview(true);
+            notify(`${p.page_name}: ${!p.enabled ? 'ACTIVE' : 'PAUSED'}`);
+          } else {
+            notify(res.result?.error || 'Could not update profile state');
+          }
+        } catch (err) {
+          if (err.message !== 'AUTH_REQUIRED') notify(`Profile toggle error: ${err.message}`);
+        } finally {
+          toggleBtn.disabled = false;
+        }
+      });
+
+      const modeLabel = p.mode === 'crazy_lab' ? 'Crazy Lab' : 'Exploit';
+      const head = safeEl(
+        'div',
+        { className: 'profile-head' },
+        avatarWrap,
+        safeEl(
+          'div',
+          { className: 'profile-title-col' },
+          safeEl('h2', { className: 'profile-name', textContent: p.page_name || pk }),
+          safeEl(
+            'div',
+            { className: 'profile-chips-row' },
+            safeEl('span', { className: `state-chip ${p.mode === 'crazy_lab' ? 'warn' : 'ok'}`, textContent: modeLabel }),
+            safeEl('span', { className: 'state-chip', textContent: `${p.metrics?.bio_clicks ?? 0} Bio clicks` })
+          )
+        ),
+        toggleBtn
+      );
+
+      // Health Progress Gauge + inline checks
+      const hlth = p.health || {};
+      const hScore = Math.max(0, Math.min(100, Number(hlth.score ?? 0)));
+      const hLvl = hlth.level === 'fault' ? 'fault' : hlth.level === 'warn' ? 'warn' : 'ok';
+      const checks = normalizeHealthChecks(hlth.checks);
+      const checksRow = safeEl('div', { className: 'profile-checks' });
+      for (const chk of checks) {
+        checksRow.appendChild(safeEl('span', {
+          className: `state-chip ${chk.ok ? 'ok' : 'warn'}`,
+          textContent: `${chk.ok ? '✓' : '!'} ${chk.label}`,
+        }));
+      }
+
+      const healthBox = safeEl(
+        'div',
+        { className: 'profile-health-box' },
+        safeEl(
+          'div',
+          { className: 'profile-health-head' },
+          safeEl('span', { textContent: `Health: ${hlth.label || (hLvl === 'ok' ? 'Ready' : 'Needs Check')}` }),
+          safeEl('span', { className: 'mono', textContent: `${hScore}%` })
+        ),
+        safeEl(
+          'div',
+          { className: 'meter-track' },
+          safeEl('div', { className: `meter-fill ${hLvl === 'ok' ? '' : hLvl}`.trim(), style: { width: `${Math.max(4, hScore)}%` } })
+        ),
+        checksRow
+      );
+
+      // 3 Anti-Ban Capacity Bars
+      const m = p.metrics || {};
+      const capsGrid = safeEl(
+        'div',
+        { className: 'profile-caps' },
+        buildCapBar('DMs/hr', m.dms_hr, m.dms_max_hr || 12, m.dms_day, m.dms_max_day || 40),
+        buildCapBar('C2DMs/hr', m.c2dm_hr, m.c2dm_max_hr || 10, m.c2dm_day, m.c2dm_max_day || 30),
+        buildCapBar('Public/hr', m.pub_hr, m.pub_max_hr || 15, m.pub_day, m.pub_max_day || 45)
+      );
+
+      // Assets Visual Strip
+      const assetsStrip = safeEl('div', { className: 'assets-strip' });
+      const personaThumb = buildAssetThumb('Persona Ref', p.persona_url || p.assets?.persona_url);
+      const jarThumb = buildAssetThumb('Official Jar', p.jar_url || p.assets?.jar_url);
+      const coverThumb = buildAssetThumb('Cover', p.cover_url || p.assets?.cover_url);
+      if (personaThumb) assetsStrip.appendChild(personaThumb);
+      if (jarThumb) assetsStrip.appendChild(jarThumb);
+      if (coverThumb) assetsStrip.appendChild(coverThumb);
+      const ctaReady = Boolean(p.assets?.cta_master_ok ?? p.assets?.cta_master ?? p.health?.checks?.cta_master);
+      assetsStrip.appendChild(safeEl('span', {
+        className: `state-chip ${ctaReady ? 'ok' : 'warn'}`,
+        textContent: ctaReady ? '✓ CTA Master Locked' : 'CTA Master Check',
+      }));
+
+      // Exclusive Character Reels Strip
+      const reelsStrip = safeEl('div', { className: 'profile-reels-strip' });
+      const pReels = p.reels || [];
+      if (!pReels.length) {
+        reelsStrip.appendChild(safeEl('p', {
+          style: { margin: '0', fontSize: '12.5px', color: 'var(--ink-muted)', gridColumn: '1 / -1' },
+          textContent: `No Ready Reels for ${p.page_name || pk} yet.`,
+        }));
+      } else {
+        for (const r of pReels.slice(0, 6)) {
+          const rName = r.name || r.filename || '';
+          const thumbSrc = safeAssetUrl(r.thumb_url) || thumbUrlForFile(rName);
+          const thumbImg = safeEl('img', {
+            className: 'profile-reel-thumb',
+            width: 112,
+            height: 199,
+            loading: 'lazy',
+            alt: `${rName} preview`,
+            src: thumbSrc,
+          });
+          thumbImg.addEventListener('error', () => { thumbImg.style.opacity = '0.3'; });
+          const isSched = Boolean(r.scheduled || (p.scheduled_items || []).some((s) => s.filename === rName));
+          const reelBtn = safeEl(
+            'button',
+            { type: 'button', className: 'profile-reel-mini', title: `Watch ${rName}` },
+            thumbImg,
+            safeEl(
+              'div',
+              { className: 'profile-reel-meta' },
+              safeEl('span', { className: 'profile-reel-name', textContent: rName.replace(/\.mp4$/i, '') }),
+              safeEl('span', { className: 'mono', style: { fontSize: '12px', color: 'var(--ink-muted)' }, textContent: `${r.duration_sec ?? '?'}s · ${r.size_mb ?? '?'} MB` }),
+              isSched ? safeEl('span', { className: 'state-chip ok', textContent: 'Scheduled' }) : null
+            )
+          );
+          reelBtn.addEventListener('click', () => { if (rName) openReelPlayer(rName); });
+          reelsStrip.appendChild(reelBtn);
+        }
+      }
+
+      // Quick Action Buttons
+      const shortName = PERSONA_META[pk]?.label || (p.page_name || pk).split(' ')[0];
+      const filterBtn = safeEl('button', {
+        type: 'button',
+        className: `btn btn-sm ${isMatch ? 'btn-primary' : ''}`.trim(),
+        textContent: isMatch ? `Filtered: ${shortName}` : `Filter Dashboard to ${shortName}`,
+      });
+      filterBtn.addEventListener('click', () => setActiveCharacter(isMatch ? 'all' : pk));
+
+      const b6Btn = safeEl('button', { type: 'button', className: 'btn btn-sm', textContent: 'Go to Block 6' });
+      b6Btn.addEventListener('click', () => { setActiveCharacter(pk); setBlock(6); });
+
+      const b7Btn = safeEl('button', { type: 'button', className: 'btn btn-sm', textContent: 'Go to Block 7' });
+      b7Btn.addEventListener('click', () => { setActiveCharacter(pk); setBlock(7); });
+
+      const actionsRow = safeEl('div', { className: 'profile-actions' }, filterBtn, b6Btn, b7Btn);
+
+      // Native <details> disclosure for secondary raw paths & voice notes
+      const rawAssetsText = p.assets ? JSON.stringify(p.assets) : '—';
+      const detailsBody = safeEl(
+        'div',
+        { className: 'profile-details-body' },
+        safeEl('div', {}, safeEl('strong', { textContent: 'Audience: ' }), p.audience || '—'),
+        safeEl('div', {}, safeEl('strong', { textContent: 'Voice Style: ' }), p.voice_style || '—'),
+        safeEl('div', { className: 'mono' }, safeEl('strong', { textContent: 'FB Page ID / Asset ID: ' }), `${p.page_id || '—'} / ${p.asset_id || 'not set'}`),
+        safeEl('div', { className: 'mono' }, safeEl('strong', { textContent: '150% Bio Link: ' }), `${p.bio_link || '—'}${p.bio_slug ? ` (${p.bio_slug})` : ''}`),
+        safeEl('div', { className: 'mono' }, safeEl('strong', { textContent: 'Assets: ' }), rawAssetsText)
+      );
+      if (!p.asset_id) {
+        const aidInp = safeEl('input', {
+          type: 'text',
+          className: 'auth-input',
+          style: { margin: '0', flex: '1', fontFamily: 'var(--font-mono)', fontSize: '12px', padding: '6px 8px' },
+          placeholder: 'Paste Facebook Business Suite asset_id...',
+        });
+        const aidSave = safeEl('button', { type: 'button', className: 'btn btn-sm btn-primary', textContent: 'Save & Activate' });
+        aidSave.addEventListener('click', async () => {
+          const aid = aidInp.value.trim();
+          if (!aid) return notify('Enter numeric asset_id first');
+          try {
+            const res = await api('POST', 'api/v1/pages/update', { page_key: pk, asset_id: aid, enabled: true });
+            if (res.result?.ok) {
+              await refreshProfilesOverview(true);
+              notify(`${p.page_name} activated!`);
+            } else {
+              notify(res.result?.error || 'Invalid asset_id');
+            }
+          } catch (err) {
+            if (err.message !== 'AUTH_REQUIRED') notify(`Update error: ${err.message}`);
+          }
+        });
+        detailsBody.appendChild(safeEl('div', { style: { display: 'flex', gap: '6px', marginTop: '4px' } }, aidInp, aidSave));
+      }
+
+      const detailsEl = safeEl(
+        'details',
+        { className: 'profile-details' },
+        safeEl('summary', { textContent: 'Voice Style, Audience & Raw Asset Paths' }),
+        detailsBody
+      );
+
+      const card = safeEl(
+        'article',
+        {
+          className: `profile-card profile-card--${accent}${isMatch ? ' char-card-highlight' : ''}${isDim ? ' char-card-dim' : ''}`,
+          dataset: { charCard: pk },
+        },
+        head,
+        healthBox,
+        capsGrid,
+        safeEl('div', {}, safeEl('p', { className: 'profile-section-label', textContent: 'Locked Ingredients & Assets' }), assetsStrip),
+        safeEl('div', {}, safeEl('p', { className: 'profile-section-label', textContent: `Exclusive Ready Reels (${pReels.length})` }), reelsStrip),
+        actionsRow,
+        detailsEl
+      );
+      grid.appendChild(card);
+    }
+  }
+
+  async function refreshProfilesOverview(silent = true) {
+    if (profilesOverviewInFlight) return;
+    profilesOverviewInFlight = true;
+    try {
+      const data = await api('GET', 'api/v1/profiles/overview');
+      renderProfilesOverview(data);
+      if (!silent) notify('Profiles & Assets refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Profiles Hub error: ${err.message}`);
+    } finally {
+      profilesOverviewInFlight = false;
+    }
+  }
+
+  document.getElementById('b13-btn-refresh')?.addEventListener('click', () => refreshProfilesOverview(false));
+
   // Live polling (pauses when tab is hidden to save mobile battery; faster polling during render jobs)
   function startPolling() {
     stopPolling();
@@ -5034,6 +5700,7 @@
         if (activeBlock === 10) refreshBlock10(true);
         if (activeBlock === 11) refreshBlock11(true);
         if (activeBlock === 12) refreshBlock12(true);
+        if (activeBlock === 13) refreshProfilesOverview(true);
       }
     }, 6000);
   }
@@ -5055,24 +5722,18 @@
       if (activeBlock === 10) refreshBlock10(true);
       if (activeBlock === 11) refreshBlock11(true);
       if (activeBlock === 12) refreshBlock12(true);
+      if (activeBlock === 13) refreshProfilesOverview(true);
       startPolling();
     } else {
       stopPolling();
     }
   });
 
-  refreshRuntime(true, true);
-  refreshSetupWizard(true, true);
-  refreshBlock2(true);
-  refreshBlock3(true);
-  refreshBlock4(true);
-  refreshBlock5(true);
-  refreshBlock6(true);
-  refreshBlock7(true);
-  refreshBlock8(true);
-  refreshBlock9(true);
-  refreshBlock10(true);
-  refreshBlock11(true);
-  refreshBlock12(true);
-  startPolling();
+  function boot() {
+    refreshRuntime(true, true);
+    refreshProfilesOverview(true);
+    refreshActiveBlockNow(true);
+    startPolling();
+  }
+  boot();
 })();

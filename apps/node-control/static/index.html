@@ -71,11 +71,12 @@
           <ul class="node-list">
             <li>
               <button type="button" class="node-btn" aria-current="true">
-                <span class="led" id="rail-led-s20fe" aria-hidden="true"></span>
+                <span class="led" id="rail-led-s20fe" data-role="rail-node-led" aria-hidden="true"></span>
                 <span class="node-meta">
-                  <span class="node-name" id="rail-node-name">Galaxy S20 FE · Sofía</span>
-                  <span class="node-detail" id="rail-node-ip">Connecting...</span>
+                  <span class="node-name" id="rail-node-name" data-role="rail-node-name">Galaxy S20 FE · Sofía</span>
+                  <span class="node-detail" id="rail-node-ip" data-role="rail-node-ip">Connecting...</span>
                 </span>
+                <span class="block-pill" id="rail-node-badge" data-role="rail-node-badge">Live</span>
               </button>
             </li>
             <li data-fleet-extra="1">
@@ -92,9 +93,10 @@
         </div>
 
         <div class="rail-group">
-          <h2 class="rail-section-title">System roadmap (12 blocks)</h2>
+          <h2 class="rail-section-title">System roadmap (13 blocks)</h2>
           <ul class="block-list">
             <li><button type="button" class="block-btn" data-block="0"><span>0. Quick Setup</span><span class="block-pill" id="b0-nav-pill">Wizard</span></button></li>
+            <li><button type="button" class="block-btn" data-block="13"><span>13. Profiles &amp; Assets</span><span class="block-pill" id="b13-nav-pill">Hub</span></button></li>
             <li><button type="button" class="block-btn active" data-block="1"><span>1. Phone Runtime 24/7</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="2"><span>2. Pocket AI &amp; Flow</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="3"><span>3. Messenger DM Closer</span><span class="block-pill">Live</span></button></li>
@@ -122,6 +124,7 @@
       <!-- Quick Block Switcher Bar (1-thumb switching on mobile & desktop) -->
       <nav class="block-strip" aria-label="Active system block">
         <button type="button" class="block-strip-btn" data-block="0">0. Quick Setup</button>
+        <button type="button" class="block-strip-btn" data-block="13">13. Profiles &amp; Assets</button>
         <button type="button" class="block-strip-btn active" data-block="1">1. Runtime 24/7</button>
         <button type="button" class="block-strip-btn" data-block="2">2. Pocket AI &amp; Flow</button>
         <button type="button" class="block-strip-btn" data-block="3">3. DM Closer</button>
@@ -136,14 +139,36 @@
         <button type="button" class="block-strip-btn" data-block="12">12. Flight Log</button>
       </nav>
 
-      <!-- Top Mode Switcher + Live Sync Indicator -->
-      <section class="mode-header" aria-label="Workspace view mode">
+      <!-- Top Mode Switcher + Global Character Filter Bar + Live Sync Indicator -->
+      <section class="mode-header" aria-label="Workspace view mode and character filter">
         <div class="mode-tabs" role="tablist" aria-label="Choose Easy Peek or Full Control">
           <button type="button" role="tab" class="mode-tab" id="tab-peek" aria-selected="true" aria-controls="panel-peek">
             Easy Peek
           </button>
           <button type="button" role="tab" class="mode-tab" id="tab-control" aria-selected="false" aria-controls="panel-control">
             Full Control &amp; Quick Fix
+          </button>
+        </div>
+        <div class="char-bar" id="global-char-bar" role="group" aria-label="Filter by character">
+          <button type="button" class="char-pill active" data-char="all" aria-pressed="true">
+            <span class="char-dot" aria-hidden="true"></span>
+            <span>All</span>
+            <span class="char-count" data-char-count="all">0</span>
+          </button>
+          <button type="button" class="char-pill" data-char="sofia" aria-pressed="false">
+            <span class="char-dot char-dot--sofia" aria-hidden="true"></span>
+            <span>Sofía</span>
+            <span class="char-count" data-char-count="sofia">0</span>
+          </button>
+          <button type="button" class="char-pill" data-char="carlos" aria-pressed="false">
+            <span class="char-dot char-dot--carlos" aria-hidden="true"></span>
+            <span>Carlos</span>
+            <span class="char-count" data-char-count="carlos">0</span>
+          </button>
+          <button type="button" class="char-pill" data-char="lupita" aria-pressed="false">
+            <span class="char-dot char-dot--lupita" aria-hidden="true"></span>
+            <span>Doña Lupita</span>
+            <span class="char-count" data-char-count="lupita">0</span>
           </button>
         </div>
         <div class="sync-meta">
@@ -316,6 +341,47 @@
           </div>
         </section>
       </div><!-- /block-0-view -->
+
+      <!-- BLOCK 13 CONTAINER: Profiles & Assets Hub -->
+      <div id="block-13-view" class="peek-wrap" data-block-view="13" hidden>
+        <section class="peek-hero ok" id="b13-hero">
+          <div class="peek-hero-copy">
+            <span class="status-badge ok" id="b13-hero-badge">
+              <span class="led ok" id="b13-hero-led" style="margin-top:0" aria-hidden="true"></span>
+              <span id="b13-hero-badge-text">Profiles &amp; Assets Hub</span>
+            </span>
+            <h1 class="peek-verdict" id="b13-hero-title">Character Profiles, Assets &amp; Ready Reels</h1>
+            <p class="peek-explain" id="b13-hero-explain">Visual dossier for every persona on this node: locked face + jar ingredients, anti-ban hourly capacity, and ready-to-post 9:16 Reels.</p>
+            <div class="profiles-hero-stats" id="b13-summary-stats">
+              <div class="profiles-hero-stat">
+                <span class="profiles-hero-stat-label">Active Profiles</span>
+                <span class="profiles-hero-stat-val" id="b13-sum-active">—</span>
+              </div>
+              <div class="profiles-hero-stat">
+                <span class="profiles-hero-stat-label">Total Ready Reels</span>
+                <span class="profiles-hero-stat-val" id="b13-sum-reels">—</span>
+              </div>
+              <div class="profiles-hero-stat">
+                <span class="profiles-hero-stat-label">Scheduled</span>
+                <span class="profiles-hero-stat-val" id="b13-sum-scheduled">—</span>
+              </div>
+              <div class="profiles-hero-stat">
+                <span class="profiles-hero-stat-label">DMs Today</span>
+                <span class="profiles-hero-stat-val" id="b13-sum-dms">—</span>
+              </div>
+              <div class="profiles-hero-stat">
+                <span class="profiles-hero-stat-label">C2DMs Today</span>
+                <span class="profiles-hero-stat-val" id="b13-sum-c2dms">—</span>
+              </div>
+            </div>
+          </div>
+          <div class="peek-cta-stack">
+            <button type="button" class="btn btn-primary btn-lg" id="b13-btn-refresh">Refresh Profiles</button>
+          </div>
+        </section>
+
+        <section class="profiles-grid" id="b13-profiles-grid" aria-label="Character profiles and assets"></section>
+      </div><!-- /block-13-view -->
 
       <!-- BLOCK 1 CONTAINER -->
       <div id="block-1-view">
@@ -2123,6 +2189,7 @@
               <div class="tool-body">
                 <label class="field-label" for="b7-reel-select">1. Finished 9:16 Reel (from Block 6 ready_to_post/)</label>
                 <select id="b7-reel-select" class="field-select" style="width:100%"></select>
+                <div class="b7-ready-thumbs" id="b7-ready-thumbs" aria-label="Ready Reels visual picker"></div>
 
                 <div class="field-row" style="flex-wrap:wrap;gap:8px">
                   <label class="field-label" for="b7-caption-text" style="margin:0">2. Facebook Reel Caption (must include #ad · 0 URLs)</label>
@@ -2653,7 +2720,7 @@
                 <span class="state-chip ok" id="b9-lab-grad-chip">0 graduated</span>
               </div>
               <div class="tool-body">
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                <div class="grid-2col">
                   <div>
                     <label class="field-label" for="b9-lab-format">Wild Scenario Archetype</label>
                     <select id="b9-lab-format" class="field-select" style="width:100%">
@@ -2681,7 +2748,7 @@
                   </div>
                   <div id="b9-lab-hook" style="font-size:13px;font-weight:600;margin-top:6px"></div>
                   <div id="b9-lab-visual" style="font-size:12px;color:var(--ink-muted);margin-top:4px"></div>
-                  <div id="b9-lab-why" style="font-size:11.5px;color:var(--accent);margin-top:4px"></div>
+                  <div id="b9-lab-why" style="font-size:12px;color:var(--accent-action);margin-top:4px"></div>
                   <div class="tool-actions" style="margin-top:8px">
                     <button type="button" class="btn btn-primary btn-sm" id="b9-lab-send-flow">Send -> Flow (Lupita + Jar)</button>
                     <button type="button" class="btn btn-sm" id="b9-lab-graduate">Graduate Winner -> Sofía &amp; Carlos</button>
@@ -2949,7 +3016,7 @@
               <div class="tool-body">
                 <div style="display:flex;gap:6px;flex-wrap:wrap" id="b11-blueprint-pills"></div>
 
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
+                <div class="grid-auto-160">
                   <div>
                     <label class="field-label" for="b11-prov-device">Target Device OS</label>
                     <select id="b11-prov-device" class="field-select" style="width:100%">
@@ -3005,7 +3072,7 @@
                 </div>
               </div>
               <form id="b11-register-form" class="tool-body">
-                <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
+                <div class="grid-2-1">
                   <div>
                     <label class="field-label" for="b11-reg-name">Node label *</label>
                     <input id="b11-reg-name" type="text" class="auth-input" style="font-family:var(--font-sans)" required placeholder="e.g. Windows PC #1 · Doña Lupita">
@@ -3020,7 +3087,7 @@
                     </select>
                   </div>
                 </div>
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
+                <div class="grid-auto-160">
                   <div>
                     <label class="field-label" for="b11-reg-page">Facebook Page name *</label>
                     <input id="b11-reg-page" type="text" class="auth-input" style="font-family:var(--font-sans)" required placeholder="Carlos Rutina Real">
@@ -3030,7 +3097,7 @@
                     <input id="b11-reg-key" type="text" class="auth-input" style="font-family:var(--font-mono)" placeholder="carlos">
                   </div>
                 </div>
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
+                <div class="grid-auto-160">
                   <div>
                     <label class="field-label" for="b11-reg-ts">Tailscale IP (port 19840)</label>
                     <input id="b11-reg-ts" type="text" class="auth-input" style="font-family:var(--font-mono)" placeholder="100.x.y.z">
@@ -3262,9 +3329,9 @@
               </div>
 
               <!-- Quick Owner Note Pinning -->
-              <form id="b12-note-form" class="tool-body" style="border-top:1px solid var(--border)">
+              <form id="b12-note-form" class="tool-body" style="border-top:1px solid var(--border-hairline)">
                 <div style="font-weight:600;font-size:13px">Pin Important Note to Black Box (for future AI &amp; human review)</div>
-                <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px">
+                <div class="grid-2-1">
                   <input id="b12-note-title" type="text" class="auth-input" style="font-family:var(--font-sans);margin:0" required placeholder="e.g. Swapped USB charger / Testing new hook angle">
                   <select id="b12-note-block" class="field-select">
                     <option value="0">Global</option>
