@@ -2511,7 +2511,11 @@
             <div class="peek-cta-stack">
               <button type="button" class="btn btn-danger btn-lg" id="b9-peek-ap-toggle">Pause Full Autopilot</button>
               <button type="button" class="btn" id="b9-peek-gen-brief">Generate A/B Brief ($0)</button>
-              <button type="button" class="btn btn-sm" id="b9-peek-open-control">Caps &amp; Activity Feed</button>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm" id="b9-btn-mine-obj">Mine Objections</button>
+                <button type="button" class="btn btn-sm" id="b9-btn-clone-win">Clone Winners</button>
+                <button type="button" class="btn btn-sm" id="b9-peek-open-control">Caps &amp; Activity Feed</button>
+              </div>
             </div>
           </section>
 
@@ -2626,18 +2630,36 @@
                 <label class="field-label" style="margin:0;display:flex;align-items:center;gap:6px">
                   Max Reels/day
                   <select id="b9-ap-max-reels" class="field-select">
-                    <option value="1" selected>1 Reel / day (Safe)</option>
+                    <option value="0" selected>Auto Fleet Sum (9-11/day)</option>
+                    <option value="1">1 Reel / day</option>
                     <option value="2">2 Reels / day</option>
-                    <option value="3">3 Reels / day (Max)</option>
+                    <option value="3">3 Reels / day</option>
+                    <option value="6">6 Reels / day</option>
+                    <option value="9">9 Reels / day</option>
+                    <option value="11">11 Reels / day</option>
+                    <option value="14">14 Reels / day</option>
                   </select>
                 </label>
                 <label class="field-label" style="margin:0;display:flex;align-items:center;gap:6px">
                   Max Flow Credits/day
                   <select id="b9-ap-max-cr" class="field-select">
-                    <option value="24" selected>24 cr / day (1 clip)</option>
-                    <option value="48">48 cr / day (2 clips)</option>
-                    <option value="72">72 cr / day (3 clips)</option>
-                    <option value="96">96 cr / day (4 clips)</option>
+                    <option value="0" selected>Uncapped ROI (500 cr floor)</option>
+                    <option value="24">24 cr / day</option>
+                    <option value="48">48 cr / day</option>
+                    <option value="72">72 cr / day (3 takes)</option>
+                    <option value="144">144 cr / day</option>
+                    <option value="216">216 cr / day</option>
+                    <option value="648">648 cr / day</option>
+                    <option value="3000">3000 cr / day</option>
+                  </select>
+                </label>
+                <label class="field-label" style="margin:0;display:flex;align-items:center;gap:6px">
+                  Best-of-N Takes
+                  <select id="b9-ap-takes" class="field-select">
+                    <option value="1">1 Take</option>
+                    <option value="2">2 Takes</option>
+                    <option value="3" selected>3 Takes (Best-of-3)</option>
+                    <option value="4">4 Takes (Max)</option>
                   </select>
                 </label>
                 <label class="field-label" style="margin:0;display:flex;align-items:center;gap:6px">
@@ -2647,7 +2669,24 @@
                     <option value="ready_only">Save to Ready Queue Only</option>
                   </select>
                 </label>
+                <label class="inline-switch" style="margin:0">
+                  <input type="checkbox" switch id="b9-ap-night-factory" checked>
+                  <span>Night Factory</span>
+                </label>
+                <label class="inline-switch" style="margin:0">
+                  <input type="checkbox" switch id="b9-ap-smart-ready" checked>
+                  <span>Smart Ready-First (0 cr)</span>
+                </label>
               </div>
+              <div id="b9-roi-badges" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <span class="state-chip ok" id="b9-chip-tournament">Best-of-3 Tournament</span>
+                <span class="state-chip" id="b9-chip-night">Night Factory (07:00–13:00 MA)</span>
+                <span class="state-chip ok" id="b9-chip-credits">Uncapped ROI Credits (500 cr floor)</span>
+                <button type="button" class="btn btn-sm" id="b9-ctrl-mine-obj">Mine Objections</button>
+                <button type="button" class="btn btn-sm" id="b9-ctrl-clone-win">Clone Winners ($0)</button>
+              </div>
+              <div id="b9-objections-strip" class="dna-obj-list" hidden></div>
+              <div id="b9-clone-results" class="dna-obj-list" hidden></div>
               <ul class="log-list" id="b9-ctrl-feed-list"></ul>
             </div>
           </section>
@@ -2947,6 +2986,7 @@
               </div>
               <div class="tool-body">
                 <div class="dna-bars" id="b10-rate-bars"></div>
+                <div class="dna-obj-list" id="b10-page-quotas" hidden style="margin-top:10px"></div>
               </div>
             </section>
           </div>

@@ -343,11 +343,11 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertNotIn("http", pub_p)
         self.assertIn("https://linktw.in/lpsneg", c2_p)
 
-        # SQLite C2DM (6/hr) & Public Comment (15/hr) rate caps
+        # SQLite C2DM (Sofía risk-calibrated 7/hr) & Public Comment (18/hr) rate caps
         db_p = Path(self.tmp.name) / "b4_rates.db"
         conn = block3_closer.init_db(db_p)
         now = time.time()
-        for idx in range(6):
+        for idx in range(7):
             conn.execute(
                 "INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,1)",
                 (now - idx * 60, "c2dm", "1538603465993151", f"Buyer {idx}", "Hola"),
@@ -355,7 +355,7 @@ class TestNodeControlBlock1(unittest.TestCase):
         conn.commit()
         conn.close()
         rates = block4_comments.get_comment_rates(db_p)
-        self.assertEqual(rates["c2dm"]["hr_count"], 6)
+        self.assertEqual(rates["c2dm"]["hr_count"], 7)
         self.assertFalse(rates["c2dm"]["allowed"])
         self.assertTrue(rates["public_comment"]["allowed"])
 
@@ -642,13 +642,13 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertIn("Costco", parsed["arm_a_hook"])
         self.assertIn("Walmart", parsed["arm_b_hook"])
 
-        # Autopilot user-editable caps & fail-closed budget enforcement
+        # Autopilot user-editable ROI caps & fail-closed budget enforcement
         ap_cfg = block9_strategist.save_autopilot_config(
-            {"enabled": True, "max_reels_per_day": 9, "max_credits_per_day": 500, "auto_publish_mode": "schedule_prime"},
+            {"enabled": True, "max_reels_per_day": 20, "max_credits_per_day": 5000, "auto_publish_mode": "schedule_prime"},
             cfg_file=tmp / "ap.json",
         )
-        self.assertEqual(ap_cfg["max_reels_per_day"], 3)     # clamped safe max 3
-        self.assertEqual(ap_cfg["max_credits_per_day"], 120) # clamped safe max 120
+        self.assertEqual(ap_cfg["max_reels_per_day"], 14)       # fleet anti-ban ceiling 14
+        self.assertEqual(ap_cfg["max_credits_per_day"], 3000)   # explicit override ceiling 3000 (0 = uncapped)
 
         ok1, _ = block9_strategist.can_run_autopilot_now(
             {"max_reels_per_day": 1, "max_credits_per_day": 24},

@@ -38,6 +38,8 @@ ROOTATION_DIR = node_platform.rootation_dir()
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
 GENERATED_DIR = ROOTATION_DIR / "generated"
 READY_DIR = ROOTATION_DIR / "ready_to_post"
+ARCHIVE_DIR = ROOTATION_DIR / "archive_reels"
+DISCARDED_TAKES_DIR = ROOTATION_DIR / "discarded_takes"
 ASSETS_DIR = ROOTATION_DIR / "assets"
 DOWNLOADS_DIR = node_platform.downloads_dir()
 CAP_PY = ROOTATION_DIR / "scripts" / "render_captions_py.py"
@@ -304,20 +306,29 @@ def ensure_thumbnail(video_path: Path) -> Path | None:
         return None
 
 
+def _is_hidden_or_appledouble(name: str) -> bool:
+    return not name or name.startswith(".") or name.startswith("._")
+
+
 def list_source_clips() -> dict[str, list[dict[str, Any]]]:
     """List available Hook clips (Flow downloads + generated) and 4K product B-roll clips on phone."""
     hooks: list[dict[str, Any]] = []
     broll: list[dict[str, Any]] = []
 
     if GENERATED_DIR.exists():
-        for p in sorted(GENERATED_DIR.glob("*.mp4"), key=lambda x: x.stat().st_mtime, reverse=True)[:12]:
+        gen_files = [p for p in GENERATED_DIR.glob("*.mp4") if not _is_hidden_or_appledouble(p.name)]
+        for p in sorted(gen_files, key=lambda x: x.stat().st_mtime, reverse=True)[:12]:
             info = probe_media(p)
             info["source"] = "generated"
             hooks.append(info)
 
     if DOWNLOADS_DIR.exists():
         # Include recent Google Flow & wellness MP4s downloaded on Android Chrome
-        cands = sorted(DOWNLOADS_DIR.glob("*.mp4"), key=lambda x: x.stat().st_mtime, reverse=True)
+        cands = sorted(
+            [p for p in DOWNLOADS_DIR.glob("*.mp4") if not _is_hidden_or_appledouble(p.name)],
+            key=lambda x: x.stat().st_mtime,
+            reverse=True,
+        )
         matched = [
             p for p in cands
             if any(k in p.name.lower() for k in ("woman", "woman_holding", "man_holding", "gummy", "berberin", "sofia", "carlos", "lupita", "abuela", "flow", "rootation", "reel", "exp"))
@@ -328,7 +339,11 @@ def list_source_clips() -> dict[str, list[dict[str, Any]]]:
             hooks.append(info)
 
     if ASSETS_DIR.exists():
-        for p in sorted(list(ASSETS_DIR.glob("*.MOV")) + list(ASSETS_DIR.glob("*.mov")) + list(ASSETS_DIR.glob("*.mp4"))):
+        asset_files = [
+            p for p in (list(ASSETS_DIR.glob("*.MOV")) + list(ASSETS_DIR.glob("*.mov")) + list(ASSETS_DIR.glob("*.mp4")))
+            if not _is_hidden_or_appledouble(p.name)
+        ]
+        for p in sorted(asset_files):
             info = probe_media(p)
             info["source"] = "jar_broll"
             broll.append(info)
@@ -337,15 +352,57 @@ def list_source_clips() -> dict[str, list[dict[str, Any]]]:
     return {"hooks": hooks[:15], "broll": broll[:12]}
 
 
+def _load_ready_status_maps() -> tuple[set[str], dict[str, str]]:
+    """Return (published_filenames, active_scheduled_filename -> human_time) safely without hard circular deps."""
+    published: set[str] = set()
+    scheduled: dict[str, str] = {}
+    try:
+        import block7_publisher  # lazy import to avoid circular import on module load
+        get_pub_fn = getattr(block7_publisher, "get_published_filenames", None)
+        if callable(get_pub_fn):
+            published = {str(x) for x in (get_pub_fn() or set()) if x}
+        else:
+            conn = block7_publisher.init_publish_db()
+            try:
+                rows = conn.execute("SELECT DISTINCT filename FROM published_reels WHERE verified=1").fetchall()
+                published = {str(r[0]) for r in rows if r and r[0]}
+            finally:
+                conn.close()
+        for it in block7_publisher.load_schedule() or []:
+            if isinstance(it, dict) and it.get("status") == "scheduled":
+                fn = str(it.get("filename") or "").strip()
+                if fn and fn not in scheduled:
+                    scheduled[fn] = str(it.get("scheduled_human") or "")
+    except Exception:
+        pass
+    return published, scheduled
+
+
 def list_ready_reels() -> list[dict[str, Any]]:
     """List all finished 9:16 Reels in ~/rootation/ready_to_post/ ready for Block 7 publishing."""
     reels: list[dict[str, Any]] = []
     if not READY_DIR.exists():
         return reels
-    for p in sorted(READY_DIR.glob("*.mp4"), key=lambda x: x.stat().st_mtime, reverse=True)[:24]:
+    import pages_registry
+    published, scheduled = _load_ready_status_maps()
+    cands = [p for p in READY_DIR.glob("*.mp4") if not _is_hidden_or_appledouble(p.name)]
+    for p in sorted(cands, key=lambda x: x.stat().st_mtime, reverse=True)[:36]:
         info = probe_media(p)
         qa = evaluate_reel_qa(info)
         info["qa"] = qa
+        info["page_key"] = pages_registry.infer_page_key_from_filename(p.name)
+        if p.name in published:
+            info["status_badge"] = "LIVE"
+            info["scheduled_human"] = ""
+            info["scheduled_for"] = ""
+        elif p.name in scheduled:
+            info["status_badge"] = "SCHEDULED"
+            info["scheduled_human"] = scheduled[p.name]
+            info["scheduled_for"] = scheduled[p.name]
+        else:
+            info["status_badge"] = "READY"
+            info["scheduled_human"] = ""
+            info["scheduled_for"] = ""
         reels.append(info)
     return reels
 
@@ -353,7 +410,7 @@ def list_ready_reels() -> list[dict[str, Any]]:
 def resolve_safe_media_path(filename: str, folder: str = "ready") -> Path | None:
     """Strictly validate filename against allowed phone media directories (zero path traversal)."""
     clean = Path(filename or "").name
-    if not clean or clean != filename or clean.startswith("."):
+    if not clean or clean != filename or _is_hidden_or_appledouble(clean):
         return None
     base = READY_DIR if folder == "ready" else (GENERATED_DIR if folder == "generated" else (ASSETS_DIR if folder == "assets" else DOWNLOADS_DIR))
     cand = (base / clean).resolve()
@@ -362,6 +419,260 @@ def resolve_safe_media_path(filename: str, folder: str = "ready") -> Path | None
     except ValueError:
         return None
     return cand if cand.exists() and cand.is_file() else None
+
+
+def archive_ready_reel(filename: str, reason: str = "") -> dict[str, Any]:
+    """Safely move a finished Reel from ready_to_post/ to archive_reels/ and log the reason."""
+    src = resolve_safe_media_path(filename, "ready")
+    if not src:
+        return {
+            "ok": False,
+            "archived": False,
+            "filename": str(filename or ""),
+            "reason": (reason or "").strip()[:200],
+            "error": f"Reel file '{filename}' not found in ready_to_post/",
+        }
+    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    dest = ARCHIVE_DIR / src.name
+    if dest.exists():
+        dest = ARCHIVE_DIR / f"{src.stem}_{int(time.time())}{src.suffix}"
+    shutil.move(str(src), str(dest))
+
+    log_path = DATA_DIR / "block6_archive_log.json"
+    entries: list[dict[str, Any]] = []
+    try:
+        if log_path.exists():
+            raw = json.loads(log_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(raw, list):
+                entries = raw
+    except Exception:
+        entries = []
+    rec = {
+        "ts": time.time(),
+        "time": time.strftime("%m-%d %H:%M", time.localtime()),
+        "filename": src.name,
+        "file": src.name,
+        "archived_name": dest.name,
+        "reason": (reason or "Archived from dashboard").strip()[:200],
+        "archived_path": str(dest),
+    }
+    entries.insert(0, rec)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = log_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entries[:200], indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(log_path)
+    return {
+        "ok": True,
+        "archived": True,
+        "filename": src.name,
+        "file": src.name,
+        "archived_to": str(dest),
+        "reason": rec["reason"],
+        "entry": rec,
+    }
+
+
+def score_video_candidate_qa(
+    video_path: Path,
+    *,
+    page_key: str = "",
+    hook_text: str = "",
+    use_ai: bool = True,
+) -> dict[str, Any]:
+    """
+    Score a candidate Flow/Factory MP4 on 0..100 for Best-of-N Tournament selection:
+      - Technical + Keyframe Vision score (0..55): 9:16 vertical, duration >= 5.0s, audio stream,
+        size > 400KB, and up to 3 ffmpeg keyframes checked via Pillow ImageStat for blank/black/frozen frames.
+      - Compliance & $0 Pocket AI gate (0..45): zero medical/DM violations + optional :19830 critique
+        (8s timeout, graceful 35/45 fallback when offline or in unit tests).
+    """
+    vp = Path(video_path)
+    info = probe_media(vp)
+    reasons: list[str] = []
+
+    w = int(info.get("width") or 0)
+    h = int(info.get("height") or 0)
+    dur = float(info.get("duration_sec") or 0.0)
+    has_audio = bool(info.get("has_audio"))
+    is_9_16 = bool(info.get("is_9_16")) or (w > 0 and h > w and abs((w / max(1, h)) - (9 / 16)) < 0.08)
+    try:
+        size_bytes = vp.stat().st_size if vp.exists() else 0
+    except OSError:
+        size_bytes = 0
+    if size_bytes == 0 and float(info.get("size_mb") or 0.0) > 0:
+        size_bytes = int(float(info["size_mb"]) * 1024 * 1024)
+    size_ok = size_bytes > 400 * 1024
+
+    struct_score = 0
+    if is_9_16:
+        struct_score += 12 if (w >= 720 and h >= 1280) else 10
+    else:
+        reasons.append(f"Not 9:16 vertical ({w}x{h})")
+
+    if 7.0 <= dur <= 45.0:
+        struct_score += 12
+    elif 5.0 <= dur < 7.0:
+        struct_score += 9
+        reasons.append(f"Short duration ({dur:.1f}s)")
+    else:
+        reasons.append(f"Duration invalid ({dur:.1f}s < 5.0s)" if dur < 5.0 else f"Duration too long ({dur:.1f}s)")
+
+    if has_audio:
+        struct_score += 6
+    else:
+        reasons.append("Missing audio stream")
+
+    if size_ok:
+        struct_score += 5
+    else:
+        reasons.append(f"File size <= 400KB ({round(size_bytes / 1024, 1)} KB)")
+
+    # Keyframe luminance / contrast / non-frozen variance (0..20)
+    visual_score = 0
+    extracted_frames = 0
+    blank_or_frozen = False
+    frame_metrics: list[dict[str, float]] = []
+    if vp.exists() and dur > 0 and FFMPEG and Path(FFMPEG).exists():
+        try:
+            with tempfile.TemporaryDirectory(prefix="b6_qa_") as td:
+                stamps = [
+                    min(0.8, max(0.1, dur * 0.2)),
+                    round(dur * 0.5, 2),
+                    round(max(1.0, dur - 1.0), 2),
+                ]
+                # Keep timestamps strictly inside video duration and deduplicated
+                clean_stamps: list[float] = []
+                for ts_sec in stamps:
+                    clamped = round(max(0.05, min(max(0.05, dur - 0.1), ts_sec)), 2)
+                    if not clean_stamps or abs(clamped - clean_stamps[-1]) >= 0.25:
+                        clean_stamps.append(clamped)
+
+                grays: list[Any] = []
+                variances: list[float] = []
+                bad_frames = 0
+                for idx, ts_sec in enumerate(clean_stamps[:3]):
+                    jpg = Path(td) / f"kf_{idx}.jpg"
+                    p_kf = subprocess.run(
+                        [FFMPEG, "-y", "-ss", f"{ts_sec:.2f}", "-i", str(vp), "-vframes", "1", "-q:v", "4", str(jpg)],
+                        capture_output=True, timeout=10,
+                    )
+                    if p_kf.returncode == 0 and jpg.exists() and jpg.stat().st_size > 400:
+                        extracted_frames += 1
+                        try:
+                            from PIL import Image, ImageChops, ImageStat
+                            with Image.open(jpg) as im:
+                                gray = im.convert("L")
+                                st = ImageStat.Stat(gray)
+                                mean_luma = round(float(st.mean[0]), 2)
+                                std_luma = round(float(st.stddev[0]), 2)
+                                frame_metrics.append({"t": ts_sec, "mean": mean_luma, "std": std_luma})
+                                if mean_luma < 12.0 or mean_luma > 248.0 or std_luma < 10.0:
+                                    bad_frames += 1
+                                variances.append(std_luma)
+                                grays.append(gray.resize((90, 160)))
+                        except Exception:
+                            variances.append(30.0)
+
+                frozen = False
+                if len(grays) >= 2:
+                    diffs: list[float] = []
+                    try:
+                        from PIL import ImageStat
+                        for i in range(len(grays) - 1):
+                            d_stat = ImageStat.Stat(ImageChops.difference(grays[i], grays[i + 1]))
+                            diffs.append(float(d_stat.mean[0]))
+                        if diffs and max(diffs) < 1.5:
+                            frozen = True
+                    except Exception:
+                        pass
+
+                if extracted_frames > 0:
+                    if bad_frames >= extracted_frames or frozen:
+                        blank_or_frozen = True
+                        visual_score = 3
+                        reasons.append("Frozen keyframes detected" if frozen else "Blank/black keyframes detected")
+                    else:
+                        avg_std = sum(variances) / max(1, len(variances))
+                        visual_score = min(20, max(10, int(round(min(avg_std, 60.0) / 3.0))))
+        except Exception:
+            pass
+
+    if extracted_frames == 0:
+        # Fallback when ffmpeg/Pillow is unavailable (e.g. unit tests)
+        visual_score = 14 if (info.get("ok") and size_ok) else (8 if info.get("ok") else 0)
+
+    technical_score = max(0, min(55, struct_score + visual_score))
+    tech_ok = bool(info.get("ok") and is_9_16 and dur >= 5.0 and has_audio and size_ok and not blank_or_frozen)
+
+    # Compliance & $0 Pocket AI gate (0..45, graceful heuristic fallback 35/45)
+    ai_score = 0
+    hook_clean = (hook_text or "").strip()
+    med_hit = bool(FORBIDDEN_MEDICAL_RE.search(hook_clean)) if hook_clean else False
+    dm_hit = bool(FORBIDDEN_DM_CTA_RE.search(hook_clean)) if hook_clean else False
+    if med_hit:
+        reasons.append("Blocked medical claim in hook")
+    elif dm_hit:
+        reasons.append("Blocked DM CTA in hook")
+    else:
+        ai_score = 35 if tech_ok else 22
+        if use_ai and os.environ.get("NODE_CONTROL_DISABLE_POCKET_AI", "") != "1":
+            try:
+                import urllib.request
+                ai_url = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
+                prompt = (
+                    f"Evaluate this 9:16 Reel candidate ({page_key or 'sofia'}, {w}x{h}, {dur:.1f}s, audio={has_audio}, "
+                    f"keyframes={extracted_frames}, frame_stats={frame_metrics[:3]}, hook='{hook_clean[:120]}') "
+                    "on visual/conversion readiness from 0 to 45.\n"
+                    "Reply strictly: SCORE: <int 0-45> | REASON: <short>"
+                )
+                req = urllib.request.Request(
+                    f"{ai_url}/generate",
+                    data=json.dumps({"prompt": prompt, "max_tokens": 60}).encode("utf-8"),
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=8.0) as resp:
+                    adata = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if isinstance(adata, dict) and adata.get("ok"):
+                    txt = str(adata.get("text") or "")
+                    m_sc = re.search(r"SCORE\s*:\s*(\d{1,2})", txt, re.I)
+                    if m_sc:
+                        ai_score = max(0, min(45, int(m_sc.group(1))))
+                    m_rs = re.search(r"REASON\s*:\s*(.+)", txt, re.I)
+                    if m_rs:
+                        reasons.append(m_rs.group(1).strip()[:120])
+            except Exception:
+                pass
+
+    total_score = max(0, min(100, technical_score + ai_score))
+    passed = bool(total_score >= 60 and tech_ok and not med_hit and not dm_hit)
+    if passed and not reasons:
+        reasons.append(f"QA PASS ({total_score}/100)")
+    return {
+        "ok": bool(info.get("ok")),
+        "file": vp.name,
+        "score": total_score,
+        "passed": passed,
+        "reasons": reasons,
+        "technical": {
+            "score": technical_score,
+            "struct_score": struct_score,
+            "visual_score": visual_score,
+            "ai_score": ai_score,
+            "tech_ok": tech_ok,
+            "technical_ok": tech_ok,
+            "is_9_16": is_9_16,
+            "width": w,
+            "height": h,
+            "duration_sec": dur,
+            "has_audio": has_audio,
+            "size_bytes": size_bytes,
+            "size_ok": size_ok,
+            "blank_or_frozen": blank_or_frozen,
+            "keyframes_checked": extracted_frames,
+            "keyframes": frame_metrics,
+        },
+    }
 
 
 def inspect_ready_reel(filename: str) -> dict[str, Any]:
@@ -414,6 +725,8 @@ def _resolve_source_path(raw_path: str) -> Path | None:
     if not raw_path:
         return None
     p = Path(raw_path).resolve()
+    if _is_hidden_or_appledouble(p.name):
+        return None
     allowed_roots = [d.resolve() for d in (GENERATED_DIR, READY_DIR, ASSETS_DIR, DOWNLOADS_DIR) if d.exists()]
     for root in allowed_roots:
         try:

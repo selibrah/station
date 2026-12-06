@@ -345,26 +345,12 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
         bio_link = str(pg.get("bio_link") or "").strip()
         bio_slug = block5_links.extract_slug(bio_link)
         bio_clicks = int(bio_click_map.get(bio_slug, 0)) if bio_slug else 0
-        daily_reel_cap = int(pg.get("daily_reel_cap") or 2)
 
         persona_path = resolve_profile_asset(pk, "persona")
         dedicated_avatar = _find_dedicated_avatar(pk)
         avatar_path = dedicated_avatar or persona_path
         cover_path = resolve_profile_asset(pk, "cover")
         cta_master_path = find_cta_master(pk)
-
-        if asset_id:
-            if asset_id not in dm_cache:
-                dm_cache[asset_id] = block3_closer.get_rate_stats("direct_dm", asset_id=asset_id)
-            if asset_id not in c2dm_cache:
-                c2dm_cache[asset_id] = block4_comments.get_comment_rates(asset_id=asset_id)
-            dm_stats = dm_cache[asset_id]
-            c2_stats = c2dm_cache[asset_id].get("c2dm") or {}
-            pub_cm_stats = c2dm_cache[asset_id].get("public_comment") or {}
-        else:
-            dm_stats = {"hr_count": 0, "max_hr": 12, "day_count": 0, "max_day": 100}
-            c2_stats = {"hr_count": 0, "max_hr": 6, "day_count": 0, "max_day": 60}
-            pub_cm_stats = {"hr_count": 0, "max_hr": 15, "day_count": 0, "max_day": 120}
 
         # Per-page Meta 28d Insights (with Day-1 real-time Amazon Lens fallback) + Lens attribution
         pm = meta_by_page.get(pk) or ({} if meta_by_page else (meta_cache if pk == "sofia" else {}))
@@ -379,6 +365,24 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
             p_views = p_meta_views
             p_views_raw = str(pm.get("views_raw") or "0")
             p_views_source = "meta_28d"
+
+        eff_lim = pages_registry.get_effective_page_limits(
+            pk, views_total=p_views, now_ts=now, pages_file=pages_file
+        )
+        daily_reel_cap = int(eff_lim["daily_reel_cap"])
+
+        if asset_id:
+            if asset_id not in dm_cache:
+                dm_cache[asset_id] = block3_closer.get_rate_stats("direct_dm", asset_id=asset_id)
+            if asset_id not in c2dm_cache:
+                c2dm_cache[asset_id] = block4_comments.get_comment_rates(asset_id=asset_id)
+            dm_stats = dm_cache[asset_id]
+            c2_stats = c2dm_cache[asset_id].get("c2dm") or {}
+            pub_cm_stats = c2dm_cache[asset_id].get("public_comment") or {}
+        else:
+            dm_stats = {"hr_count": 0, "max_hr": eff_lim["dm_hr_cap"], "day_count": 0, "max_day": eff_lim["dm_day_cap"]}
+            c2_stats = {"hr_count": 0, "max_hr": eff_lim["c2dm_hr_cap"], "day_count": 0, "max_day": eff_lim["c2dm_day_cap"]}
+            pub_cm_stats = {"hr_count": 0, "max_hr": eff_lim["public_hr_cap"], "day_count": 0, "max_day": eff_lim["public_day_cap"]}
         lens_sales = 0.0
         lens_orders = 0
         lens_atc = 0
@@ -463,6 +467,28 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
             "bio_link": bio_link,
             "bio_slug": bio_slug,
             "daily_reel_cap": daily_reel_cap,
+            "limits": {
+                "daily_reel_cap": eff_lim["daily_reel_cap"],
+                "takes_per_reel": eff_lim["takes_per_reel"],
+                "dm_hr_cap": eff_lim["dm_hr_cap"],
+                "dm_day_cap": eff_lim["dm_day_cap"],
+                "c2dm_hr_cap": eff_lim["c2dm_hr_cap"],
+                "c2dm_day_cap": eff_lim["c2dm_day_cap"],
+                "public_hr_cap": eff_lim["public_hr_cap"],
+                "public_day_cap": eff_lim["public_day_cap"],
+                "daily_credit_cap": eff_lim["daily_credit_cap"],
+                "auto_ramp_enabled": eff_lim["auto_ramp_enabled"],
+                "ramp_stage": eff_lim["ramp_stage"],
+                "ramp_label": eff_lim["ramp_label"],
+            },
+            "quotas": {
+                "effective_limits": eff_lim,
+                "ramp_stage": eff_lim["ramp_stage"],
+                "ramp_label": eff_lim["ramp_label"],
+                "reels_today": pub_day,
+                "reels_cap": daily_reel_cap,
+                "takes_per_reel": eff_lim["takes_per_reel"],
+            },
             "accent": ACCENT_MAP.get(pk, "sofia"),
             "avatar_url": f"api/v1/profiles/asset?key={pk}&kind=avatar" if avatar_path is not None else "",
             "persona_url": f"api/v1/profiles/asset?key={pk}&kind=persona" if persona_path is not None else "",

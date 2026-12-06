@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import sqlite3
 import threading
 import time
 import urllib.request
@@ -75,14 +77,27 @@ CRAZY_LAB_ARCHETYPES: list[dict[str, str]] = [
 ]
 
 FLOW_CLIP_COST = 24
+FLOW_HARD_FLOOR = 500
+NIGHT_FACTORY_POLL_SEC = 900
+
 DEFAULT_AUTOPILOT_CFG: dict[str, Any] = {
     "enabled": True,
-    "max_reels_per_day": 1,
-    "max_credits_per_day": 24,
+    "max_reels_per_day": 0,          # 0 = auto-sum of active pages' effective daily_reel_cap
+    "max_credits_per_day": 0,        # 0 = UNCAPPED / ROI-governed (guarded by FLOW_HARD_FLOOR = 500)
+    "takes_per_reel": 3,             # Best-of-N Creative Tournament (clamped 1..4)
+    "night_factory_enabled": True,   # 01:00-07:00 America/New_York = 07:00-13:00 Morocco (900s turbo poll)
+    "smart_ready_first": True,       # Schedule matching READY PASS reel at 0 cr before Flow generation
     "auto_publish_mode": "schedule_prime",  # 'schedule_prime' | 'ready_only'
     "check_interval_sec": 3600,
     "broll_sec": 3.5,
 }
+
+TOURNAMENT_CAMERA_CUES: tuple[str, ...] = (
+    "Camera cue: intimate close-up with warm direct eye contact holding the burgundy Rootation jar clearly beside face.",
+    "Camera cue: dynamic waist-up mid-shot holding the burgundy Rootation jar upright clearly in foreground with natural hand gesture.",
+    "Camera cue: authentic US home kitchen table angle with natural daylight and the burgundy Rootation jar prominent in hand.",
+    "Camera cue: candid morning kitchen counter framing with crisp label visibility on the burgundy Rootation jar.",
+)
 
 _AP_LOCK = threading.Lock()
 _AP_STATE: dict[str, Any] = {
@@ -385,6 +400,12 @@ def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = No
     wins_txt = ", ".join(f"{g['gene_key']}={g['gene_value']}" for g in strat["genes"]["winning"][:6])
     kills_txt = ", ".join(f"{g['gene_key']}={g['gene_value']}" for g in strat["genes"]["blacklisted"][:6])
     top_obj = (dna.get("top_objections") or [{}])[0].get("label", "Asking price / how to order on Amazon US") if dna.get("top_objections") else "Asking price / Amazon US"
+    mined = mine_live_objections(limit=5)
+    top3_live = [c for c in (mined.get("top_objections") or []) if int(c.get("count") or 0) > 0][:3]
+    live_obj_txt = "; ".join(
+        f"{c['label']} ({c['count']}x, ex: \"{c['examples'][0][:70]}\")" if c.get("examples") else f"{c['label']} ({c['count']}x)"
+        for c in top3_live
+    ) or top_obj
 
     persona_visual_cue = (
         "50yo US Hispanic man with salt-and-pepper beard in navy henley"
@@ -397,6 +418,7 @@ def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = No
         f"LIVE FUNNEL: {funnel['views']:,} views, {funnel.get('hold_3s_pct')}% 3s hold, {funnel.get('us_pct')}% US clicks, {funnel['atc']} ATC, {funnel['orders']} orders (${funnel['sales_usd']:.2f}).\n"
         f"TIGHTEST BOTTLENECK: {bneck['label']} — {bneck['action']}\n"
         f"TOP REAL CLIENTELE DNA OBJECTION: {top_obj}\n"
+        f"TOP 3 LIVE BUYER OBJECTIONS TO ANSWER: {live_obj_txt}\n"
         f"PROVEN WINNING GENES TO KEEP: {wins_txt}\n"
         f"BLACKLISTED ANTI-PATTERNS (STRICTLY FORBIDDEN): {kills_txt}\n\n"
         "Design ONE high-leverage A/B Reel Hook Experiment (Arm A vs Arm B) in this EXACT 6-line format:\n"
@@ -447,18 +469,57 @@ def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = No
     return brief
 
 
+def _get_effective_page_limits(page_key: str) -> dict[str, Any]:
+    pk = (page_key or "sofia").strip().lower()
+    fn = getattr(pages_registry, "get_effective_page_limits", None)
+    if callable(fn):
+        try:
+            res = fn(pk)
+            if isinstance(res, dict) and "daily_reel_cap" in res:
+                return res
+        except Exception:
+            pass
+    pg = pages_registry.get_page(pk)
+    default_cap = 4 if pk == "sofia" else (3 if pk == "carlos" else 2)
+    return {
+        "daily_reel_cap": max(1, int(pg.get("daily_reel_cap") or default_cap)),
+        "daily_credit_cap": int(pg.get("daily_credit_cap") or 0),
+        "takes_per_reel": max(1, min(4, int(pg.get("takes_per_reel") or 3))),
+        "ramp_stage": 1,
+        "ramp_label": "Warmup D1-4 -> 4/day" if pk == "lupita" else "Full",
+        "prime_slots_utc": [],
+    }
+
+
+def _get_effective_fleet_reel_cap(cfg: dict[str, Any] | None = None) -> int:
+    c = cfg or load_autopilot_config()
+    explicit = int(c.get("max_reels_per_day") or 0)
+    if explicit > 0:
+        return explicit
+    total = 0
+    for pg in pages_registry.get_active_pages():
+        pk = str(pg.get("page_key") or "sofia").strip().lower()
+        total += max(1, int(_get_effective_page_limits(pk).get("daily_reel_cap") or pg.get("daily_reel_cap") or 1))
+    return max(1, total)
+
+
 def load_autopilot_config(cfg_file: Path | None = None) -> dict[str, Any]:
     cfg = dict(DEFAULT_AUTOPILOT_CFG)
     raw = _read_json(cfg_file or AUTOPILOT_CFG_FILE, {})
     if isinstance(raw, dict):
         cfg.update(raw)
     cfg["enabled"] = bool(cfg.get("enabled", True))
-    cfg["max_reels_per_day"] = max(1, min(3, int(cfg.get("max_reels_per_day", 1))))
-    cfg["max_credits_per_day"] = max(FLOW_CLIP_COST, min(120, int(cfg.get("max_credits_per_day", 24))))
+    raw_reels = int(cfg.get("max_reels_per_day", 0) or 0)
+    cfg["max_reels_per_day"] = 0 if raw_reels <= 0 else max(1, min(14, raw_reels))
+    raw_cr = int(cfg.get("max_credits_per_day", 0) or 0)
+    cfg["max_credits_per_day"] = 0 if raw_cr <= 0 else max(FLOW_CLIP_COST, min(3000, raw_cr))
+    cfg["takes_per_reel"] = max(1, min(4, int(cfg.get("takes_per_reel", 3) or 3)))
+    cfg["night_factory_enabled"] = bool(cfg.get("night_factory_enabled", True))
+    cfg["smart_ready_first"] = bool(cfg.get("smart_ready_first", True))
     mode = str(cfg.get("auto_publish_mode") or "schedule_prime")
     cfg["auto_publish_mode"] = mode if mode in ("schedule_prime", "ready_only") else "schedule_prime"
-    cfg["check_interval_sec"] = max(1800, min(21600, int(cfg.get("check_interval_sec", 3600))))
-    cfg["broll_sec"] = max(2.5, min(5.0, float(cfg.get("broll_sec", 3.5))))
+    cfg["check_interval_sec"] = max(900, min(21600, int(cfg.get("check_interval_sec", 3600) or 3600)))
+    cfg["broll_sec"] = max(2.5, min(5.0, float(cfg.get("broll_sec", 3.5) or 3.5)))
     return cfg
 
 
@@ -467,13 +528,23 @@ def save_autopilot_config(updates: dict[str, Any], cfg_file: Path | None = None)
     if "enabled" in updates:
         cfg["enabled"] = bool(updates["enabled"])
     if "max_reels_per_day" in updates:
-        cfg["max_reels_per_day"] = max(1, min(3, int(updates["max_reels_per_day"])))
+        v_reels = int(updates["max_reels_per_day"] or 0)
+        cfg["max_reels_per_day"] = 0 if v_reels <= 0 else max(1, min(14, v_reels))
     if "max_credits_per_day" in updates:
-        cfg["max_credits_per_day"] = max(FLOW_CLIP_COST, min(120, int(updates["max_credits_per_day"])))
+        v_cr = int(updates["max_credits_per_day"] or 0)
+        cfg["max_credits_per_day"] = 0 if v_cr <= 0 else max(FLOW_CLIP_COST, min(3000, v_cr))
+    if "takes_per_reel" in updates:
+        cfg["takes_per_reel"] = max(1, min(4, int(updates["takes_per_reel"] or 3)))
+    if "night_factory_enabled" in updates:
+        cfg["night_factory_enabled"] = bool(updates["night_factory_enabled"])
+    if "smart_ready_first" in updates:
+        cfg["smart_ready_first"] = bool(updates["smart_ready_first"])
     if "auto_publish_mode" in updates and str(updates["auto_publish_mode"]) in ("schedule_prime", "ready_only"):
         cfg["auto_publish_mode"] = str(updates["auto_publish_mode"])
     if "check_interval_sec" in updates:
-        cfg["check_interval_sec"] = max(1800, min(21600, int(updates["check_interval_sec"])))
+        cfg["check_interval_sec"] = max(900, min(21600, int(updates["check_interval_sec"] or 3600)))
+    if "broll_sec" in updates:
+        cfg["broll_sec"] = max(2.5, min(5.0, float(updates["broll_sec"] or 3.5)))
     _write_json(cfg_file or AUTOPILOT_CFG_FILE, cfg)
     return cfg
 
@@ -487,12 +558,16 @@ def _append_autopilot_log(
     reel_built: bool = False,
     file_name: str = "",
     scheduled_for: str = "",
+    page_key: str = "",
     log_file: Path | None = None,
 ) -> None:
     p = log_file or AUTOPILOT_LOG_FILE
     items = _read_json(p, [])
     if not isinstance(items, list):
         items = []
+    pk = (page_key or "").strip().lower()
+    if not pk and file_name:
+        pk = pages_registry.infer_page_key_from_filename(file_name)
     items.insert(0, {
         "ts": time.time(),
         "time": time.strftime("%m-%d %H:%M", time.localtime()),
@@ -503,8 +578,9 @@ def _append_autopilot_log(
         "reel_built": bool(reel_built),
         "file": file_name,
         "scheduled_for": scheduled_for,
+        "page_key": pk,
     })
-    _write_json(p, items[:50])
+    _write_json(p, items[:80])
 
 
 def get_autopilot_log(limit: int = 20, log_file: Path | None = None) -> list[dict[str, Any]]:
@@ -512,32 +588,67 @@ def get_autopilot_log(limit: int = 20, log_file: Path | None = None) -> list[dic
     return items[:limit] if isinstance(items, list) else []
 
 
-def get_autopilot_today_usage(log_file: Path | None = None, now: float | None = None) -> dict[str, int]:
+def get_autopilot_today_usage(log_file: Path | None = None, now: float | None = None) -> dict[str, Any]:
     t_now = time.time() if now is None else now
     items = _read_json(log_file or AUTOPILOT_LOG_FILE, [])
     if not isinstance(items, list):
-        return {"reels_24h": 0, "credits_24h": 0}
+        return {"reels_24h": 0, "credits_24h": 0, "by_page": {}}
     reels = 0
     credits = 0
+    by_page: dict[str, dict[str, int]] = {}
     for it in items:
+        if not isinstance(it, dict):
+            continue
         if (t_now - float(it.get("ts") or 0)) <= 86400.0:
+            pk = str(it.get("page_key") or "").strip().lower()
+            if not pk and it.get("file"):
+                pk = pages_registry.infer_page_key_from_filename(str(it.get("file")))
             if it.get("reel_built"):
                 reels += 1
-            credits += int(it.get("credits_used") or 0)
-    return {"reels_24h": reels, "credits_24h": credits}
+                if pk:
+                    b = by_page.setdefault(pk, {"reels_24h": 0, "credits_24h": 0})
+                    b["reels_24h"] += 1
+            cr = int(it.get("credits_used") or 0)
+            credits += cr
+            if cr and pk:
+                b = by_page.setdefault(pk, {"reels_24h": 0, "credits_24h": 0})
+                b["credits_24h"] += cr
+    return {"reels_24h": reels, "credits_24h": credits, "by_page": by_page}
 
 
-def can_run_autopilot_now(cfg: dict[str, Any], usage: dict[str, int], ledger: dict[str, Any]) -> tuple[bool, str]:
-    """Fail-closed daily Reel cap, daily Credit cap, and Flow hard-floor guard."""
-    if usage["reels_24h"] >= cfg["max_reels_per_day"]:
-        return False, f"Daily Reel cap reached ({usage['reels_24h']}/{cfg['max_reels_per_day']} Reels today)"
-    if (usage["credits_24h"] + FLOW_CLIP_COST) > cfg["max_credits_per_day"]:
-        return False, f"Daily credit cap reached ({usage['credits_24h']}/{cfg['max_credits_per_day']} cr today)"
+def can_run_autopilot_now(
+    cfg: dict[str, Any],
+    usage: dict[str, Any],
+    ledger: dict[str, Any],
+    page_key: str = "",
+    page_effective_cap: int | None = None,
+) -> tuple[bool, str]:
+    """Fail-closed fleet/page Reel cap, optional credit cap (0=uncapped ROI), and 500 cr emergency floor guard."""
+    eff_fleet_cap = int(cfg.get("max_reels_per_day") or 0)
+    if eff_fleet_cap <= 0:
+        eff_fleet_cap = _get_effective_fleet_reel_cap(cfg)
+    if int(usage.get("reels_24h") or 0) >= eff_fleet_cap:
+        return False, f"Daily Reel cap reached ({usage['reels_24h']}/{eff_fleet_cap} Reels today)"
+
+    max_cr = int(cfg.get("max_credits_per_day") or 0)
+    if max_cr > 0 and (int(usage.get("credits_24h") or 0) + FLOW_CLIP_COST) > max_cr:
+        return False, f"Daily credit cap reached ({usage['credits_24h']}/{max_cr} cr today)"
+
     bal = int(ledger.get("live_balance") or 0)
-    floor = int(ledger.get("hard_floor_balance") or 0)
+    # In ROI Uncapped mode (max_credits_per_day == 0), govern ONLY by FLOW_HARD_FLOOR (500 cr),
+    # ignoring legacy conservative ledger budget floors (e.g. 20,000 cr).
+    floor = FLOW_HARD_FLOOR if max_cr == 0 else max(FLOW_HARD_FLOOR, int(ledger.get("hard_floor_balance") or 0))
     if bal > 0 and (bal - FLOW_CLIP_COST) < floor:
         return False, f"Flow hard credit floor guard ({bal} cr <= floor {floor} cr)"
-    return True, "Within daily budget & safety limits"
+
+    pk = (page_key or "").strip().lower()
+    if pk:
+        p_cap = int(page_effective_cap) if page_effective_cap is not None else int(_get_effective_page_limits(pk).get("daily_reel_cap") or 2)
+        p_used = int(((usage.get("by_page") or {}).get(pk) or {}).get("reels_24h") or 0)
+        if p_cap > 0 and p_used >= p_cap:
+            return False, f"Page '{pk}' daily Reel cap reached ({p_used}/{p_cap} Reels today)"
+
+    return True, "Within ROI & safety limits"
 
 
 def get_autopilot_status(cfg_file: Path | None = None, log_file: Path | None = None) -> dict[str, Any]:
@@ -562,27 +673,163 @@ def get_autopilot_status(cfg_file: Path | None = None, log_file: Path | None = N
     }
 
 
+def _count_page_published_24h(now_ts: float | None = None) -> dict[str, int]:
+    t_now = time.time() if now_ts is None else now_ts
+    counts: dict[str, int] = {}
+    try:
+        conn = block7_publisher.init_publish_db()
+        try:
+            rows = conn.execute(
+                "SELECT asset_id, page_name, filename FROM published_reels WHERE verified=1 AND ts>=?",
+                (t_now - 86400.0,),
+            ).fetchall()
+            pages = pages_registry.load_pages()
+            aid_map = {str(p.get("asset_id") or "").strip(): str(p.get("page_key") or "").lower() for p in pages if p.get("asset_id")}
+            name_map = {str(p.get("page_name") or "").strip().lower(): str(p.get("page_key") or "").lower() for p in pages if p.get("page_name")}
+            for aid, pname, fname in rows:
+                pk = aid_map.get(str(aid or "").strip()) or name_map.get(str(pname or "").strip().lower()) or pages_registry.infer_page_key_from_filename(str(fname or ""))
+                if pk:
+                    counts[pk] = counts.get(pk, 0) + 1
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return counts
+
+
+def _count_page_scheduled_next_24h(now_ts: float | None = None) -> dict[str, int]:
+    t_now = time.time() if now_ts is None else now_ts
+    counts: dict[str, int] = {}
+    try:
+        for it in block7_publisher.load_schedule() or []:
+            if not isinstance(it, dict) or it.get("status") != "scheduled":
+                continue
+            sts = float(it.get("scheduled_ts") or 0.0)
+            if (t_now - 60.0) <= sts <= (t_now + 90000.0):
+                pk = str(it.get("page_key") or "").strip().lower() or pages_registry.infer_page_key_from_filename(str(it.get("filename") or ""))
+                if pk:
+                    counts[pk] = counts.get(pk, 0) + 1
+    except Exception:
+        pass
+    return counts
+
+
 def _next_autopilot_page(page_key: str = "") -> dict[str, Any]:
     if (page_key or "").strip():
         return pages_registry.get_page(page_key)
     active_pages = pages_registry.get_active_pages()
-    idx = 0
+    now_ts = time.time()
+    pub_24h = _count_page_published_24h(now_ts)
+    sched_24h = _count_page_scheduled_next_24h(now_ts)
+    ranked: list[tuple[tuple[int, int, int, int], dict[str, Any]]] = []
+    for idx, pg in enumerate(active_pages):
+        pk = str(pg.get("page_key") or "sofia").strip().lower()
+        eff_cap = int(_get_effective_page_limits(pk).get("daily_reel_cap") or pg.get("daily_reel_cap") or 2)
+        sc = int(sched_24h.get(pk, 0))
+        pb = int(pub_24h.get(pk, 0))
+        gap = eff_cap - (pb + sc)
+        # Largest remaining gap first; break ties by pages with 0 scheduled Reels first so Lupita/Carlos never starve
+        sort_key = (-gap, 0 if sc == 0 else 1, sc, idx)
+        ranked.append((sort_key, pg))
+    ranked.sort(key=lambda pair: pair[0])
+    return ranked[0][1] if ranked else pages_registry.get_page("sofia")
+
+
+def _next_slot_for_page(page_key: str) -> dict[str, Any] | None:
+    pk = (page_key or "sofia").strip().lower()
+    fn = getattr(block7_publisher, "next_staggered_prime_slot_for_page", None)
+    if callable(fn):
+        try:
+            slot = fn(pk)
+            if isinstance(slot, dict) and slot.get("ts"):
+                return slot
+        except Exception:
+            pass
+    slots = block7_publisher.next_us_prime_slots()
+    existing_sched = block7_publisher.load_schedule()
+    used_ts = {round(float(x.get("scheduled_ts") or 0)) for x in existing_sched if x.get("status") == "scheduled"}
+    return next((s for s in slots if round(s["ts"]) not in used_ts), slots[0] if slots else None)
+
+
+def _get_published_filenames() -> set[str]:
+    fn = getattr(block7_publisher, "get_published_filenames", None)
+    if callable(fn):
+        try:
+            return {str(x) for x in (fn() or set()) if x}
+        except Exception:
+            pass
     try:
-        if AUTOPILOT_PAGE_IDX_FILE.exists():
-            idx = int(AUTOPILOT_PAGE_IDX_FILE.read_text(encoding="utf-8").strip() or "0")
+        conn = block7_publisher.init_publish_db()
+        try:
+            rows = conn.execute("SELECT DISTINCT filename FROM published_reels WHERE verified=1").fetchall()
+            return {str(r[0]) for r in rows if r and r[0]}
+        finally:
+            conn.close()
     except Exception:
-        idx = 0
-    pg = active_pages[idx % len(active_pages)]
+        return set()
+
+
+def is_night_factory_active(cfg: dict[str, Any] | None = None, now_ts: float | None = None) -> bool:
+    c = cfg or load_autopilot_config()
+    if not c.get("night_factory_enabled", True):
+        return False
     try:
-        AUTOPILOT_PAGE_IDX_FILE.parent.mkdir(parents=True, exist_ok=True)
-        AUTOPILOT_PAGE_IDX_FILE.write_text(str((idx + 1) % max(1, len(active_pages))), encoding="utf-8")
+        return bool(block3_closer.is_us_sleep_window(now_ts=now_ts))
     except Exception:
-        pass
-    return pg
+        return False
+
+
+def has_urgent_empty_slots() -> bool:
+    """True if any active page has 0 scheduled Reels and still has remaining daily gap."""
+    now_ts = time.time()
+    pub_24h = _count_page_published_24h(now_ts)
+    sched_24h = _count_page_scheduled_next_24h(now_ts)
+    for pg in pages_registry.get_active_pages():
+        pk = str(pg.get("page_key") or "sofia").strip().lower()
+        eff_cap = int(_get_effective_page_limits(pk).get("daily_reel_cap") or pg.get("daily_reel_cap") or 2)
+        sc = int(sched_24h.get(pk, 0))
+        pb = int(pub_24h.get(pk, 0))
+        if sc == 0 and (pb + sc) < eff_cap:
+            return True
+    return False
+
+
+def _pick_smart_ready_reel(page_key: str) -> dict[str, Any] | None:
+    pk = (page_key or "sofia").strip().lower()
+    ready_reels = block6_factory.list_ready_reels()
+    published = _get_published_filenames()
+    active_sched = {
+        str(it.get("filename") or "")
+        for it in (block7_publisher.load_schedule() or [])
+        if isinstance(it, dict) and it.get("status") == "scheduled"
+    }
+    for r in ready_reels:
+        fname = str(r.get("name") or "")
+        if not fname:
+            continue
+        r_pk = str(r.get("page_key") or pages_registry.infer_page_key_from_filename(fname)).strip().lower()
+        if r_pk != pk:
+            continue
+        if not (r.get("qa") or {}).get("passed"):
+            continue
+        badge = str(r.get("status_badge") or "").upper()
+        if badge in ("LIVE", "SCHEDULED") or fname in published or fname in active_sched:
+            continue
+        return r
+    return None
+
+
+def _append_tournament_log(entry: dict[str, Any], log_file: Path | None = None) -> None:
+    p = log_file or (DATA_DIR / "block9_tournament_log.json")
+    items = _read_json(p, [])
+    if not isinstance(items, list):
+        items = []
+    items.insert(0, entry)
+    _write_json(p, items[:50])
 
 
 def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: bool = False, page_key: str = "") -> dict[str, Any]:
-    """Full 5-stage Closed-Loop Autopilot: Strategist -> Flow (24cr) -> Video Factory -> Caption -> US Prime-Time Schedule."""
+    """Closed-Loop ROI Autopilot: Smart Ready-First (0 cr) -> Best-of-N Tournament -> Video Factory -> Staggered Prime Schedule."""
     def emit(lvl: str, stage: str, msg: str, **kw: Any) -> None:
         _AP_STATE["stage"] = stage
         _AP_STATE["stage_detail"] = msg
@@ -599,13 +846,12 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
 
     usage = get_autopilot_today_usage()
     ledger = block2_ai.inspect_flow_ledger()
-    if not dry_run:
-        ok_cap, cap_reason = can_run_autopilot_now(cfg, usage, ledger)
-        if not ok_cap:
-            _AP_STATE["stage"] = "capped"
-            _AP_STATE["stage_detail"] = cap_reason
-            return {"ok": True, "skipped": True, "reason": cap_reason}
+    pg = _next_autopilot_page(page_key=page_key)
+    pk = str(pg.get("page_key") or "sofia").strip().lower()
+    pg_name = str(pg.get("page_name") or "Sofía Bienestar")
+    pg_limits = _get_effective_page_limits(pk)
 
+    if not dry_run:
         busy, busy_reason = block3_closer._is_phone_busy_with_chrome_or_locked()
         if busy:
             _AP_STATE["stage_detail"] = f"Deferred: {busy_reason}"
@@ -622,19 +868,62 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         _AP_STATE["last_error"] = ""
         _AP_STATE["current_title"] = ""
 
-        pg = _next_autopilot_page(page_key=page_key)
-        pk = str(pg.get("page_key") or "sofia").strip().lower()
-        pg_name = str(pg.get("page_name") or "Sofía Bienestar")
+        # Step A (Smart Ready-First): check matching READY PASS reel before spending Flow credits
+        ready_pick = _pick_smart_ready_reel(pk) if cfg.get("smart_ready_first", True) else None
+        if ready_pick:
+            # Verify reel cap (0 cr needed, so check reel cap with dummy zero-credit ledger/cap)
+            eff_fleet_cap = int(cfg.get("max_reels_per_day") or 0) or _get_effective_fleet_reel_cap(cfg)
+            p_used = int(((usage.get("by_page") or {}).get(pk) or {}).get("reels_24h") or 0)
+            if not dry_run and (int(usage.get("reels_24h") or 0) >= eff_fleet_cap or p_used >= int(pg_limits["daily_reel_cap"])):
+                cap_reason = f"Daily Reel cap reached for {pg_name} ({usage['reels_24h']}/{eff_fleet_cap})"
+                _AP_STATE["stage"] = "capped"
+                _AP_STATE["stage_detail"] = cap_reason
+                return {"ok": True, "skipped": True, "reason": cap_reason}
+
+            open_slot = _next_slot_for_page(pk)
+            if dry_run:
+                plan_msg = f"Dry-Run PASS ({pg_name}, 0 cr Smart Ready-First): Would schedule '{ready_pick['name']}' -> {open_slot['label'] if open_slot else 'ready_to_post/'}"
+                emit("ok", "dry_run_done", plan_msg, page_key=pk)
+                return {"ok": True, "dry_run": True, "mode": "smart_ready_first", "credits_used": 0, "page_key": pk, "file": ready_pick["name"], "slot": open_slot}
+
+            emit("ok", "smart_ready_first", f"Smart Ready-First ({pg_name}, 0 cr): Drafting #ad caption for existing PASS Reel {ready_pick['name']}...", page_key=pk)
+            cap_res = block7_publisher.draft_reel_caption_ai(ready_pick["name"], angle="Smart Ready-First", page_key=pk)
+            caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else f"Descubre la rutina diaria con Rootation. Mira el enlace en mi bio #ad #Bienestar #Berberina"
+            sched_label = "ready_to_post/ (Ready Only)"
+            if cfg["auto_publish_mode"] == "schedule_prime" and open_slot:
+                sch = block7_publisher.enqueue_scheduled_reel(ready_pick["name"], caption, open_slot["ts"], page_key=pk)
+                if sch.get("ok"):
+                    sched_label = open_slot["label"]
+                    _AP_STATE["last_scheduled_for"] = sched_label
+            _AP_STATE["last_output_file"] = ready_pick["name"]
+            emit(
+                "ok",
+                "completed",
+                f"Smart Ready-First COMPLETE ({pg_name}, 0 cr): Scheduled {ready_pick['name']} -> {sched_label}",
+                credits_used=0,
+                reel_built=True,
+                file_name=ready_pick["name"],
+                scheduled_for=sched_label,
+                page_key=pk,
+            )
+            return {"ok": True, "mode": "smart_ready_first", "credits_used": 0, "page_key": pk, "file": ready_pick["name"], "scheduled_for": sched_label}
+
+        if not dry_run:
+            ok_cap, cap_reason = can_run_autopilot_now(cfg, usage, ledger, page_key=pk, page_effective_cap=pg_limits["daily_reel_cap"])
+            if not ok_cap:
+                _AP_STATE["stage"] = "capped"
+                _AP_STATE["stage_detail"] = cap_reason
+                return {"ok": True, "skipped": True, "reason": cap_reason}
 
         # Stage 1: $0 AI Strategist Brief (up to 2 tries to guarantee Flow Pre-Flight PASS)
-        emit("ok", "strategizing", f"Stage 1/5 ({pg_name}): Designing next winning A/B Reel hook from live funnel & winning genes ($0)...")
+        emit("ok", "strategizing", f"Stage 1/5 ({pg_name}): Designing next winning A/B Reel hook from live objections & winning genes ($0)...", page_key=pk)
         brief = None
         for _ in range(2):
             cand = generate_ai_growth_brief(page_key=pk)
             if cand.get("ok") and (cand.get("lint_a") or {}).get("ok"):
                 brief = cand
                 break
-            time.sleep(1.5)
+            time.sleep(1.0)
         if not brief:
             raise RuntimeError("Strategist could not produce a Flow Pre-Flight PASS hook — 0 credits spent")
 
@@ -642,55 +931,120 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         arm_a = brief["arm_a_hook"]
         visual = brief["visual_prompt"]
         _AP_STATE["current_title"] = title
-        emit("ok", "brief_ready", f"Stage 1 PASS ({pg_name}): '{title}' — Hook ({brief['lint_a']['word_count']}w): \"{arm_a}\"")
+        emit("ok", "brief_ready", f"Stage 1 PASS ({pg_name}): '{title}' — Hook ({brief['lint_a']['word_count']}w): \"{arm_a}\"", page_key=pk)
 
-        # Pick rotated 4K physical jar B-roll + next open US Prime-Time slot
+        # Pick rotated 4K physical jar B-roll + next staggered US Prime-Time slot
         srcs = block6_factory.list_source_clips()
         broll_list = srcs.get("broll") or []
         broll_pick = broll_list[int(time.time() // 3600) % len(broll_list)] if broll_list else None
-        slots = block7_publisher.next_us_prime_slots()
-        existing_sched = block7_publisher.load_schedule()
-        used_ts = {round(float(x.get("scheduled_ts") or 0)) for x in existing_sched if x.get("status") == "scheduled"}
-        open_slot = next((s for s in slots if round(s["ts"]) not in used_ts), slots[0] if slots else None)
+        open_slot = _next_slot_for_page(pk)
+        n_takes = max(1, min(4, int(cfg.get("takes_per_reel") or pg_limits.get("takes_per_reel") or 3)))
 
         if dry_run:
             plan_msg = (
-                f"Dry-Run PASS ({pg_name}, 0 cr spent): Would generate '{title}' in Flow -> splice 4K B-roll "
+                f"Dry-Run PASS ({pg_name}, Best-of-{n_takes} Tournament): Would generate '{title}' ({n_takes} takes) in Flow -> Vision QA Gate -> splice 4K B-roll "
                 f"({broll_pick['name'] if broll_pick else 'none'}) -> {cfg['auto_publish_mode']} "
                 f"({open_slot['label'] if open_slot else 'ready_to_post/'})"
             )
-            emit("ok", "dry_run_done", plan_msg)
-            return {"ok": True, "dry_run": True, "page_key": pk, "brief": brief, "broll": broll_pick["name"] if broll_pick else "", "slot": open_slot}
+            emit("ok", "dry_run_done", plan_msg, page_key=pk)
+            return {"ok": True, "dry_run": True, "mode": "tournament", "takes_planned": n_takes, "page_key": pk, "brief": brief, "broll": broll_pick["name"] if broll_pick else "", "slot": open_slot}
 
-        # Stage 2: Google Flow 9:16 Video Generation (24 cr) directly in S20 FE Chrome
-        emit("ok", "generating_flow", f"Stage 2/5 ({pg_name}): Generating 8s 9:16 video in Google Flow (24 cr) for '{title}'...")
-        fl_start = block2_ai.start_flow_generate_job(spoken_line=arm_a, visual_prompt=visual, role="hook", on_event=on_event, page_key=pk)
-        if not fl_start.get("ok"):
-            raise RuntimeError(f"Flow start blocked: {fl_start.get('error')}")
+        # Step B: Best-of-N Creative Tournament in Google Flow + Vision QA Gate
+        candidates: list[dict[str, Any]] = []
+        credits_spent_cycle = 0
+        bal = int(ledger.get("live_balance") or 0)
+        max_cr = int(cfg.get("max_credits_per_day") or 0)
+        floor = FLOW_HARD_FLOOR if max_cr == 0 else max(FLOW_HARD_FLOOR, int(ledger.get("hard_floor_balance") or 0))
 
-        flow_mp4 = ""
-        for _ in range(90):  # up to 3 minutes
-            time.sleep(2.0)
-            fj = block2_ai.get_flow_job()
-            _AP_STATE["stage_detail"] = f"Stage 2/5 (Flow): {fj.get('stage') or 'Rendering...'}"
-            if not fj.get("running"):
-                if fj.get("state") != "done" or not fj.get("file_path"):
-                    raise RuntimeError(f"Flow generation did not download MP4: {fj.get('error') or fj.get('stage')}")
-                flow_mp4 = str(fj["file_path"])
+        for take_idx in range(1, n_takes + 1):
+            if take_idx > 1:
+                if bal > 0 and (bal - credits_spent_cycle - FLOW_CLIP_COST) < floor:
+                    break
+                if max_cr > 0 and (int(usage.get("credits_24h") or 0) + credits_spent_cycle + FLOW_CLIP_COST) > max_cr:
+                    break
+            cue = TOURNAMENT_CAMERA_CUES[(take_idx - 1) % len(TOURNAMENT_CAMERA_CUES)]
+            take_visual = f"{visual.rstrip('. ')}. {cue}"
+            emit("ok", "generating_flow", f"Stage 2/5 ({pg_name} Take {take_idx}/{n_takes}): Generating 8s 9:16 video in Google Flow ({FLOW_CLIP_COST} cr)...", page_key=pk)
+            fl_start = block2_ai.start_flow_generate_job(spoken_line=arm_a, visual_prompt=take_visual, role="hook", on_event=on_event, page_key=pk)
+            if not fl_start.get("ok"):
+                if take_idx == 1:
+                    raise RuntimeError(f"Flow start blocked: {fl_start.get('error')}")
                 break
-        if not flow_mp4:
-            raise RuntimeError("Flow generation timed out after 3m")
-        emit("ok", "flow_done", f"Stage 2 DONE (-24 cr): Downloaded {Path(flow_mp4).name}", credits_used=FLOW_CLIP_COST)
+
+            flow_mp4 = ""
+            for _ in range(90):
+                time.sleep(2.0)
+                fj = block2_ai.get_flow_job()
+                _AP_STATE["stage_detail"] = f"Stage 2/5 (Take {take_idx}/{n_takes}): {fj.get('stage') or 'Rendering...'}"
+                if not fj.get("running"):
+                    if fj.get("state") != "done" or not fj.get("file_path"):
+                        if take_idx == 1:
+                            raise RuntimeError(f"Flow generation did not download MP4: {fj.get('error') or fj.get('stage')}")
+                        break
+                    flow_mp4 = str(fj["file_path"])
+                    break
+            if not flow_mp4:
+                if take_idx == 1:
+                    raise RuntimeError("Flow generation timed out after 3m")
+                break
+
+            credits_spent_cycle += FLOW_CLIP_COST
+            emit("ok", "flow_done", f"Take {take_idx}/{n_takes} DONE (-{FLOW_CLIP_COST} cr): {Path(flow_mp4).name}", credits_used=FLOW_CLIP_COST, page_key=pk)
+            qa_cand = block6_factory.score_video_candidate_qa(Path(flow_mp4), page_key=pk, hook_text=arm_a, use_ai=True)
+            candidates.append({
+                "take_idx": take_idx,
+                "file_path": flow_mp4,
+                "file_name": Path(flow_mp4).name,
+                "score": int(qa_cand.get("score") or 0),
+                "passed": bool(qa_cand.get("passed")),
+                "reasons": qa_cand.get("reasons") or [],
+                "camera_cue": cue,
+            })
+
+        if not candidates:
+            raise RuntimeError("Best-of-N Tournament produced 0 valid takes")
+
+        winner = max(candidates, key=lambda c: (1 if c["passed"] else 0, c["score"], -c["take_idx"]))
+        discarded_files: list[str] = []
+        discard_dir = block6_factory.DISCARDED_TAKES_DIR
+        for c in candidates:
+            if c["file_path"] != winner["file_path"]:
+                src_p = Path(c["file_path"])
+                if src_p.exists():
+                    try:
+                        discard_dir.mkdir(parents=True, exist_ok=True)
+                        dest_p = discard_dir / src_p.name
+                        if dest_p.exists():
+                            dest_p = discard_dir / f"{src_p.stem}_{int(time.time())}{src_p.suffix}"
+                        shutil.move(str(src_p), str(dest_p))
+                        discarded_files.append(dest_p.name)
+                    except Exception:
+                        pass
+
+        _append_tournament_log({
+            "ts": time.time(),
+            "time": time.strftime("%m-%d %H:%M", time.localtime()),
+            "page_key": pk,
+            "page_name": pg_name,
+            "title": title,
+            "takes_count": len(candidates),
+            "winner_file": winner["file_name"],
+            "winner_score": winner["score"],
+            "discarded": discarded_files,
+            "candidates": candidates,
+        })
+        emit("ok", "tournament_winner", f"Tournament Winner ({pg_name}): Take #{winner['take_idx']} ({winner['score']}/100) beat {len(discarded_files)} take(s)", page_key=pk)
 
         # Stage 3: Block 6 On-Phone FFmpeg Video Factory + Cyan Safe-Zone Captions + 4K Jar B-roll + -14 LUFS
         out_stem = f"{pk.upper()}_Auto_{time.strftime('%m%d_%H%M')}_Bio150"
-        emit("ok", "assembling_reel", f"Stage 3/5 ({pg_name}): Assembling 1080x1920 Reel + Cyan Captions + 4K Jar ({broll_pick['name'] if broll_pick else 'none'})...")
+        emit("ok", "assembling_reel", f"Stage 3/5 ({pg_name}): Assembling 1080x1920 Reel + Cyan Captions + 4K Jar ({broll_pick['name'] if broll_pick else 'none'})...", page_key=pk)
         bld = block6_factory.start_build_reel_job(
-            hook_path=flow_mp4,
+            hook_path=winner["file_path"],
             broll_path=broll_pick["path"] if broll_pick else "",
             broll_sec=cfg["broll_sec"],
             script_text=arm_a + " El enlace está en mi bio.",
             output_name=out_stem,
+            page_key=pk,
             normalize_audio=True,
             on_event=on_event,
         )
@@ -725,11 +1079,11 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         )
 
         # Stage 4: Draft compliant #ad 0-link Spanish caption ($0)
-        emit("ok", "drafting_caption", f"Stage 4/5 ({pg_name}): Drafting compliant #ad caption for {final_file} ($0)...")
+        emit("ok", "drafting_caption", f"Stage 4/5 ({pg_name}): Drafting compliant #ad caption for {final_file} ($0)...", page_key=pk)
         cap_res = block7_publisher.draft_reel_caption_ai(final_file, angle=title, page_key=pk)
         caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else f"{arm_a} Mira el enlace en mi bio #ad #Bienestar #Berberina"
 
-        # Stage 5: Schedule for next US Prime Time (or leave ready_only)
+        # Stage 5: Schedule for next staggered US Prime Time (or leave ready_only)
         sched_label = "ready_to_post/ (Ready Only)"
         if cfg["auto_publish_mode"] == "schedule_prime" and open_slot:
             sch = block7_publisher.enqueue_scheduled_reel(final_file, caption, open_slot["ts"], page_key=pk)
@@ -740,16 +1094,27 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         emit(
             "ok",
             "completed",
-            f"Autopilot COMPLETE ({pg_name}): Built & verified {final_file} (Sentinel PASS) -> {sched_label}",
+            f"Autopilot COMPLETE ({pg_name}, Best-of-{len(candidates)}): {final_file} ({winner['score']}/100 QA) -> {sched_label}",
             reel_built=True,
             file_name=final_file,
             scheduled_for=sched_label,
+            page_key=pk,
         )
-        return {"ok": True, "page_key": pk, "file": final_file, "scheduled_for": sched_label, "title": title}
+        return {
+            "ok": True,
+            "mode": "tournament",
+            "page_key": pk,
+            "file": final_file,
+            "scheduled_for": sched_label,
+            "title": title,
+            "winner_score": winner["score"],
+            "takes_count": len(candidates),
+            "credits_used": credits_spent_cycle,
+        }
     except Exception as e:
         msg = str(e)[:220]
         _AP_STATE["last_error"] = msg
-        emit("warn", "error", f"Autopilot stopped safely: {msg}")
+        emit("warn", "error", f"Autopilot stopped safely: {msg}", page_key=pk)
         return {"ok": False, "error": msg}
     finally:
         _AP_STATE["running"] = False
@@ -758,15 +1123,19 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
 
 
 def autopilot_daemon_loop(on_event: Any = None) -> None:
-    """24/7 capped Autonomous Growth Autopilot daemon (checks every 60m, strictly respects daily Reel & Credit caps)."""
+    """24/7 ROI Autopilot daemon: Night Factory 15m turbo during US sleep (07:00-13:00 MA), urgent-slot backfill during day."""
     for _ in range(90):  # 180s staggered boot delay so Blocks 3/4/8 stabilize first
         time.sleep(2.0)
     while True:
         try:
             cfg = load_autopilot_config()
+            night_active = is_night_factory_active(cfg)
             if cfg["enabled"]:
-                run_autopilot_cycle(on_event=on_event, force=False, dry_run=False)
-            interval = int(cfg["check_interval_sec"])
+                if night_active or has_urgent_empty_slots():
+                    run_autopilot_cycle(on_event=on_event, force=False, dry_run=False)
+                else:
+                    _AP_STATE["stage_detail"] = "Daytime standby — all prime slots filled across active pages"
+            interval = NIGHT_FACTORY_POLL_SEC if night_active else max(3600, int(cfg.get("check_interval_sec") or 3600))
             _AP_STATE["next_check_ts"] = time.time() + interval
             waited = 0
             while waited < interval:
@@ -809,6 +1178,11 @@ def build_block9_humanized(bneck: dict[str, Any], strat: dict[str, Any], brief: 
         "headline": f"{cnt['experiments']} A/B experiments tracking {cnt['variants']} video variants.",
         "detail": "Follows the 75/25 scale-vs-explore rule using real Amazon Lens & Meta retention data.",
     }
+    eff_reels = int(ap_cfg.get("max_reels_per_day") or 0) or _get_effective_fleet_reel_cap(ap_cfg)
+    max_cr = int(ap_cfg.get("max_credits_per_day") or 0)
+    cr_label = f"{ap_use['credits_24h']}/{max_cr} cr" if max_cr > 0 else f"{ap_use['credits_24h']} cr (ROI Uncapped · {FLOW_HARD_FLOOR} cr floor)"
+    takes_n = int(ap_cfg.get("takes_per_reel") or 3)
+    night_on = is_night_factory_active(ap_cfg)
     if ap["running"]:
         c_ai = {
             "chip": "Working now",
@@ -818,27 +1192,27 @@ def build_block9_humanized(bneck: dict[str, Any], strat: dict[str, Any], brief: 
         }
     elif ap["enabled"]:
         c_ai = {
-            "chip": f"ON · {ap_use['reels_24h']}/{ap_cfg['max_reels_per_day']} Reel",
+            "chip": f"ON · {ap_use['reels_24h']}/{eff_reels} Reel",
             "level": "ok",
-            "headline": f"Full Autopilot ACTIVE ({ap_use['reels_24h']}/{ap_cfg['max_reels_per_day']} Reels · {ap_use['credits_24h']}/{ap_cfg['max_credits_per_day']} cr today).",
-            "detail": ap["stage_detail"] or f"Mode: {ap_cfg['auto_publish_mode']} · You can change daily caps anytime.",
+            "headline": f"ROI Autopilot ACTIVE ({ap_use['reels_24h']}/{eff_reels} Reels · {cr_label} · Best-of-{takes_n}).",
+            "detail": ap["stage_detail"] or f"Night Factory {'ACTIVE (15m)' if night_on else 'armed'} · Smart Ready-First {'ON' if ap_cfg.get('smart_ready_first', True) else 'OFF'}.",
         }
     else:
         c_ai = {
             "chip": "Paused",
             "level": "warn",
             "headline": "Full Autopilot paused — manual Strategist mode.",
-            "detail": "Tap Start Full Autopilot to run Strategist -> Flow -> Factory -> Schedule automatically.",
+            "detail": "Tap Start Full Autopilot to run Smart Ready-First + Best-of-3 Tournament automatically.",
         }
 
     if ap["running"]:
         level, badge = "warn", "Autopilot Building Reel..."
         verdict = f"Autopilot active: {ap['stage_detail']}"
-        explain = f"Daily cap: {ap_use['reels_24h']}/{ap_cfg['max_reels_per_day']} Reels · {ap_use['credits_24h']}/{ap_cfg['max_credits_per_day']} cr · Live activity feed updated below."
+        explain = f"Fleet target: {ap_use['reels_24h']}/{eff_reels} Reels · {cr_label} · Best-of-{takes_n} Tournament."
     elif ap["enabled"]:
-        level, badge = "ok", f"Autopilot ON ({ap_use['reels_24h']}/{ap_cfg['max_reels_per_day']} today)"
-        verdict = f"Full Autopilot ON — targeting: {bneck['label']}"
-        explain = f"Cap: max {ap_cfg['max_reels_per_day']} Reel(s) & {ap_cfg['max_credits_per_day']} cr/day · Mode: {'US Prime-Time Schedule' if ap_cfg['auto_publish_mode'] == 'schedule_prime' else 'Ready Queue Only'}."
+        level, badge = "ok", f"ROI Autopilot ON ({ap_use['reels_24h']}/{eff_reels} today)"
+        verdict = f"ROI Autopilot ON — {'Night Factory 15m Turbo' if night_active_label(night_on) else bneck['label']}"
+        explain = f"Best-of-{takes_n} Tournament · Smart Ready-First (0 cr) · {cr_label} · Mode: {'US Prime-Time Schedule' if ap_cfg['auto_publish_mode'] == 'schedule_prime' else 'Ready Queue Only'}."
     else:
         level, badge = bneck["severity"], f"{cnt['winning_genes']} Winning Genes"
         verdict = f"#1 Growth Lever right now: {bneck['label']}"
@@ -850,8 +1224,12 @@ def build_block9_humanized(bneck: dict[str, Any], strat: dict[str, Any], brief: 
         "verdict": verdict,
         "explain": explain,
         "cards": {"bottleneck": c_bn, "genes": c_genes, "experiments": c_exps, "brief": c_ai},
-        "footer": f"Autopilot {'ON' if ap['enabled'] else 'PAUSED'} · Today {ap_use['reels_24h']}/{ap_cfg['max_reels_per_day']} Reels ({ap_use['credits_24h']}/{ap_cfg['max_credits_per_day']} cr) · {cnt['winning_genes']} Winning Genes",
+        "footer": f"Autopilot {'ON' if ap['enabled'] else 'PAUSED'} · Today {ap_use['reels_24h']}/{eff_reels} Reels ({cr_label}) · Best-of-{takes_n} · {cnt['winning_genes']} Winning Genes",
     }
+
+
+def night_active_label(flag: bool) -> bool:
+    return bool(flag)
 
 
 def generate_crazy_lab_brief(
@@ -1040,6 +1418,239 @@ def graduate_lab_winner(
     }
 
 
+OBJECTION_CLUSTERS: list[tuple[str, str, str, re.Pattern[str]]] = [
+    (
+        "precio_costco",
+        "Price / Costco vs Amazon Value",
+        "Compare $100+ Costco bottle stacks with 1 simple sugar-free Rootation jar under $40 on Amazon.",
+        re.compile(r"\b(precio|cu[aá]nto|cuesta|vale|costco|walmart|tienda|barato|caro|d[oó]lares|tarjeta)\b|\$\s*\d+", re.I),
+    ),
+    (
+        "azucar_ingredientes",
+        "Sugar-Free & Ingredients (Berberine + Cinnamon)",
+        "Show the bottle label close-up highlighting 0g sugar, Berberine + Ceylon Cinnamon, and berry taste.",
+        re.compile(r"\b(az[uú]car|sugar|sin\s+az[uú]car|ingrediente|berberin\w*|canela|ceyl[aá]n|sabor|natural|stevia|glucosa)\b", re.I),
+    ),
+    (
+        "amazon_envio",
+        "Amazon US Availability & Shipping",
+        "Clarify that the listing shows in English on Amazon EE. UU. ('Rootation Berberine Gummies') via bio link.",
+        re.compile(r"\b(amazon|env[ií]o|shipping|llega|d[oó]nde\s+compr\w*|enlace|link|p[aá]gina|ingl[eé]s|estados\s+unidos|ee\.?\s*uu\.?)\b", re.I),
+    ),
+    (
+        "como_tomar",
+        "How & When to Take (2 Gummies w/ Dinner)",
+        "Demonstrate taking 2 pleasant gummies right with dinner instead of swallowing chalky pills.",
+        re.compile(r"\b(c[oó]mo\s+se\s+toma|cu[aá]ntas|dosis|ma[nñ]ana|noche|cena|antes|despu[eé]s|gomitas|agua|ayunas)\b", re.I),
+    ),
+    (
+        "resultados_edad",
+        "Real Routine Results & 45+ Fit",
+        "Speak directly to adults 45+ who stopped bitter drops and want an effortless daily evening routine.",
+        re.compile(r"\b(funciona|resultado\w*|sirve|tiempo|d[ií]as|semanas|edad|mayores|45|50|60|energ[ií]a|antojos?|pesadez|cansancio)\b", re.I),
+    ),
+]
+
+
+def mine_live_objections(db_path: Path | None = None, limit: int = 8) -> dict[str, Any]:
+    """Mine real Spanish buyer questions/objections from state.db + Block 4 comments into categorized clusters."""
+    dbp = Path(db_path) if db_path else buyer_memory.STATE_DB
+    corpus: list[str] = []
+
+    if dbp.exists():
+        try:
+            conn = sqlite3.connect(str(dbp), timeout=10.0)
+            try:
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "buyer_messages" in tables:
+                    for (body,) in conn.execute("SELECT body FROM buyer_messages ORDER BY ts DESC LIMIT 300").fetchall():
+                        if body and str(body).strip():
+                            corpus.append(str(body).strip())
+                if "buyer_profiles" in tables:
+                    for (objs_j, notes_j) in conn.execute("SELECT objections_json, notes_json FROM buyer_profiles LIMIT 200").fetchall():
+                        for raw_j in (objs_j, notes_j):
+                            try:
+                                vals = json.loads(raw_j or "[]")
+                                if isinstance(vals, list):
+                                    corpus.extend(str(v).strip() for v in vals if str(v).strip())
+                            except Exception:
+                                pass
+                if "brave_sends" in tables:
+                    for (rtxt,) in conn.execute("SELECT reply_text FROM brave_sends ORDER BY ts DESC LIMIT 200").fetchall():
+                        if rtxt and str(rtxt).strip():
+                            corpus.append(str(rtxt).strip())
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+    # Include live Block 4 comments cache if populated
+    try:
+        for cm in (block4_comments._COMMENTS_CACHE.get("comments") or []):
+            if isinstance(cm, dict):
+                txt = str(cm.get("text") or cm.get("comment") or cm.get("body") or "").strip()
+                if txt:
+                    corpus.append(txt)
+    except Exception:
+        pass
+
+    clusters_map: dict[str, dict[str, Any]] = {
+        code: {"code": code, "label": label, "hook_angle": angle, "count": 0, "examples": []}
+        for code, label, angle, _ in OBJECTION_CLUSTERS
+    }
+    for text in corpus:
+        clean_t = re.sub(r"\s+", " ", text).strip()
+        if not clean_t:
+            continue
+        for code, _, _, pat in OBJECTION_CLUSTERS:
+            if pat.search(clean_t):
+                entry = clusters_map[code]
+                entry["count"] += 1
+                if len(entry["examples"]) < 3 and clean_t[:140] not in entry["examples"]:
+                    entry["examples"].append(clean_t[:140])
+
+    ranked = sorted(clusters_map.values(), key=lambda c: (-c["count"], c["code"]))
+    lim = max(1, min(10, int(limit or 8)))
+    res = {
+        "ok": True,
+        "total_scanned": len(corpus),
+        "clusters": ranked[:lim],
+        "top_objections": [c for c in ranked if c["count"] > 0][:3],
+        "updated_at": time.time(),
+        "updated_at_human": time.strftime("%m-%d %H:%M", time.localtime()),
+    }
+    _write_json(DATA_DIR / "block9_live_objections.json", res)
+    return res
+
+
+def _fallback_clone_hooks(pk: str, pg_name: str, win_genes: list[dict[str, Any]], source_winners: list[dict[str, Any]], count: int) -> list[dict[str, Any]]:
+    voc = "compa" if pk == "carlos" else ("mija" if pk == "lupita" else "amiga")
+    templates = [
+        (
+            "Costco 4-in-1 Switch",
+            f"Oye {voc}, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar.",
+        ),
+        (
+            "9PM Kitchen Craving",
+            f"Si a las nueve te da antojo dulce {voc}, prueba dos gomitas con la cena.",
+        ),
+        (
+            "No More Bitter Drops",
+            f"Dejé las gotas amargas {voc}, ahora tomo dos gomitas de berberina en Amazon USA.",
+        ),
+        (
+            "45+ Routine Reset",
+            f"Después de los cuarenta y cinco {voc}, estas dos gomitas sin azúcar cambian tu rutina.",
+        ),
+        (
+            "Walmart vs Rootation",
+            f"Mira {voc}, cuatro ingredientes juntos en dos gomitas de mora disponibles en Amazon Estados Unidos.",
+        ),
+    ]
+    out: list[dict[str, Any]] = []
+    visual = _default_visual_for_page(pk)
+    for idx in range(count):
+        t_label, hook_txt = templates[idx % len(templates)]
+        src_hint = source_winners[idx % len(source_winners)]["caption"] if source_winners else (
+            f"{win_genes[idx % len(win_genes)]['gene_key']}={win_genes[idx % len(win_genes)]['gene_value']}" if win_genes else "Winning gene template"
+        )
+        lint = block2_ai.lint_flow_prompt(spoken_line=hook_txt, visual_prompt=visual, role="hook")
+        out.append({
+            "clone_id": f"CLN-{pk.upper()}-{idx + 1}",
+            "title": f"{pg_name}: {t_label}",
+            "source_winner": str(src_hint)[:100],
+            "arm_a_hook": hook_txt,
+            "visual_prompt": visual,
+            "lint": lint,
+            "status": "READY",
+        })
+    return out
+
+
+def build_winner_clones(page_key: str = "sofia", count: int = 3) -> dict[str, Any]:
+    """Build 1..5 pre-flight-linted Spanish A/B hook clone briefs from Block 8 winners, winning genes & graduated Lab hooks."""
+    pk = (page_key or "sofia").strip().lower()
+    pg = pages_registry.get_page(pk)
+    n = max(1, min(5, int(count or 3)))
+
+    b8 = block8_insights.collect_block8_status()
+    strat = load_strategy_state()
+    top_reels = b8.get("top_reels") or []
+    winners = [
+        r for r in top_reels
+        if (float(r.get("hold_3s_pct") or 0) >= 38.0 or float(r.get("engagement_rate_pct") or 0) >= 1.3)
+    ]
+    if not winners:
+        winners = top_reels[:3]
+
+    win_genes = strat.get("genes", {}).get("winning") or []
+    graduated = [e for e in (strat.get("experiments") or []) if "[Graduated" in str(e.get("title") or "")]
+
+    clones: list[dict[str, Any]] = []
+    # Try Pocket AI (:19830) first when reachable, then backfill/fallback cleanly
+    try:
+        wins_txt = ", ".join(f"{g['gene_key']}={g['gene_value']}" for g in win_genes[:5]) or "costco_4in1, 9pm_craving, sugar_free_gummies"
+        reels_txt = "; ".join(f"{r.get('caption', '')[:60]} (hold={r.get('hold_3s_pct')}%, eng={r.get('engagement_rate_pct')}%)" for r in winners[:3]) or "Top Rootation Reels"
+        grad_txt = "; ".join(f"{e.get('arm_a_hook', '')[:60]}" for e in graduated[:2]) or "none"
+        prompt = (
+            f"Create {n} fresh US Spanish 8s Reel hook clones for {pg['page_name']} ({pg['voice_style']}).\n"
+            f"TOP WINNERS: {reels_txt}\nWINNING GENES: {wins_txt}\nGRADUATED LAB HOOKS: {grad_txt}\n"
+            "STRICT RULES: Each hook 12-16 words MAX, anchor Costco/Walmart/Amazon EE. UU., ZERO medical words (no medicina/cura/diabetes/insulina).\n"
+            f"Output {n} lines strictly as: CLONE_1: <title> | <hook>\n...\nCLONE_{n}: <title> | <hook>"
+        )
+        req = urllib.request.Request(
+            f"{POCKET_AI_URL}/generate",
+            data=json.dumps({"prompt": prompt, "max_tokens": 260}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            adata = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if isinstance(adata, dict) and adata.get("ok"):
+            visual = _default_visual_for_page(pk)
+            for idx, line in enumerate(str(adata.get("text") or "").splitlines()):
+                m = re.match(r"CLONE_\d+\s*:\s*(.+?)\s*\|\s*(.+)$", line.strip(), re.I)
+                if m:
+                    c_title = block2_ai.sanitize_plain_text(m.group(1))[:70]
+                    c_hook = block2_ai.sanitize_plain_text(m.group(2).strip('"'))
+                    lint = block2_ai.lint_flow_prompt(spoken_line=c_hook, visual_prompt=visual, role="hook")
+                    if lint.get("ok"):
+                        clones.append({
+                            "clone_id": f"CLN-{pk.upper()}-{len(clones) + 1}",
+                            "title": c_title or f"{pg['page_name']} Winner Clone #{len(clones) + 1}",
+                            "source_winner": (winners[0].get("caption") if winners else "AI Winner Clone")[:100],
+                            "arm_a_hook": c_hook,
+                            "visual_prompt": visual,
+                            "lint": lint,
+                            "status": "READY",
+                        })
+                        if len(clones) >= n:
+                            break
+    except Exception:
+        pass
+
+    if len(clones) < n:
+        fb = _fallback_clone_hooks(pk, pg["page_name"], win_genes, winners, n)
+        for item in fb:
+            if len(clones) >= n:
+                break
+            item["clone_id"] = f"CLN-{pk.upper()}-{len(clones) + 1}"
+            clones.append(item)
+
+    payload = {
+        "ok": True,
+        "page_key": pk,
+        "page_name": pg["page_name"],
+        "count": len(clones),
+        "created_at": time.time(),
+        "created_at_human": time.strftime("%m-%d %H:%M", time.localtime()),
+        "source_winners": [{"caption": r.get("caption", "")[:80], "hold_3s_pct": r.get("hold_3s_pct"), "engagement_rate_pct": r.get("engagement_rate_pct")} for r in winners[:3]],
+        "clones": clones[:n],
+    }
+    _write_json(DATA_DIR / "block9_winner_clones.json", payload)
+    return payload
+
+
 def collect_block9_status() -> dict[str, Any]:
     b8 = block8_insights.collect_block8_status()
     bneck = diagnose_bottleneck(b8["funnel"])
@@ -1048,6 +1659,16 @@ def collect_block9_status() -> dict[str, Any]:
     lab_brief = _read_json(LAST_LAB_BRIEF_FILE, None)
     ap = get_autopilot_status()
     pages = pages_registry.load_pages()
+    tournament_log = _read_json(DATA_DIR / "block9_tournament_log.json", [])
+    live_objections = _read_json(DATA_DIR / "block9_live_objections.json", None)
+    if live_objections is None:
+        try:
+            live_objections = mine_live_objections(limit=8)
+        except Exception:
+            live_objections = None
+    winner_clones = _read_json(DATA_DIR / "block9_winner_clones.json", None)
+    t_list = tournament_log[:15] if isinstance(tournament_log, list) else []
+    objs_list = (live_objections or {}).get("top_objections") or (live_objections or {}).get("clusters") or []
     return {
         "ok": True,
         "block": 9,
@@ -1059,6 +1680,13 @@ def collect_block9_status() -> dict[str, Any]:
         "last_brief": brief,
         "autopilot": ap,
         "pages": pages,
+        "tournament_log": t_list,
+        "tournament_recent": t_list[:10],
+        "live_objections": live_objections,
+        "objections": objs_list,
+        "winner_clones": winner_clones,
+        "night_factory_active": is_night_factory_active(ap.get("config")),
+        "effective_fleet_reel_cap": _get_effective_fleet_reel_cap(ap.get("config")),
         "crazy_lab": {
             "archetypes": CRAZY_LAB_ARCHETYPES,
             "last_brief": lab_brief,

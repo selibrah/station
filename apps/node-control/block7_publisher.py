@@ -47,7 +47,7 @@ DOWNLOADS_DIR = node_platform.downloads_dir()
 SCHEDULE_FILE = DATA_DIR / "block7_schedule.json"
 PUBLISHER_CFG_FILE = DATA_DIR / "block7_config.json"
 
-MAX_REELS_PER_DAY = 6
+MAX_REELS_PER_DAY = 14
 
 FORBIDDEN_URL_RE = re.compile(
     r"(https?://|www\.|linktw\.in|linktwin\.co|amzn\.to|bit\.ly|amazon\.[a-z]{2,})",
@@ -56,7 +56,7 @@ FORBIDDEN_URL_RE = re.compile(
 
 DEFAULT_CFG: dict[str, Any] = {
     "scheduler_paused": False,
-    "max_per_day": MAX_REELS_PER_DAY,
+    "max_per_day": 0,  # 0 = dynamic sum of active pages' daily_reel_cap (capped at 14)
     "require_ai_label": True,
 }
 
@@ -131,7 +131,24 @@ def init_publish_db(db_path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
-def get_publish_rates(db_path: Path | None = None) -> dict[str, Any]:
+def get_published_filenames(db_path: Path | None = None) -> set[str]:
+    """Return the set of exact Reel filenames already published via publish_now."""
+    conn = init_publish_db(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT filename FROM published_reels WHERE mode='publish_now'"
+        ).fetchall()
+    finally:
+        conn.close()
+    return {str(r[0]).strip() for r in rows if r[0] and str(r[0]).strip()}
+
+
+def get_publish_rates(
+    db_path: Path | None = None,
+    asset_id: str | None = None,
+    page_key: str | None = None,
+    pages_file: Path | None = None,
+) -> dict[str, Any]:
     conn = init_publish_db(db_path)
     try:
         now = time.time()
@@ -140,18 +157,85 @@ def get_publish_rates(db_path: Path | None = None) -> dict[str, Any]:
             (now - 86400,),
         ).fetchone()[0]
         total_cnt = conn.execute("SELECT COUNT(*) FROM published_reels WHERE mode='publish_now'").fetchone()[0]
+        grouped = conn.execute(
+            "SELECT asset_id, page_name, COUNT(*) FROM published_reels "
+            "WHERE mode='publish_now' AND ts>=? GROUP BY asset_id, page_name",
+            (now - 86400,),
+        ).fetchall()
         rows = conn.execute(
             "SELECT ts, filename, caption, mode, ai_label_set FROM published_reels ORDER BY ts DESC LIMIT 15"
         ).fetchall()
     finally:
         conn.close()
+
+    by_asset_cnt: dict[str, int] = {}
+    by_name_cnt: dict[str, int] = {}
+    for aid_row, pname_row, cnt in grouped:
+        a = str(aid_row or "").strip()
+        n = str(pname_row or "").strip().lower()
+        c = int(cnt or 0)
+        if a:
+            by_asset_cnt[a] = by_asset_cnt.get(a, 0) + c
+        if n:
+            by_name_cnt[n] = by_name_cnt.get(n, 0) + c
+
+    sim_limits = pages_registry.get_fleet_sim_limits(pages_file=pages_file)
+    active_pages = pages_registry.get_active_pages(pages_file=pages_file)
+    by_page: dict[str, dict[str, Any]] = {}
+    for pg in active_pages:
+        pk_item = str(pg.get("page_key") or "sofia").strip().lower()
+        aid_item = str(pg.get("asset_id") or "").strip()
+        pname_item = str(pg.get("page_name") or pk_item).strip()
+        pg_lim = (sim_limits.get("per_page") or {}).get(pk_item) or pages_registry.get_effective_page_limits(
+            pk_item, pages_file=pages_file
+        )
+        pg_day = by_asset_cnt.get(aid_item, 0) if aid_item else by_name_cnt.get(pname_item.lower(), 0)
+        if pg_day == 0 and pname_item:
+            pg_day = by_name_cnt.get(pname_item.lower(), 0)
+        pg_cap = int(pg_lim.get("daily_reel_cap") or 2)
+        by_page[pk_item] = {
+            "day_count": pg_day,
+            "max_day": pg_cap,
+            "allowed": pg_day < pg_cap,
+            "ramp_label": str(pg_lim.get("ramp_label") or "Mature"),
+            "ramp_stage": str(pg_lim.get("ramp_stage") or "steady"),
+            "asset_id": aid_item,
+            "page_name": pname_item,
+        }
+
     cfg = load_config()
-    cap = int(cfg.get("max_per_day", MAX_REELS_PER_DAY))
+    cfg_cap = int(cfg.get("max_per_day", 0))
+    fleet_max_day = int(sim_limits["fleet_max_reels_day"])
+    cap = fleet_max_day if cfg_cap <= 0 else min(MAX_REELS_PER_DAY, cfg_cap)
+    fleet_allowed = day_cnt < cap
+
+    allowed = fleet_allowed
+    req_pk = (page_key or "").strip().lower()
+    req_aid = str(asset_id or "").strip()
+    if not req_pk and req_aid:
+        for pk_item, info in by_page.items():
+            if info.get("asset_id") == req_aid:
+                req_pk = pk_item
+                break
+    if req_pk and req_pk in by_page:
+        allowed = fleet_allowed and bool(by_page[req_pk]["allowed"])
+    elif req_pk:
+        pg_lim = pages_registry.get_effective_page_limits(req_pk, pages_file=pages_file)
+        pg_name_low = str(pg_lim.get("page_name") or "").strip().lower()
+        pg_day = by_name_cnt.get(pg_name_low, 0)
+        allowed = fleet_allowed and (pg_day < int(pg_lim.get("daily_reel_cap") or 2))
+    elif req_aid:
+        pg_lim = pages_registry.get_effective_page_limits_by_asset(req_aid, pages_file=pages_file)
+        pg_day = by_asset_cnt.get(req_aid, 0)
+        allowed = fleet_allowed and (pg_day < int(pg_lim.get("daily_reel_cap") or 2))
+
     return {
         "day_count": day_cnt,
         "max_day": cap,
+        "fleet_max_day": fleet_max_day,
         "total_published": total_cnt,
-        "allowed": day_cnt < cap,
+        "allowed": allowed,
+        "by_page": by_page,
         "recent_publishes": [
             {
                 "ts": float(r[0]),
@@ -166,6 +250,13 @@ def get_publish_rates(db_path: Path | None = None) -> dict[str, Any]:
     }
 
 
+def _clamp_max_per_day(raw_val: Any) -> int:
+    val = int(raw_val or 0)
+    if val <= 0:
+        return 0
+    return min(MAX_REELS_PER_DAY, val)
+
+
 def load_config(cfg_file: Path | None = None) -> dict[str, Any]:
     cfg = dict(DEFAULT_CFG)
     p = cfg_file or PUBLISHER_CFG_FILE
@@ -177,7 +268,7 @@ def load_config(cfg_file: Path | None = None) -> dict[str, Any]:
     except Exception:
         pass
     cfg["scheduler_paused"] = bool(cfg.get("scheduler_paused", False))
-    cfg["max_per_day"] = max(1, min(4, int(cfg.get("max_per_day", MAX_REELS_PER_DAY))))
+    cfg["max_per_day"] = _clamp_max_per_day(cfg.get("max_per_day", 0))
     cfg["require_ai_label"] = bool(cfg.get("require_ai_label", True))
     return cfg
 
@@ -187,7 +278,7 @@ def save_config(updates: dict[str, Any], cfg_file: Path | None = None) -> dict[s
     if "scheduler_paused" in updates:
         cfg["scheduler_paused"] = bool(updates["scheduler_paused"])
     if "max_per_day" in updates:
-        cfg["max_per_day"] = max(1, min(4, int(updates["max_per_day"])))
+        cfg["max_per_day"] = _clamp_max_per_day(updates["max_per_day"])
     if "require_ai_label" in updates:
         cfg["require_ai_label"] = bool(updates["require_ai_label"])
     p = cfg_file or PUBLISHER_CFG_FILE
@@ -217,10 +308,40 @@ def lint_reel_caption(caption: str) -> tuple[bool, list[str], list[str]]:
     return len(errors) == 0, errors, warnings
 
 
-def preflight_reel_for_publish(filename: str, caption: str, *, db_path: Path | None = None) -> dict[str, Any]:
-    """Run full Sentinel + Caption + Cap pre-flight gate before touching Brave."""
+def preflight_reel_for_publish(
+    filename: str,
+    caption: str,
+    *,
+    db_path: Path | None = None,
+    page_key: str = "",
+    allow_duplicate: bool = False,
+    sched_file: Path | None = None,
+) -> dict[str, Any]:
+    """Run full Sentinel + Caption + Anti-Duplicate + Cap pre-flight gate before touching Brave."""
     errors: list[str] = []
     warnings: list[str] = []
+
+    clean_name = Path(str(filename or "")).name
+    if clean_name.startswith("."):
+        errors.append(f"Rejected hidden/AppleDouble dotfile '{filename}'")
+
+    pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
+    if not allow_duplicate and filename:
+        if filename in get_published_filenames(db_path):
+            errors.append(f"Duplicate publish blocked: '{filename}' was already published")
+        else:
+            for item in load_schedule(sched_file):
+                if not isinstance(item, dict):
+                    continue
+                if item.get("status") not in ("scheduled", "publishing"):
+                    continue
+                item_pk = (
+                    str(item.get("page_key") or "").strip().lower()
+                    or pages_registry.infer_page_key_from_filename(str(item.get("filename") or ""))
+                )
+                if item.get("filename") == filename and item_pk == pk:
+                    errors.append(f"Duplicate schedule blocked: '{filename}' is already scheduled for '{pk}'")
+                    break
 
     mp4 = block6_factory.resolve_safe_media_path(filename, "ready")
     info: dict[str, Any] = {}
@@ -237,7 +358,7 @@ def preflight_reel_for_publish(filename: str, caption: str, *, db_path: Path | N
     errors.extend(cap_errs)
     warnings.extend(cap_warns)
 
-    rates = get_publish_rates(db_path)
+    rates = get_publish_rates(db_path, page_key=pk)
     if not rates["allowed"]:
         warnings.append(f"Daily publish cap reached ({rates['day_count']}/{rates['max_day']} today)")
 
@@ -248,6 +369,7 @@ def preflight_reel_for_publish(filename: str, caption: str, *, db_path: Path | N
         "file": filename,
         "media": info,
         "rates_allowed": rates["allowed"],
+        "rates_max_day": rates["max_day"],
     }
 
 
@@ -336,6 +458,90 @@ def save_schedule(items: list[dict[str, Any]], sched_file: Path | None = None) -
         tmp.replace(p)
 
 
+def next_staggered_prime_slot_for_page(
+    page_key: str,
+    *,
+    existing_schedule: list[dict[str, Any]] | None = None,
+    now_ts: float | None = None,
+    stagger_sec: int = 1800,
+    min_stagger_sec: int | None = None,
+    pages_file: Path | None = None,
+    views_total: int = 0,
+) -> dict[str, Any] | None:
+    """Pick the next prime slot for `page_key` staggered >= `stagger_sec` from ALL pages' active schedules."""
+    t = time.time() if now_ts is None else float(now_ts)
+    pk = (page_key or "sofia").strip().lower()
+    lim = pages_registry.get_effective_page_limits(
+        pk, views_total=views_total, now_ts=t, pages_file=pages_file
+    )
+    raw_slots = lim.get("prime_slots_utc") or [[17, 0, "12:00 PM EST"], [0, 30, "7:30 PM EST"]]
+    daily_cap = max(1, int(lim.get("daily_reel_cap") or 2))
+
+    sched = existing_schedule if existing_schedule is not None else load_schedule()
+    active_items = [
+        it for it in sched
+        if isinstance(it, dict) and it.get("status") in ("scheduled", "publishing")
+    ]
+    busy_ts = [float(it.get("scheduled_ts") or 0.0) for it in active_items if float(it.get("scheduled_ts") or 0.0) > 0]
+
+    est_tz = datetime.timezone(datetime.timedelta(hours=-5))
+    utc_day_counts: dict[datetime.date, int] = {}
+    est_day_counts: dict[datetime.date, int] = {}
+    for it in active_items:
+        it_pk = (
+            str(it.get("page_key") or "").strip().lower()
+            or pages_registry.infer_page_key_from_filename(str(it.get("filename") or ""))
+        )
+        if it_pk != pk:
+            continue
+        it_ts = float(it.get("scheduled_ts") or 0.0)
+        if it_ts <= 0:
+            continue
+        ud = datetime.datetime.fromtimestamp(it_ts, tz=datetime.timezone.utc).date()
+        ed = datetime.datetime.fromtimestamp(it_ts, tz=est_tz).date()
+        utc_day_counts[ud] = utc_day_counts.get(ud, 0) + 1
+        est_day_counts[ed] = est_day_counts.get(ed, 0) + 1
+
+    now_dt = datetime.datetime.fromtimestamp(t, tz=datetime.timezone.utc)
+    candidates: list[tuple[float, str]] = []
+    for day_offset in (0, 1, 2, 3):
+        base_day = (now_dt + datetime.timedelta(days=day_offset)).date()
+        for slot in raw_slots:
+            if not isinstance(slot, (list, tuple)) or len(slot) < 3:
+                continue
+            hr, mn, lbl = int(slot[0]), int(slot[1]), str(slot[2])
+            dt = datetime.datetime(
+                base_day.year, base_day.month, base_day.day, hr, mn,
+                tzinfo=datetime.timezone.utc,
+            )
+            candidates.append((dt.timestamp(), lbl))
+    candidates.sort(key=lambda x: x[0])
+
+    eff_gap = stagger_sec if min_stagger_sec is None else min_stagger_sec
+    min_gap = max(0, int(eff_gap))
+    for base_ts, lbl in candidates:
+        for shift in (0, 1800, 3600):
+            cand_ts = base_ts + shift
+            if cand_ts <= t + 300:
+                continue
+            if min_gap > 0 and any(abs(cand_ts - b) < min_gap for b in busy_ts):
+                continue
+            cand_utc = datetime.datetime.fromtimestamp(cand_ts, tz=datetime.timezone.utc)
+            cand_est = datetime.datetime.fromtimestamp(cand_ts, tz=est_tz)
+            if utc_day_counts.get(cand_utc.date(), 0) >= daily_cap:
+                continue
+            if est_day_counts.get(cand_est.date(), 0) >= daily_cap:
+                continue
+            shift_note = f" (+{shift // 60}m stagger)" if shift else ""
+            return {
+                "ts": cand_ts,
+                "iso": cand_utc.isoformat(),
+                "label": f"{cand_utc.strftime('%a %b %d')} · {lbl}{shift_note}",
+                "page_key": pk,
+            }
+    return None
+
+
 def enqueue_scheduled_reel(
     filename: str,
     caption: str,
@@ -344,15 +550,33 @@ def enqueue_scheduled_reel(
     page_key: str = "",
     sched_file: Path | None = None,
     db_path: Path | None = None,
+    allow_duplicate: bool = False,
 ) -> dict[str, Any]:
-    pre = preflight_reel_for_publish(filename, caption, db_path=db_path)
+    pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
+    pre = preflight_reel_for_publish(
+        filename,
+        caption,
+        db_path=db_path,
+        page_key=pk,
+        allow_duplicate=allow_duplicate,
+        sched_file=sched_file,
+    )
     if not pre["ok"]:
         return {"ok": False, "error": "; ".join(pre["errors"])}
 
-    pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
     pg = pages_registry.get_page(pk)
     with _SCHED_LOCK:
         items = load_schedule(sched_file)
+        if not allow_duplicate:
+            for it in items:
+                if not isinstance(it, dict) or it.get("status") not in ("scheduled", "publishing"):
+                    continue
+                it_pk = (
+                    str(it.get("page_key") or "").strip().lower()
+                    or pages_registry.infer_page_key_from_filename(str(it.get("filename") or ""))
+                )
+                if it.get("filename") == filename and it_pk == pg["page_key"]:
+                    return {"ok": False, "error": f"Duplicate schedule blocked: '{filename}' is already scheduled for '{pk}'"}
         item_id = f"pub_{int(time.time())}_{len(items)+1}"
         rec = {
             "id": item_id,
@@ -578,6 +802,7 @@ def start_publish_job(
     caption: str,
     mode: str = "draft_only",
     page_key: str = "",
+    allow_duplicate: bool = False,
     on_event: Any = None,
 ) -> dict[str, Any]:
     """Launch background Brave Reels job (`draft_only` or `publish_now`) under shared _BRAVE_LOCK."""
@@ -590,11 +815,11 @@ def start_publish_job(
     target_page_id = str(pg.get("page_id") or "").strip()
     target_page_name = str(pg.get("page_name") or DEFAULT_PAGE_NAME)
 
-    pre = preflight_reel_for_publish(filename, caption)
+    pre = preflight_reel_for_publish(filename, caption, page_key=pk, allow_duplicate=allow_duplicate)
     if not pre["ok"]:
         return {"ok": False, "error": "Pre-flight blocked: " + "; ".join(pre["errors"])}
     if mode == "publish_now" and not pre["rates_allowed"]:
-        return {"ok": False, "error": f"Daily publish cap reached ({MAX_REELS_PER_DAY}/day)"}
+        return {"ok": False, "error": f"Daily publish cap reached ({pre.get('rates_max_day', MAX_REELS_PER_DAY)}/day)"}
 
     with _PUB_LOCK:
         if _PUB_JOB["running"]:
@@ -935,7 +1160,10 @@ def auto_publisher_daemon_loop(on_event: Any = None) -> None:
                     now = time.time()
                     due = next((it for it in items if it.get("status") == "scheduled" and float(it.get("scheduled_ts") or 0) <= now), None)
                     if due:
-                        rates = get_publish_rates()
+                        rates = get_publish_rates(
+                            page_key=str(due.get("page_key") or ""),
+                            asset_id=str(due.get("asset_id") or ""),
+                        )
                         busy, _ = block3_closer._is_phone_busy_with_chrome_or_locked()
                         if rates["allowed"] and not busy:
                             due["status"] = "publishing"

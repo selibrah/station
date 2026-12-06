@@ -52,7 +52,7 @@ import node_platform
 import pages_registry
 import pc_tunnel_setup
 
-APP_VERSION = "2.7.2-zero-click-lens-views"
+APP_VERSION = "2.8.0-roi-max-engine"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1753,6 +1753,15 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             res = block6_factory.inspect_ready_reel(str(body.get("file") or ""))
             self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
             return
+        if path == "/api/v1/block6/archive-reel":
+            res = block6_factory.archive_ready_reel(
+                str(body.get("file") or body.get("filename") or ""),
+                reason=str(body.get("reason") or ""),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Block 6 archived Reel '{res.get('file')}' -> archive_reels/")
+            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
+            return
         if path == "/api/v1/block6/build-reel":
             build_kwargs: dict[str, Any] = {
                 "hook_path": str(body.get("hook_path") or ""),
@@ -1872,12 +1881,44 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
             return
         if path == "/api/v1/block9/autopilot-config":
-            saved = block9_strategist.save_autopilot_config(body if isinstance(body, dict) else {})
+            raw_ap = body if isinstance(body, dict) else {}
+            ap_updates: dict[str, Any] = {}
+            for k in (
+                "enabled",
+                "max_reels_per_day",
+                "max_credits_per_day",
+                "takes_per_reel",
+                "night_factory_enabled",
+                "smart_ready_first",
+                "auto_publish_mode",
+                "check_interval_sec",
+                "broll_sec",
+            ):
+                if k in raw_ap:
+                    ap_updates[k] = raw_ap[k]
+            saved = block9_strategist.save_autopilot_config(ap_updates)
+            reels_lbl = "auto" if saved["max_reels_per_day"] == 0 else str(saved["max_reels_per_day"])
+            cr_lbl = "uncapped (500 cr floor)" if saved["max_credits_per_day"] == 0 else f"{saved['max_credits_per_day']} cr/day"
             append_event(
                 "ok" if saved["enabled"] else "warn",
-                f"Block 9 Full Autopilot {'ON' if saved['enabled'] else 'PAUSED'} (cap: {saved['max_reels_per_day']} Reels/day, {saved['max_credits_per_day']} cr/day, mode={saved['auto_publish_mode']})",
+                f"Block 9 ROI Autopilot {'ON' if saved['enabled'] else 'PAUSED'} (reels={reels_lbl}/day, credits={cr_lbl}, best-of-{saved.get('takes_per_reel', 3)}, night={saved.get('night_factory_enabled', True)}, ready_first={saved.get('smart_ready_first', True)})",
             )
             self._send_json(HTTPStatus.OK, {"config": saved, "block9": block9_strategist.collect_block9_status()})
+            return
+        if path == "/api/v1/block9/mine-objections":
+            res = block9_strategist.mine_live_objections(limit=int(body.get("limit") or 8))
+            if res.get("ok"):
+                append_event("ok", f"Block 9 mined {res.get('total_scanned', 0)} buyer messages into live objection clusters")
+            self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
+            return
+        if path == "/api/v1/block9/clone-winners":
+            res = block9_strategist.build_winner_clones(
+                page_key=str(body.get("page_key") or "sofia"),
+                count=int(body.get("count") or 3),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Block 9 generated {res.get('count', 0)} winner clone brief(s) for {res.get('page_name', res.get('page_key'))}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
             return
         if path == "/api/v1/block9/autopilot-run":
             dry_run = bool(body.get("dry_run", False))
@@ -1914,7 +1955,23 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/pages/update":
             pk = str(body.get("page_key") or "")
-            res = pages_registry.update_page(pk, body if isinstance(body, dict) else {})
+            raw_pg = body if isinstance(body, dict) else {}
+            pg_updates: dict[str, Any] = dict(raw_pg)
+            for k in (
+                "daily_reel_cap",
+                "daily_credit_cap",
+                "takes_per_reel",
+                "dm_hr_cap",
+                "dm_day_cap",
+                "c2dm_hr_cap",
+                "c2dm_day_cap",
+                "public_hr_cap",
+                "public_day_cap",
+                "auto_ramp_enabled",
+            ):
+                if k in raw_pg:
+                    pg_updates[k] = raw_pg[k]
+            res = pages_registry.update_page(pk, pg_updates)
             if res.get("ok"):
                 pg = res["page"]
                 append_event("ok", f"Multi-Page config updated: {pg['page_name']} (enabled={pg['enabled']}, mode={pg['mode']}, asset_id={pg['asset_id'] or 'pending'})")

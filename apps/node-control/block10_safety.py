@@ -27,6 +27,7 @@ import block7_publisher
 import block8_insights
 import block9_strategist
 import buyer_memory
+import pages_registry
 
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
 SAFETY_STATE_FILE = DATA_DIR / "block10_safety_state.json"
@@ -369,13 +370,63 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
     pb_f = b4_fleet["public_comment"]
     ap_u = b9_ap["usage"]
     ap_c = b9_ap["config"]
+    sim_limits = pages_registry.get_fleet_sim_limits()
+    dm_sim_max = int(sim_limits["max_dm_hr"])
+    c2_sim_max = int(sim_limits["max_c2dm_hr"])
+    pb_sim_max = int(sim_limits["max_public_hr"])
+    fleet_reels_max = int(b7_rate["max_day"])
+    ap_max_cr = int(ap_c.get("max_credits_per_day") or 0)
+    live_bal = int(ledger.get("live_balance") or 0)
+    if ap_max_cr == 0:
+        cr_value = f"Uncapped ROI (500 cr floor) · {ap_u['credits_24h']} cr used (Bal {live_bal:,} cr)"
+        cr_allowed = (not ledger.get("available")) or (live_bal >= 500)
+    else:
+        cr_value = f"{ap_u['credits_24h']}/{ap_max_cr} cr (Bal {live_bal:,} cr)"
+        cr_allowed = (ap_u["credits_24h"] + 24) <= ap_max_cr
+
     rate_gauges = [
-        {"name": "Direct Messenger DMs (hr)", "used": b3_rate["hr_count"], "max": b3_rate["max_hr"], "value": f"{b3_fleet['hr_count']}/{b3_rate['max_hr']} hr · {b3_fleet['day_count']} fleet ({b3_rate['day_count']}/{b3_rate['max_day']} pg)", "allowed": b3_rate["allowed"]},
-        {"name": "Cold Comment-to-DM / C2DM (hr)", "used": c2["hr_count"], "max": c2["max_hr"], "value": f"{c2_f['hr_count']}/{c2['max_hr']} hr · {c2_f['day_count']} fleet ({c2['day_count']}/{c2['max_day']} pg)", "allowed": c2["allowed"]},
-        {"name": "Public 0-Link Comments (hr)", "used": pb["hr_count"], "max": pb["max_hr"], "value": f"{pb_f['hr_count']}/{pb['max_hr']} hr · {pb_f['day_count']} fleet ({pb['day_count']}/{pb['max_day']} pg)", "allowed": pb["allowed"]},
-        {"name": "Reels Published (day)", "used": b7_rate["day_count"], "max": b7_rate["max_day"], "value": f"{b7_rate['day_count']}/{b7_rate['max_day']} day", "allowed": b7_rate["allowed"]},
-        {"name": "Autopilot Flow Credits (day)", "used": ap_u["credits_24h"], "max": ap_c["max_credits_per_day"], "value": f"{ap_u['credits_24h']}/{ap_c['max_credits_per_day']} cr (Bal {ledger.get('live_balance', 0):,} cr)", "allowed": (ap_u["credits_24h"] + 24) <= ap_c["max_credits_per_day"]},
+        {"name": "Direct Messenger DMs (hr)", "used": b3_fleet["hr_count"], "max": dm_sim_max, "value": f"{b3_fleet['hr_count']}/{dm_sim_max}/hr SIM · {b3_fleet['day_count']} fleet ({b3_rate['day_count']}/{b3_rate['max_day']} pg)", "allowed": bool(b3_fleet["allowed"] and b3_rate["allowed"])},
+        {"name": "Cold Comment-to-DM / C2DM (hr)", "used": c2_f["hr_count"], "max": c2_sim_max, "value": f"{c2_f['hr_count']}/{c2_sim_max}/hr SIM · {c2_f['day_count']} fleet ({c2['day_count']}/{c2['max_day']} pg)", "allowed": bool(c2_f["allowed"] and c2["allowed"])},
+        {"name": "Public 0-Link Comments (hr)", "used": pb_f["hr_count"], "max": pb_sim_max, "value": f"{pb_f['hr_count']}/{pb_sim_max}/hr SIM · {pb_f['day_count']} fleet ({pb['day_count']}/{pb['max_day']} pg)", "allowed": bool(pb_f["allowed"] and pb["allowed"])},
+        {"name": "Reels Published (day)", "used": b7_rate["day_count"], "max": fleet_reels_max, "value": f"{b7_rate['day_count']}/{fleet_reels_max} Reels fleet", "allowed": b7_rate["allowed"]},
+        {"name": "Autopilot Flow Credits (day)", "used": ap_u["credits_24h"], "max": ap_max_cr, "value": cr_value, "allowed": cr_allowed},
     ]
+
+    schedule_items = block7_publisher.load_schedule()
+    per_page_quotas: list[dict[str, Any]] = []
+    for pg in pages_registry.load_pages():
+        pk = str(pg.get("page_key") or "sofia").strip().lower()
+        aid = str(pg.get("asset_id") or "").strip()
+        eff = pages_registry.get_effective_page_limits(pk)
+        pg_b7 = (b7_rate.get("by_page") or {}).get(pk) or {}
+        reels_24h = int(pg_b7.get("day_count") or 0)
+        sched_cnt = sum(
+            1 for it in schedule_items
+            if isinstance(it, dict)
+            and it.get("status") == "scheduled"
+            and (
+                (str(it.get("page_key") or "").strip().lower()
+                 or pages_registry.infer_page_key_from_filename(str(it.get("filename") or "")))
+                == pk
+            )
+        )
+        pg_dm = block3_closer.get_rate_stats("direct_dm", db_path=db_path, asset_id=aid) if aid else {"hr_count": 0, "day_count": 0}
+        pg_cm = block4_comments.get_comment_rates(db_path=db_path, asset_id=aid) if aid else {"c2dm": {"hr_count": 0, "day_count": 0}, "public_comment": {"hr_count": 0, "day_count": 0}}
+        per_page_quotas.append({
+            "page_key": pk,
+            "page_name": str(pg.get("page_name") or pk),
+            "enabled": bool(pg.get("enabled", False)),
+            "mode": str(pg.get("mode") or "exploit"),
+            "daily_reel_cap": eff["daily_reel_cap"],
+            "reels_24h": reels_24h,
+            "scheduled_count": sched_cnt,
+            "takes_per_reel": eff["takes_per_reel"],
+            "dm_cap": {"hr": eff["dm_hr_cap"], "day": eff["dm_day_cap"], "hr_used": int(pg_dm.get("hr_count") or 0), "day_used": int(pg_dm.get("day_count") or 0)},
+            "c2dm_cap": {"hr": eff["c2dm_hr_cap"], "day": eff["c2dm_day_cap"], "hr_used": int((pg_cm.get("c2dm") or {}).get("hr_count") or 0), "day_used": int((pg_cm.get("c2dm") or {}).get("day_count") or 0)},
+            "public_cap": {"hr": eff["public_hr_cap"], "day": eff["public_day_cap"], "hr_used": int((pg_cm.get("public_comment") or {}).get("hr_count") or 0), "day_used": int((pg_cm.get("public_comment") or {}).get("day_count") or 0)},
+            "ramp_stage": eff["ramp_stage"],
+            "ramp_label": eff["ramp_label"],
+        })
 
     rt_level = ((runtime_snapshot or {}).get("humanized") or {}).get("level") or "ok"
     vip_alerts = dna.get("vip_alerts") or []
@@ -406,8 +457,8 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
     c_caps = {
         "chip": "All within cap" if all(g["allowed"] for g in rate_gauges) else "Cap resting",
         "level": "ok" if all(g["allowed"] for g in rate_gauges) else "warn",
-        "headline": f"DM {b3_rate['hr_count']}/12 · C2DM {c2['hr_count']}/6 · Pub {pb['hr_count']}/15 · Reels {b7_rate['day_count']}/3.",
-        "detail": "SQLite ceilings physically block bursts so Meta never flags Sofía's page.",
+        "headline": f"DM {b3_fleet['hr_count']}/{dm_sim_max} SIM · C2DM {c2_f['hr_count']}/{c2_sim_max} SIM · Pub {pb_f['hr_count']}/{pb_sim_max} SIM · Reels {b7_rate['day_count']}/{fleet_reels_max}.",
+        "detail": "Per-page ROI limits + Shared-SIM SQLite ceilings prevent bursts across all active pages.",
     }
     c_hw = {
         "chip": f"{batt.get('percentage', '?')}% · {batt.get('temperature', '?')}°C" if batt.get("available") else "Watchdog ON",
@@ -434,6 +485,7 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
         "brave_lock_held": brave_busy,
         "loops": loops,
         "rate_gauges": rate_gauges,
+        "per_page_quotas": per_page_quotas,
         "vip_alerts": vip_alerts,
         "humanized": humanized,
     }

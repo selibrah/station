@@ -464,10 +464,12 @@ def get_comment_rates(
     aid = str(asset_id or _cur_aid())
     try:
         now = time.time()
+        fleet_c2dm_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND ts>=?", (now - 3600,)).fetchone()[0]
+        fleet_pub_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND ts>=?", (now - 3600,)).fetchone()[0]
         if all_pages:
-            c2dm_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND ts>=?", (now - 3600,)).fetchone()[0]
+            c2dm_hr = fleet_c2dm_hr
             c2dm_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='c2dm' AND ts>=?", (now - 86400,)).fetchone()[0]
-            pub_hr = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND ts>=?", (now - 3600,)).fetchone()[0]
+            pub_hr = fleet_pub_hr
             pub_day = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind='public_comment' AND ts>=?", (now - 86400,)).fetchone()[0]
             dedup_rows = conn.execute(
                 "SELECT kind, buyer_name FROM brave_sends WHERE kind IN ('c2dm', 'public_comment') AND ts>=?",
@@ -494,20 +496,44 @@ def get_comment_rates(
     finally:
         conn.close()
 
+    sim_limits = pages_registry.get_fleet_sim_limits()
+    fleet_max_c2dm_hr = int(sim_limits["max_c2dm_hr"])
+    fleet_max_pub_hr = int(sim_limits["max_public_hr"])
+    if all_pages:
+        c2dm_max_hr = fleet_max_c2dm_hr
+        pub_max_hr = fleet_max_pub_hr
+        per_page = sim_limits.get("per_page") or {}
+        c2dm_max_day = sum(int(p.get("c2dm_day_cap") or 0) for p in per_page.values()) or 120
+        pub_max_day = sum(int(p.get("public_day_cap") or 0) for p in per_page.values()) or 250
+        ramp_label = f"Fleet ({sim_limits.get('active_page_count', 1)} pages)"
+    else:
+        page_lim = pages_registry.get_effective_page_limits_by_asset(aid)
+        c2dm_max_hr = int(page_lim["c2dm_hr_cap"])
+        c2dm_max_day = int(page_lim["c2dm_day_cap"])
+        pub_max_hr = int(page_lim["public_hr_cap"])
+        pub_max_day = int(page_lim["public_day_cap"])
+        ramp_label = str(page_lim.get("ramp_label") or "Mature")
+
     return {
         "c2dm": {
             "hr_count": c2dm_hr,
-            "max_hr": 6,
+            "max_hr": c2dm_max_hr,
             "day_count": c2dm_day,
-            "max_day": 60,
-            "allowed": c2dm_hr < 6 and c2dm_day < 60,
+            "max_day": c2dm_max_day,
+            "fleet_hr_count": fleet_c2dm_hr,
+            "fleet_max_hr": fleet_max_c2dm_hr,
+            "ramp_label": ramp_label,
+            "allowed": (c2dm_hr < c2dm_max_hr) and (c2dm_day < c2dm_max_day) and (fleet_c2dm_hr < fleet_max_c2dm_hr),
         },
         "public_comment": {
             "hr_count": pub_hr,
-            "max_hr": 15,
+            "max_hr": pub_max_hr,
             "day_count": pub_day,
-            "max_day": 120,
-            "allowed": pub_hr < 15 and pub_day < 120,
+            "max_day": pub_max_day,
+            "fleet_hr_count": fleet_pub_hr,
+            "fleet_max_hr": fleet_max_pub_hr,
+            "ramp_label": ramp_label,
+            "allowed": (pub_hr < pub_max_hr) and (pub_day < pub_max_day) and (fleet_pub_hr < fleet_max_pub_hr),
         },
         "recent_actions": [
             {

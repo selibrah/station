@@ -2783,7 +2783,7 @@
       const charNote = activeCharacter !== 'all' ? ` · ${PERSONA_META[activeCharacter]?.label || activeCharacter}` : '';
       document.getElementById('b6-peek-reels-count').textContent = `${visibleReels.length} ready${charNote}`;
       // Only rebuild thumb strip if list or character filter changed so thumbnails stay smooth
-      const sig = `${activeCharacter}::${visibleReels.slice(0, 6).map((r) => `${r.name}:${r.size_mb}`).join('|')}`;
+      const sig = `${activeCharacter}::${visibleReels.slice(0, 6).map((r) => `${r.name}:${r.size_mb}:${r.status_badge || ''}`).join('|')}`;
       if (rList && rList.dataset.sig !== sig && !hasActiveFormFocus(rList)) {
         rList.dataset.sig = sig;
         rList.replaceChildren();
@@ -2796,6 +2796,9 @@
           for (const r of visibleReels.slice(0, 6)) {
             const pass = Boolean(r.qa?.passed);
             const charKey = inferCharKey(r);
+            const sb = String(r.status_badge || 'READY').toUpperCase();
+            const sbTxt = sb === 'LIVE' ? 'LIVE ✅' : sb === 'SCHEDULED' ? 'SCHEDULED ⏰' : 'READY 📦';
+            const sbCls = sb === 'LIVE' || sb === 'SCHEDULED' ? 'ok' : '';
             const img = safeEl('img', {
               className: 'reel-thumb-img',
               width: 170,
@@ -2813,13 +2816,15 @@
                 'div',
                 { className: 'reel-thumb-meta' },
                 createPersonaBadge(charKey),
+                safeEl('span', { className: `state-chip ${sbCls}`.trim(), textContent: sbTxt }),
                 safeEl('span', { className: 'reel-thumb-name', textContent: r.name.replace(/\.mp4$/i, '') }),
                 safeEl('span', { className: 'mono', style: { fontSize: '12px', color: 'var(--ink-muted)' }, textContent: `${r.duration_sec}s · ${r.size_mb} MB` }),
                 safeEl(
                   'div',
-                  { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' } },
+                  { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
                   safeEl('span', { className: `state-chip ${pass ? 'ok' : 'warn'}`, textContent: pass ? 'PASS' : 'Check' }),
-                  safeEl('button', { type: 'button', className: 'btn btn-sm btn-primary', dataset: { b6Watch: '1', file: r.name }, textContent: 'Watch' })
+                  safeEl('button', { type: 'button', className: 'btn btn-sm btn-primary', dataset: { b6Watch: '1', file: r.name }, textContent: 'Watch' }),
+                  safeEl('button', { type: 'button', className: 'btn btn-sm', dataset: { b6Archive: '1', file: r.name }, textContent: 'Archive' })
                 )
               )
             );
@@ -2887,6 +2892,9 @@
         for (const r of visibleReels) {
           const pass = Boolean(r.qa?.passed);
           const charKey = inferCharKey(r);
+          const sb = String(r.status_badge || 'READY').toUpperCase();
+          const sbTxt = sb === 'LIVE' ? 'LIVE ✅' : sb === 'SCHEDULED' ? `SCHEDULED ⏰${r.scheduled_for ? ` (${r.scheduled_for})` : ''}` : 'READY 📦';
+          const sbCls = sb === 'LIVE' || sb === 'SCHEDULED' ? 'ok' : '';
           const thumb = safeEl('img', {
             className: 'reel-mini-thumb',
             width: 36,
@@ -2907,7 +2915,13 @@
                 'div',
                 {},
                 safeEl('span', { className: 'svc-name mono', textContent: r.name }),
-                safeEl('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', marginTop: '4px' } }, createPersonaBadge(charKey), safeEl('span', { className: 'svc-role', textContent: r.mtime_human || '' }))
+                safeEl(
+                  'div',
+                  { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', marginTop: '4px' } },
+                  createPersonaBadge(charKey),
+                  safeEl('span', { className: `state-chip ${sbCls}`.trim(), textContent: sbTxt }),
+                  safeEl('span', { className: 'svc-role', textContent: r.mtime_human || '' })
+                )
               )
             )
           );
@@ -2925,7 +2939,8 @@
                 'div',
                 { className: 'row-actions' },
                 safeEl('button', { type: 'button', className: 'btn btn-sm btn-primary', dataset: { b6Watch: '1', file: r.name }, textContent: 'Watch' }),
-                safeEl('button', { type: 'button', className: 'btn btn-sm', dataset: { b6Inspect: '1', file: r.name }, textContent: 'Inspect LUFS' })
+                safeEl('button', { type: 'button', className: 'btn btn-sm', dataset: { b6Inspect: '1', file: r.name }, textContent: 'Inspect LUFS' }),
+                safeEl('button', { type: 'button', className: 'btn btn-sm', dataset: { b6Archive: '1', file: r.name }, textContent: 'Archive' })
               )
             )
           );
@@ -3010,6 +3025,25 @@
     const wBtn = e.target.closest('[data-b6-watch]');
     if (wBtn && wBtn.dataset.file) {
       openReelPlayer(wBtn.dataset.file);
+      return;
+    }
+    const aBtn = e.target.closest('[data-b6-archive]');
+    if (aBtn && aBtn.dataset.file) {
+      const fname = aBtn.dataset.file;
+      aBtn.disabled = true;
+      try {
+        const res = await api('POST', 'api/v1/block6/archive-reel', { file: fname, reason: 'Archived from dashboard' });
+        if (res.result?.ok) {
+          renderBlock6(res.block6);
+          notify(`Archived ${fname} -> archive_reels/`);
+        } else {
+          notify(res.result?.error || 'Archive failed');
+        }
+      } catch (err) {
+        if (err.message !== 'AUTH_REQUIRED') notify(`Archive error: ${err.message}`);
+      } finally {
+        aBtn.disabled = false;
+      }
       return;
     }
     const iBtn = e.target.closest('[data-b6-inspect]');
@@ -3888,7 +3922,12 @@
       cToggle.textContent = apOn ? 'Pause Autopilot' : 'Start Autopilot';
       cToggle.className = apOn ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
     }
-    const capTxt = `${ap.usage?.reels_24h || 0}/${ap.config?.max_reels_per_day || 1} Reels · ${ap.usage?.credits_24h || 0}/${ap.config?.max_credits_per_day || 24} cr`;
+    const maxReelsCfg = Number(ap.config?.max_reels_per_day ?? 0);
+    const maxCrCfg = Number(ap.config?.max_credits_per_day ?? 0);
+    const effFleetCap = Number(b9.effective_fleet_reel_cap || maxReelsCfg || 9);
+    const reelsCapLbl = maxReelsCfg === 0 ? `Auto (${effFleetCap})` : String(maxReelsCfg);
+    const crCapLbl = maxCrCfg === 0 ? 'Credits: Uncapped (500 cr floor)' : `${maxCrCfg} cr`;
+    const capTxt = `${ap.usage?.reels_24h || 0}/${reelsCapLbl} Reels · ${ap.usage?.credits_24h || 0} cr (${crCapLbl})`;
     const capChip = document.getElementById('b9-peek-cap-chip');
     if (capChip) capChip.textContent = capTxt;
     const pFeedSub = document.getElementById('b9-peek-feed-sub');
@@ -3904,10 +3943,84 @@
     }
     const rSel = document.getElementById('b9-ap-max-reels');
     const cSel = document.getElementById('b9-ap-max-cr');
+    const tkSel = document.getElementById('b9-ap-takes');
     const mSel = document.getElementById('b9-ap-mode');
-    if (rSel && document.activeElement !== rSel) rSel.value = String(ap.config?.max_reels_per_day || 1);
-    if (cSel && document.activeElement !== cSel) cSel.value = String(ap.config?.max_credits_per_day || 24);
+    const nfChk = document.getElementById('b9-ap-night-factory');
+    const srChk = document.getElementById('b9-ap-smart-ready');
+    if (rSel && document.activeElement !== rSel) rSel.value = String(maxReelsCfg);
+    if (cSel && document.activeElement !== cSel) cSel.value = String(maxCrCfg);
+    const takesN = Number(ap.config?.takes_per_reel ?? 3);
+    if (tkSel && document.activeElement !== tkSel) tkSel.value = String(takesN);
     if (mSel && document.activeElement !== mSel) mSel.value = ap.config?.auto_publish_mode || 'schedule_prime';
+    const nightEn = ap.config?.night_factory_enabled !== false;
+    const smartEn = ap.config?.smart_ready_first !== false;
+    if (nfChk && document.activeElement !== nfChk) nfChk.checked = nightEn;
+    if (srChk && document.activeElement !== srChk) srChk.checked = smartEn;
+    const tChip = document.getElementById('b9-chip-tournament');
+    if (tChip) tChip.textContent = `Best-of-${takesN} Tournament`;
+    const nChip = document.getElementById('b9-chip-night');
+    if (nChip) {
+      const nOn = Boolean(b9.night_factory_active);
+      nChip.textContent = nOn ? 'Night Factory ACTIVE (15m)' : (nightEn ? 'Night Factory (01–07 EST)' : 'Night Factory OFF');
+      nChip.className = `state-chip ${nOn ? 'ok' : ''}`.trim();
+    }
+    const crChip = document.getElementById('b9-chip-credits');
+    if (crChip) crChip.textContent = maxCrCfg === 0 ? 'Credits: Uncapped (500 cr floor)' : `Daily Cap: ${maxCrCfg} cr`;
+
+    // Top mined buyer objections strip
+    const objStrip = document.getElementById('b9-objections-strip');
+    if (objStrip) {
+      const objList = (b9.objections || b9.live_objections?.top_objections || b9.live_objections?.clusters || [])
+        .filter((o) => o && (Number(o.count || 0) > 0 || (o.examples || []).length > 0))
+        .slice(0, 4);
+      objStrip.replaceChildren();
+      if (!objList.length) {
+        objStrip.hidden = true;
+      } else {
+        objStrip.hidden = false;
+        for (const ob of objList) {
+          const ex = Array.isArray(ob.examples) && ob.examples[0] ? ` · "${ob.examples[0].slice(0, 72)}"` : '';
+          objStrip.appendChild(safeEl(
+            'div',
+            { className: 'dna-obj-item' },
+            safeEl(
+              'div',
+              { className: 'dna-obj-top' },
+              safeEl('strong', { style: { fontSize: '12.5px' }, textContent: ob.label || ob.code || 'Objection' }),
+              safeEl('span', { className: 'state-chip ok', textContent: `${ob.count || 0}x` })
+            ),
+            safeEl('div', { className: 'mono', style: { fontSize: '11.5px', color: 'var(--ink-muted)', marginTop: '3px' }, textContent: `${ob.hook_angle || ''}${ex}` })
+          ));
+        }
+      }
+    }
+
+    // Winner Cloner results strip
+    const clStrip = document.getElementById('b9-clone-results');
+    if (clStrip) {
+      const clones = b9.winner_clones?.clones || [];
+      clStrip.replaceChildren();
+      if (!clones.length) {
+        clStrip.hidden = true;
+      } else {
+        clStrip.hidden = false;
+        for (const cl of clones) {
+          const sendBtn = safeEl('button', { type: 'button', className: 'btn btn-sm btn-primary', textContent: 'Send -> Flow' });
+          sendBtn.addEventListener('click', () => sendHookToBlock2Flow(cl.arm_a_hook, cl.visual_prompt));
+          clStrip.appendChild(safeEl(
+            'div',
+            { className: 'dna-obj-item' },
+            safeEl(
+              'div',
+              { className: 'dna-obj-top' },
+              safeEl('strong', { style: { fontSize: '12.5px' }, textContent: cl.title || cl.clone_id || 'Winner Clone' }),
+              safeEl('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, safeEl('span', { className: `state-chip ${cl.lint?.ok ? 'ok' : 'warn'}`, textContent: cl.lint?.ok ? `PASS (${cl.lint.word_count}w)` : 'Check' }), sendBtn)
+            ),
+            safeEl('div', { style: { fontSize: '12.5px', marginTop: '4px' }, textContent: `“${cl.arm_a_hook || ''}”` })
+          ));
+        }
+      }
+    }
     const runBtn = document.getElementById('b9-btn-ap-run');
     const dryBtn = document.getElementById('b9-btn-ap-dry');
     if (runBtn) runBtn.disabled = Boolean(ap.running);
@@ -4106,6 +4219,7 @@
           aidRow.append(inp, btn);
         }
 
+        const capLbl = pg.ramp_label ? `${pg.daily_reel_cap || '?'}/day · ${pg.ramp_label}` : `${pg.daily_reel_cap || '?'}/day`;
         const div = safeEl(
           'div',
           {
@@ -4120,6 +4234,7 @@
             safeEl(
               'div',
               { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+              safeEl('span', { className: 'state-chip', style: { fontSize: '11.5px' }, textContent: capLbl }),
               safeEl('span', { className: `state-chip ${pg.enabled ? 'ok' : 'warn'}`, style: { fontSize: '12px' }, textContent: pg.enabled ? 'ACTIVE' : (pg.asset_id ? 'PAUSED' : 'NEED ASSET ID') }),
               sw
             )
@@ -4202,7 +4317,9 @@
       const res = await api('POST', 'api/v1/block9/autopilot-config', updates);
       renderBlock9(res.block9);
       const c = res.config;
-      notify(`Autopilot ${c.enabled ? 'ON' : 'PAUSED'} · Cap: ${c.max_reels_per_day} Reel(s) & ${c.max_credits_per_day} cr/day`);
+      const rLbl = c.max_reels_per_day === 0 ? 'Auto' : `${c.max_reels_per_day}`;
+      const crLbl = c.max_credits_per_day === 0 ? 'Uncapped (500 cr floor)' : `${c.max_credits_per_day} cr/day`;
+      notify(`Autopilot ${c.enabled ? 'ON' : 'PAUSED'} · ${rLbl} Reels · ${crLbl} · Best-of-${c.takes_per_reel ?? 3}`);
     } catch (err) {
       if (err.message !== 'AUTH_REQUIRED') notify(`Autopilot error: ${err.message}`);
     }
@@ -4211,14 +4328,61 @@
   const toggleAp = () => saveBlock9Autopilot({ enabled: !Boolean(latestBlock9?.autopilot?.enabled) });
   document.getElementById('b9-peek-ap-toggle')?.addEventListener('click', toggleAp);
   document.getElementById('b9-ctrl-ap-toggle')?.addEventListener('click', toggleAp);
-  const saveCaps = () => saveBlock9Autopilot({
-    max_reels_per_day: Number(document.getElementById('b9-ap-max-reels')?.value || 1),
-    max_credits_per_day: Number(document.getElementById('b9-ap-max-cr')?.value || 24),
-    auto_publish_mode: document.getElementById('b9-ap-mode')?.value || 'schedule_prime',
-  });
+  const saveCaps = () => {
+    const rEl = document.getElementById('b9-ap-max-reels');
+    const cEl = document.getElementById('b9-ap-max-cr');
+    const tkEl = document.getElementById('b9-ap-takes');
+    const nfEl = document.getElementById('b9-ap-night-factory');
+    const srEl = document.getElementById('b9-ap-smart-ready');
+    return saveBlock9Autopilot({
+      max_reels_per_day: rEl ? Number(rEl.value) : 0,
+      max_credits_per_day: cEl ? Number(cEl.value) : 0,
+      takes_per_reel: tkEl ? Number(tkEl.value) : 3,
+      night_factory_enabled: nfEl ? Boolean(nfEl.checked) : true,
+      smart_ready_first: srEl ? Boolean(srEl.checked) : true,
+      auto_publish_mode: document.getElementById('b9-ap-mode')?.value || 'schedule_prime',
+    });
+  };
   document.getElementById('b9-ap-max-reels')?.addEventListener('change', saveCaps);
   document.getElementById('b9-ap-max-cr')?.addEventListener('change', saveCaps);
+  document.getElementById('b9-ap-takes')?.addEventListener('change', saveCaps);
   document.getElementById('b9-ap-mode')?.addEventListener('change', saveCaps);
+  document.getElementById('b9-ap-night-factory')?.addEventListener('change', saveCaps);
+  document.getElementById('b9-ap-smart-ready')?.addEventListener('change', saveCaps);
+
+  const runMineObj = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block9/mine-objections', { limit: 8 });
+      if (res.block9) renderBlock9(res.block9);
+      const top = (res.result?.top_objections || [])[0];
+      notify(top ? `Mined ${res.result.total_scanned} msgs · Top: ${top.label} (${top.count}x)` : 'Objection mining complete');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Mine objections error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  document.getElementById('b9-btn-mine-obj')?.addEventListener('click', runMineObj);
+  document.getElementById('b9-ctrl-mine-obj')?.addEventListener('click', runMineObj);
+
+  const runCloneWin = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const pk = activeCharacter !== 'all' ? activeCharacter : 'sofia';
+      const res = await api('POST', 'api/v1/block9/clone-winners', { page_key: pk, count: 3 });
+      if (res.block9) renderBlock9(res.block9);
+      notify(res.result?.ok ? `Cloned ${res.result.count} winning hook briefs for ${res.result.page_name}!` : (res.result?.error || 'Clone failed'));
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Clone winners error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  document.getElementById('b9-btn-clone-win')?.addEventListener('click', runCloneWin);
+  document.getElementById('b9-ctrl-clone-win')?.addEventListener('click', runCloneWin);
 
   document.getElementById('b9-btn-ap-dry')?.addEventListener('click', async () => {
     try {
@@ -4392,6 +4556,44 @@
       row.querySelector('.dna-bar-head').children[0].textContent = g.name;
       row.querySelector('.dna-bar-head').children[1].textContent = g.value;
       rWrap.appendChild(row);
+    }
+    const pqWrap = document.getElementById('b10-page-quotas');
+    const pqList = Array.isArray(b10.per_page_quotas)
+      ? b10.per_page_quotas
+      : (b10.per_page_quotas && typeof b10.per_page_quotas === 'object' ? Object.values(b10.per_page_quotas) : []);
+    if (pqWrap) {
+      pqWrap.replaceChildren();
+      if (!pqList.length) {
+        pqWrap.hidden = true;
+      } else {
+        pqWrap.hidden = false;
+        for (const q of pqList) {
+          if (!q || typeof q !== 'object') continue;
+          const qPk = String(q.page_key || 'sofia').toLowerCase();
+          const qName = q.page_name || qPk;
+          const qRamp = q.ramp_label || q.ramp_stage || 'Steady';
+          const rUsed = Number(q.reels_24h ?? q.reels_today ?? q.pub_day ?? 0);
+          const rMax = Number(q.daily_reel_cap ?? q.limits?.daily_reel_cap ?? 2);
+          const dm = q.dm_cap || {};
+          const cm = q.c2dm_cap || {};
+          const takes = Number(q.takes_per_reel ?? q.limits?.takes_per_reel ?? 3);
+          pqWrap.appendChild(safeEl(
+            'div',
+            { className: 'dna-obj-item' },
+            safeEl(
+              'div',
+              { className: 'dna-obj-top' },
+              safeEl('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } }, createPersonaBadge(qPk), safeEl('strong', { style: { fontSize: '12.5px' }, textContent: qName })),
+              safeEl('span', { className: `state-chip ${q.enabled ? 'ok' : 'warn'}`, textContent: `${qRamp} · Best-of-${takes}` })
+            ),
+            safeEl('div', {
+              className: 'mono',
+              style: { fontSize: '11.5px', color: 'var(--ink-muted)', marginTop: '4px' },
+              textContent: `Reels/day: ${rUsed}/${rMax} (${q.scheduled_count ?? 0} sched) · DMs: ${dm.hr_used ?? 0}/${dm.hr ?? '—'}/hr (${dm.day_used ?? 0}/${dm.day ?? '—'}/d) · C2DM: ${cm.hr_used ?? 0}/${cm.hr ?? '—'}/hr (${cm.day_used ?? 0}/${cm.day ?? '—'}/d)`,
+            })
+          ));
+        }
+      }
     }
 
     // 6-Point System Audit Results
@@ -5730,6 +5932,10 @@
       });
 
       const modeLabel = p.mode === 'crazy_lab' ? 'Crazy Lab' : 'Exploit';
+      const lim = p.limits || {};
+      const effReelCap = Number(lim.daily_reel_cap ?? p.daily_reel_cap ?? 2);
+      const rampLbl = String(lim.ramp_label || p.ramp_label || (pk === 'lupita' ? 'Warmup D1-4 -> 4/day' : '')).trim();
+      const capChipTxt = rampLbl ? `${effReelCap}/day · ${rampLbl}` : `${effReelCap}/day`;
       const head = safeEl(
         'div',
         { className: 'profile-head' },
@@ -5742,6 +5948,7 @@
             'div',
             { className: 'profile-chips-row' },
             safeEl('span', { className: `state-chip ${p.mode === 'crazy_lab' ? 'warn' : 'ok'}`, textContent: modeLabel }),
+            safeEl('span', { className: 'state-chip ok', textContent: capChipTxt }),
             safeEl('span', { className: 'state-chip', textContent: `${p.metrics?.bio_clicks ?? 0} Bio clicks` })
           )
         ),
@@ -5802,14 +6009,26 @@
       );
 
       // 4 Accurate Anti-Ban Capacity Bars (DMs, C2DMs, Public Comments, Reels Published)
+      const dmMaxHr = m.dms_max_hr || lim.dm_hr_cap || 12;
+      const dmMaxDay = m.dms_max_day || lim.dm_day_cap || 100;
+      const c2MaxHr = m.c2dm_max_hr || lim.c2dm_hr_cap || 6;
+      const c2MaxDay = m.c2dm_max_day || lim.c2dm_day_cap || 60;
+      const pubMaxHr = m.public_max_hr || lim.public_hr_cap || 15;
+      const pubMaxDay = m.public_max_day || lim.public_day_cap || 120;
+      const reelMaxDay = m.pub_max_day || lim.daily_reel_cap || p.daily_reel_cap || 2;
       const capsGrid = safeEl(
         'div',
         { className: 'profile-caps' },
-        buildCapBar('DMs/hr', m.dms_hr, m.dms_max_hr || 12, m.dms_day, m.dms_max_day || 100),
-        buildCapBar('C2DMs/hr', m.c2dm_hr, m.c2dm_max_hr || 6, m.c2dm_day, m.c2dm_max_day || 60),
-        buildCapBar('Public/hr', m.public_hr ?? 0, m.public_max_hr || 15, m.public_day ?? 0, m.public_max_day || 120),
-        buildCapBar('Reels/day', m.pub_day ?? 0, m.pub_max_day || p.daily_reel_cap || 2, m.pub_day ?? 0, m.pub_max_day || p.daily_reel_cap || 2)
+        buildCapBar('DMs/hr', m.dms_hr, dmMaxHr, m.dms_day, dmMaxDay),
+        buildCapBar('C2DMs/hr', m.c2dm_hr, c2MaxHr, m.c2dm_day, c2MaxDay),
+        buildCapBar('Public/hr', m.public_hr ?? 0, pubMaxHr, m.public_day ?? 0, pubMaxDay),
+        buildCapBar('Reels/day', m.pub_day ?? 0, reelMaxDay, m.pub_day ?? 0, reelMaxDay)
       );
+      if (lim && (lim.ramp_label || lim.ramp_stage)) {
+        perfStrip.appendChild(safeEl('span', { className: 'state-chip ok', textContent: `Ramp: ${lim.ramp_label || lim.ramp_stage}` }));
+        perfStrip.appendChild(safeEl('span', { className: 'state-chip', textContent: `Reels/day: ${reelMaxDay} · Takes: ${lim.takes_per_reel ?? 3}` }));
+        perfStrip.appendChild(safeEl('span', { className: 'state-chip', textContent: `DMs ${dmMaxHr}/h (${dmMaxDay}/d) · C2DM ${c2MaxHr}/h (${c2MaxDay}/d)` }));
+      }
 
       // Assets Visual Strip
       const assetsStrip = safeEl('div', { className: 'assets-strip' });

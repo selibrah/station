@@ -11,6 +11,7 @@ account on one Android phone (Galaxy S20 FE):
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -34,7 +35,23 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "enabled": True,
         "persona_asset": "02_Persona_Sofia_ES.jpg",
         "voice_style": "Warm, empathetic 48yo US Hispanic friend ('Amiga'), Miami/US Spanish",
-        "daily_reel_cap": 2,
+        "daily_reel_cap": 4,
+        "daily_credit_cap": 0,
+        "takes_per_reel": 3,
+        "dm_hr_cap": 14,
+        "dm_day_cap": 120,
+        "c2dm_hr_cap": 7,
+        "c2dm_day_cap": 70,
+        "public_hr_cap": 18,
+        "public_day_cap": 140,
+        "auto_ramp_enabled": False,
+        "prime_slots_utc": [
+            [14, 0, "9:00 AM EST (Morning)"],
+            [17, 30, "12:30 PM EST (Lunch)"],
+            [22, 0, "5:00 PM EST (Commute)"],
+            [1, 30, "8:30 PM EST (Prime)"],
+        ],
+        "limits_v28_migrated": True,
     },
     {
         "page_key": "carlos",
@@ -48,7 +65,22 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "enabled": True,
         "persona_asset": "03_Persona_Carlos_ES.jpg",
         "voice_style": "Down-to-earth 50yo US Hispanic dad/buddy ('Compa'), Mexican-American US Spanish",
-        "daily_reel_cap": 1,
+        "daily_reel_cap": 3,
+        "daily_credit_cap": 0,
+        "takes_per_reel": 3,
+        "dm_hr_cap": 12,
+        "dm_day_cap": 90,
+        "c2dm_hr_cap": 6,
+        "c2dm_day_cap": 55,
+        "public_hr_cap": 15,
+        "public_day_cap": 110,
+        "auto_ramp_enabled": False,
+        "prime_slots_utc": [
+            [15, 0, "10:00 AM EST (Morning)"],
+            [18, 30, "1:30 PM EST (Lunch)"],
+            [0, 0, "7:00 PM EST (Dinner)"],
+        ],
+        "limits_v28_migrated": True,
     },
     {
         "page_key": "lupita",
@@ -63,8 +95,33 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "persona_asset": "05_Persona_Lupita_ES.jpg",
         "voice_style": "Fiery, hilarious, brutally honest 67yo Mexican-American abuelita ('Mija'/'Hijo'), telenovela drama, zero filter",
         "daily_reel_cap": 2,
+        "daily_credit_cap": 0,
+        "takes_per_reel": 3,
+        "dm_hr_cap": 6,
+        "dm_day_cap": 35,
+        "c2dm_hr_cap": 3,
+        "c2dm_day_cap": 20,
+        "public_hr_cap": 8,
+        "public_day_cap": 45,
+        "auto_ramp_enabled": True,
+        "warmup_started_at": 1796515200.0,
+        "prime_slots_utc": [
+            [16, 0, "11:00 AM EST (Lab AM)"],
+            [23, 0, "6:00 PM EST (Lab PM)"],
+        ],
+        "limits_v28_migrated": True,
     },
 ]
+
+_DEFAULT_BY_KEY: dict[str, dict[str, Any]] = {dp["page_key"]: dp for dp in DEFAULT_PAGES}
+
+SIM_FLEET_LIMITS: dict[str, int] = {
+    "max_dm_hr": 22,
+    "max_c2dm_hr": 12,
+    "max_public_hr": 30,
+    "min_reel_stagger_sec": 1800,
+    "hard_max_reels_day": 14,
+}
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -83,11 +140,54 @@ def _write_json(path: Path, data: Any) -> None:
     tmp.replace(path)
 
 
+def _backfill_page_v28(pg: dict[str, Any]) -> bool:
+    """Backfill v2.8 ROI quota fields cleanly while preserving live asset_id/enabled."""
+    changed = False
+    pk = str(pg.get("page_key") or "").strip().lower()
+    dp = _DEFAULT_BY_KEY.get(pk)
+    fallback = dp or DEFAULT_PAGES[0]
+
+    already_migrated = bool(pg.get("limits_v28_migrated"))
+    missing_v28_core = ("dm_hr_cap" not in pg) or ("prime_slots_utc" not in pg)
+    if not already_migrated:
+        if missing_v28_core and dp is not None:
+            if pg.get("daily_reel_cap") != dp["daily_reel_cap"]:
+                pg["daily_reel_cap"] = dp["daily_reel_cap"]
+                changed = True
+        pg["limits_v28_migrated"] = True
+        changed = True
+
+    quota_keys = (
+        "daily_reel_cap",
+        "daily_credit_cap",
+        "takes_per_reel",
+        "dm_hr_cap",
+        "dm_day_cap",
+        "c2dm_hr_cap",
+        "c2dm_day_cap",
+        "public_hr_cap",
+        "public_day_cap",
+        "auto_ramp_enabled",
+        "prime_slots_utc",
+    )
+    for k in quota_keys:
+        if k not in pg or pg[k] is None:
+            pg[k] = copy.deepcopy(fallback[k])
+            changed = True
+
+    if pg.get("auto_ramp_enabled") and "warmup_started_at" not in pg:
+        pg["warmup_started_at"] = float(
+            (dp or {}).get("warmup_started_at") or time.time()
+        )
+        changed = True
+    return changed
+
+
 def load_pages(pages_file: Path | None = None) -> list[dict[str, Any]]:
     p = pages_file or PAGES_FILE
     items = _read_json(p, None)
     if not isinstance(items, list) or not items:
-        items = [dict(x) for x in DEFAULT_PAGES]
+        items = [copy.deepcopy(x) for x in DEFAULT_PAGES]
         _write_json(p, items)
         return items
     # Ensure all default pages exist if upgrading from an older list
@@ -95,7 +195,10 @@ def load_pages(pages_file: Path | None = None) -> list[dict[str, Any]]:
     changed = False
     for dp in DEFAULT_PAGES:
         if dp["page_key"] not in existing_keys:
-            items.append(dict(dp))
+            items.append(copy.deepcopy(dp))
+            changed = True
+    for pg in items:
+        if isinstance(pg, dict) and _backfill_page_v28(pg):
             changed = True
     if changed:
         _write_json(p, items)
@@ -111,21 +214,167 @@ def get_page(page_key: str, pages_file: Path | None = None) -> dict[str, Any]:
     pages = load_pages(pages_file)
     for pg in pages:
         if pg.get("page_key") == pk:
-            return dict(pg)
-    return dict(pages[0])
+            return copy.deepcopy(pg)
+    return copy.deepcopy(pages[0])
 
 
 def get_active_pages(pages_file: Path | None = None) -> list[dict[str, Any]]:
     """Return all enabled pages that have a valid numeric Meta Business Suite asset_id."""
     pages = load_pages(pages_file)
     active = [
-        dict(pg)
+        copy.deepcopy(pg)
         for pg in pages
         if pg.get("enabled") and re.fullmatch(r"\d{8,24}", str(pg.get("asset_id") or "").strip())
     ]
     if not active:
-        return [dict(pages[0])]
+        return [copy.deepcopy(pages[0])]
     return active
+
+
+def get_effective_page_limits(
+    page_key: str,
+    *,
+    views_total: int = 0,
+    now_ts: float | None = None,
+    pages_file: Path | None = None,
+) -> dict[str, Any]:
+    """Compute effective per-page rate limits, applying Auto-Ramp tiers when enabled."""
+    pg = get_page(page_key, pages_file)
+    now = time.time() if now_ts is None else float(now_ts)
+    views = max(0, int(views_total or 0))
+    auto_ramp = bool(pg.get("auto_ramp_enabled", False))
+    takes_per_reel = max(1, min(4, int(pg.get("takes_per_reel") or 3)))
+    daily_credit_cap = max(0, int(pg.get("daily_credit_cap") or 0))
+
+    if auto_ramp:
+        started_at = float(pg.get("warmup_started_at") or now)
+        age_days = max(0.0, (now - started_at) / 86400.0)
+        if age_days >= 11.0 or views >= 25000:
+            daily_reel_cap = 4
+            dm_hr, dm_day = 12, 90
+            c2dm_hr, c2dm_day = 6, 50
+            pub_hr, pub_day = 12, 80
+            slots = [
+                [16, 0, "11:00 AM EST"],
+                [19, 30, "2:30 PM EST"],
+                [23, 0, "6:00 PM EST"],
+                [2, 30, "9:30 PM EST"],
+            ]
+            ramp_stage, ramp_label = "full", "Full Scale"
+        elif (4.0 <= age_days < 11.0) or (5000 <= views < 25000):
+            daily_reel_cap = 3
+            dm_hr, dm_day = 10, 70
+            c2dm_hr, c2dm_day = 5, 40
+            pub_hr, pub_day = 10, 65
+            slots = [
+                [16, 0, "11:00 AM EST"],
+                [20, 0, "3:00 PM EST"],
+                [23, 0, "6:00 PM EST"],
+            ]
+            ramp_stage, ramp_label = "growth", "Growth D5-10"
+        else:
+            daily_reel_cap = 2
+            dm_hr, dm_day = 6, 35
+            c2dm_hr, c2dm_day = 3, 20
+            pub_hr, pub_day = 8, 45
+            slots = [
+                [16, 0, "11:00 AM EST"],
+                [23, 0, "6:00 PM EST"],
+            ]
+            ramp_stage, ramp_label = "warmup", "Warmup D1-4"
+    else:
+        age_days = None
+        daily_reel_cap = max(1, min(6, int(pg.get("daily_reel_cap") or 2)))
+        dm_hr = max(2, min(25, int(pg.get("dm_hr_cap") or 12)))
+        dm_day = max(10, min(200, int(pg.get("dm_day_cap") or 100)))
+        c2dm_hr = max(1, min(15, int(pg.get("c2dm_hr_cap") or 6)))
+        c2dm_day = max(5, min(120, int(pg.get("c2dm_day_cap") or 60)))
+        pub_hr = max(2, min(30, int(pg.get("public_hr_cap") or 15)))
+        pub_day = max(10, min(250, int(pg.get("public_day_cap") or 120)))
+        slots = copy.deepcopy(
+            pg.get("prime_slots_utc")
+            or [[17, 0, "12:00 PM EST (Lunch Prime)"], [0, 30, "7:30 PM EST (Dinner Prime)"]]
+        )
+        ramp_stage, ramp_label = "steady", "Mature"
+
+    return {
+        "page_key": str(pg.get("page_key") or "sofia"),
+        "page_name": str(pg.get("page_name") or ""),
+        "asset_id": str(pg.get("asset_id") or ""),
+        "enabled": bool(pg.get("enabled", False)),
+        "mode": str(pg.get("mode") or "exploit"),
+        "daily_reel_cap": daily_reel_cap,
+        "daily_credit_cap": daily_credit_cap,
+        "takes_per_reel": takes_per_reel,
+        "dm_hr_cap": dm_hr,
+        "dm_day_cap": dm_day,
+        "c2dm_hr_cap": c2dm_hr,
+        "c2dm_day_cap": c2dm_day,
+        "public_hr_cap": pub_hr,
+        "public_day_cap": pub_day,
+        "auto_ramp_enabled": auto_ramp,
+        "ramp_stage": ramp_stage,
+        "ramp_label": ramp_label,
+        "age_days": round(age_days, 2) if age_days is not None else None,
+        "views_total": views,
+        "prime_slots_utc": slots,
+    }
+
+
+def get_effective_page_limits_by_asset(
+    asset_id: str,
+    *,
+    views_total: int = 0,
+    now_ts: float | None = None,
+    pages_file: Path | None = None,
+) -> dict[str, Any]:
+    """Resolve effective page limits for a Meta Business Suite asset_id."""
+    aid = str(asset_id or "").strip()
+    pages = load_pages(pages_file)
+    matched_key = "sofia"
+    if aid:
+        for pg in pages:
+            if str(pg.get("asset_id") or "").strip() == aid:
+                matched_key = str(pg.get("page_key") or "sofia")
+                break
+    return get_effective_page_limits(
+        matched_key,
+        views_total=views_total,
+        now_ts=now_ts,
+        pages_file=pages_file,
+    )
+
+
+def get_fleet_sim_limits(
+    pages_file: Path | None = None,
+    views_by_page: dict[str, int] | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Return shared-SIM single-phone anti-ban guardrails and active per-page effective limits."""
+    active = get_active_pages(pages_file)
+    vmap = views_by_page or {}
+    per_page: dict[str, dict[str, Any]] = {}
+    for pg in active:
+        pk = str(pg.get("page_key") or "sofia")
+        per_page[pk] = get_effective_page_limits(
+            pk,
+            views_total=int(vmap.get(pk) or 0),
+            now_ts=now_ts,
+            pages_file=pages_file,
+        )
+    fleet_max_reels_day = min(
+        SIM_FLEET_LIMITS["hard_max_reels_day"],
+        sum(int(lim["daily_reel_cap"]) for lim in per_page.values()),
+    )
+    return {
+        "max_dm_hr": SIM_FLEET_LIMITS["max_dm_hr"],
+        "max_c2dm_hr": SIM_FLEET_LIMITS["max_c2dm_hr"],
+        "max_public_hr": SIM_FLEET_LIMITS["max_public_hr"],
+        "min_reel_stagger_sec": SIM_FLEET_LIMITS["min_reel_stagger_sec"],
+        "fleet_max_reels_day": fleet_max_reels_day,
+        "active_page_count": len(active),
+        "per_page": per_page,
+    }
 
 
 def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None = None) -> dict[str, Any]:
@@ -156,12 +405,33 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
         if want_on and not re.fullmatch(r"\d{8,24}", str(target.get("asset_id") or "")):
             return {"ok": False, "error": f"Set Facebook Business Suite asset_id for '{target['page_name']}' before enabling live automation"}
         target["enabled"] = want_on
-    if "daily_reel_cap" in updates:
-        target["daily_reel_cap"] = max(1, min(3, int(updates["daily_reel_cap"])))
+
+    clamp_fields: dict[str, tuple[int, int]] = {
+        "daily_reel_cap": (1, 6),
+        "daily_credit_cap": (0, 5000),
+        "takes_per_reel": (1, 4),
+        "dm_hr_cap": (2, 25),
+        "dm_day_cap": (10, 200),
+        "c2dm_hr_cap": (1, 15),
+        "c2dm_day_cap": (5, 120),
+        "public_hr_cap": (2, 30),
+        "public_day_cap": (10, 250),
+    }
+    for field, (lo, hi) in clamp_fields.items():
+        if field in updates and updates[field] is not None:
+            target[field] = max(lo, min(hi, int(updates[field])))
+
+    if "auto_ramp_enabled" in updates:
+        ramp_on = bool(updates["auto_ramp_enabled"])
+        target["auto_ramp_enabled"] = ramp_on
+        if ramp_on and not target.get("warmup_started_at"):
+            target["warmup_started_at"] = time.time()
+
+    target["limits_v28_migrated"] = True
     target["updated_at"] = time.time()
 
     save_pages(pages, pages_file)
-    return {"ok": True, "page": dict(target), "pages": pages}
+    return {"ok": True, "page": copy.deepcopy(target), "pages": pages}
 
 
 def infer_page_key_from_filename(filename: str) -> str:

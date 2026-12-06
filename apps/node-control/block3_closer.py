@@ -213,8 +213,9 @@ def get_rate_stats(
     aid = str(asset_id or _cur_aid())
     try:
         now = time.time()
+        fleet_hr_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND ts>=?", (kind, now - 3600)).fetchone()[0]
         if all_pages:
-            hr_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND ts>=?", (kind, now - 3600)).fetchone()[0]
+            hr_cnt = fleet_hr_cnt
             day_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND ts>=?", (kind, now - 86400)).fetchone()[0]
             dedup_rows = conn.execute(
                 "SELECT buyer_name FROM brave_sends WHERE kind=? AND ts>=?",
@@ -239,8 +240,30 @@ def get_rate_stats(
     finally:
         conn.close()
 
-    max_hr, max_day = (12, 100) if kind == "direct_dm" else (6, 60)
-    allowed = (hr_cnt < max_hr) and (day_cnt < max_day)
+    sim_limits = pages_registry.get_fleet_sim_limits()
+    fleet_max_hr = int(sim_limits["max_dm_hr"] if kind == "direct_dm" else sim_limits["max_c2dm_hr"])
+    if all_pages:
+        max_hr = fleet_max_hr
+        cap_key = "dm_day_cap" if kind == "direct_dm" else "c2dm_day_cap"
+        per_page = sim_limits.get("per_page") or {}
+        max_day = sum(int(p.get(cap_key) or 0) for p in per_page.values()) or (200 if kind == "direct_dm" else 120)
+        ramp_label = f"Fleet ({sim_limits.get('active_page_count', 1)} pages)"
+    else:
+        page_lim = pages_registry.get_effective_page_limits_by_asset(aid)
+        max_hr = int(page_lim["dm_hr_cap"] if kind == "direct_dm" else page_lim["c2dm_hr_cap"])
+        max_day = int(page_lim["dm_day_cap"] if kind == "direct_dm" else page_lim["c2dm_day_cap"])
+        ramp_label = str(page_lim.get("ramp_label") or "Mature")
+
+    allowed = (hr_cnt < max_hr) and (day_cnt < max_day) and (fleet_hr_cnt < fleet_max_hr)
+    if allowed:
+        reason = "OK"
+    elif fleet_hr_cnt >= fleet_max_hr and hr_cnt < max_hr:
+        reason = f"Shared-SIM hourly ceiling reached ({fleet_hr_cnt}/{fleet_max_hr})"
+    elif hr_cnt >= max_hr:
+        reason = f"Hourly cap reached ({hr_cnt}/{max_hr})"
+    else:
+        reason = f"Daily cap reached ({day_cnt}/{max_day})"
+
     recent_list = [
         {
             "ts": float(r[0]),
@@ -258,11 +281,17 @@ def get_rate_stats(
         "max_hr": max_hr,
         "day_count": day_cnt,
         "max_day": max_day,
+        "fleet_hr_count": fleet_hr_cnt,
+        "fleet_max_hr": fleet_max_hr,
+        "ramp_label": ramp_label,
         "allowed": allowed,
-        "reason": "OK" if allowed else (f"Hourly cap reached ({hr_cnt}/{max_hr})" if hr_cnt >= max_hr else f"Daily cap reached ({day_cnt}/{max_day})"),
+        "reason": reason,
         "recent_sends": recent_list,
         "recent_buyers_24h": recent_buyers,
     }
+
+
+get_rate_limits = get_rate_stats
 
 
 def is_closer_paused() -> bool:
