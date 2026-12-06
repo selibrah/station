@@ -18,6 +18,12 @@ if [ -f "$HOME/rootation/.env.node3" ]; then
   . "$HOME/rootation/.env.node3"
   set +a
 fi
+if [ -f "$DATA_DIR/node.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$DATA_DIR/node.env"
+  set +a
+fi
 
 mkdir -p "$DATA_DIR"
 
@@ -41,13 +47,15 @@ start_app() {
   command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null || true
   nohup python3 "$APP_DIR/server.py" >> "$LOG_FILE" 2>&1 &
   echo $! > "$PID_FILE"
-  sleep 1
-  if curl -fsS -m 3 "http://127.0.0.1:${PORT}/api/v1/health" >/dev/null 2>&1; then
-    echo "station-node-control started on :${PORT} (pid $(cat "$PID_FILE"))"
-  else
-    echo "station-node-control failed health check — see $LOG_FILE" >&2
-    return 1
-  fi
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if curl -fsS -m 2 "http://127.0.0.1:${PORT}/api/v1/health" >/dev/null 2>&1; then
+      echo "station-node-control started on :${PORT} (pid $(cat "$PID_FILE"))"
+      return 0
+    fi
+    sleep 0.4
+  done
+  echo "station-node-control failed health check — see $LOG_FILE" >&2
+  return 1
 }
 
 stop_app() {

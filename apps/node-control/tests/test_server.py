@@ -706,6 +706,55 @@ class TestNodeControlBlock1(unittest.TestCase):
         self.assertLess(warn["score"], 85)
         self.assertIn(warn["threat"], ("CAUTION", "ALERT"))
 
+    def test_block11_fleet_registry_and_provision_blueprint(self):
+        import block11_fleet
+
+        fleet_f = Path(self.tmp.name) / "fleet.json"
+        nodes = block11_fleet.load_fleet(fleet_f)
+        self.assertEqual(len(nodes), 3)
+        self.assertEqual(nodes[0]["node_id"], block11_fleet.LOCAL_NODE_ID)
+        self.assertTrue(nodes[0]["is_local"])
+
+        # Registering Carlos replaces his ready slot cleanly
+        reg = block11_fleet.register_fleet_node(
+            name="Galaxy A54 · Carlos",
+            page_name="Carlos Rutina Real",
+            page_key="carlos",
+            tailscale_ip="100.77.88.99",
+            bio_link="https://linktwin.co/slgfhg",
+            fleet_file=fleet_f,
+        )
+        self.assertTrue(reg["ok"])
+        self.assertEqual(reg["node"]["endpoint"], "http://100.77.88.99:19840")
+        after = block11_fleet.load_fleet(fleet_f)
+        self.assertEqual(len(after), 3)  # replaced slot-carlos
+
+        # Primary node cannot be removed; custom node can be removed
+        bad_rm = block11_fleet.remove_fleet_node(block11_fleet.LOCAL_NODE_ID, fleet_file=fleet_f)
+        self.assertFalse(bad_rm["ok"])
+        good_rm = block11_fleet.remove_fleet_node(reg["node"]["node_id"], fleet_file=fleet_f)
+        self.assertTrue(good_rm["ok"])
+        self.assertEqual(len(block11_fleet.load_fleet(fleet_f)), 2)
+
+        # Provisioning blueprint & humanized summary
+        bp = block11_fleet.build_provision_blueprint(
+            page_key="maya",
+            page_name="Maya's Daily Stack",
+            asset_id="999888777",
+            bio_link="https://linktw.in/hcqhht",
+            adb_serial="192.168.100.125:5555",
+            ssh_host="rootation-maya",
+        )
+        self.assertTrue(bp["ok"])
+        self.assertIn("./ops/provision-brave-phone-node.sh", bp["command"])
+        self.assertIn("--page-key maya", bp["command"])
+        self.assertIn("--bio-link https://linktw.in/hcqhht", bp["command"])
+        self.assertEqual(len(bp["steps"]), 4)
+
+        status = block11_fleet.collect_block11_status(fleet_file=fleet_f)
+        self.assertEqual(status["block"], 11)
+        self.assertEqual(status["humanized"]["cards"]["scale"]["chip"], "11 / 11 Complete")
+
 
 if __name__ == "__main__":
     unittest.main()

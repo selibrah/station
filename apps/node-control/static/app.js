@@ -27,6 +27,8 @@
   let latestBlock8 = null;
   let latestBlock9 = null;
   let latestBlock10 = null;
+  let latestBlock11 = null;
+  let b11ProvisionInitialized = false;
   let b6PreviewBeats = [];
   let b5FilterMode = 'sofia';
   let lastGeneratedDnaHook = null;
@@ -149,20 +151,20 @@
     }, 4500);
   }
 
-  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..10)
+  // Mode Switcher (Easy Peek vs Full Control) + Active Block (1..11)
   function syncVisibility() {
     const isPeek = currentMode === 'peek';
     document.getElementById('tab-peek').setAttribute('aria-selected', String(isPeek));
     document.getElementById('tab-control').setAttribute('aria-selected', String(!isPeek));
 
-    for (let i = 1; i <= 10; i++) {
+    for (let i = 1; i <= 11; i++) {
       const v = document.getElementById(`block-${i}-view`);
       if (v) v.hidden = activeBlock !== i;
     }
 
     document.getElementById('panel-peek').hidden = !isPeek;
     document.getElementById('panel-control').hidden = isPeek;
-    for (let i = 2; i <= 10; i++) {
+    for (let i = 2; i <= 11; i++) {
       const pk = document.getElementById(`panel-b${i}-peek`);
       const ct = document.getElementById(`panel-b${i}-control`);
       if (pk) pk.hidden = !isPeek;
@@ -181,7 +183,7 @@
   }
 
   function setBlock(num) {
-    activeBlock = num >= 1 && num <= 10 ? num : 1;
+    activeBlock = num >= 1 && num <= 11 ? num : 1;
     syncVisibility();
     try { localStorage.setItem('snc_block', String(activeBlock)); } catch (_) {}
     if (drawer?.open) closeDrawer();
@@ -194,13 +196,14 @@
     if (activeBlock === 8) refreshBlock8(true);
     if (activeBlock === 9) refreshBlock9(true);
     if (activeBlock === 10) refreshBlock10(true);
+    if (activeBlock === 11) refreshBlock11(true);
   }
 
   document.getElementById('tab-peek').addEventListener('click', () => setMode('peek'));
   document.getElementById('tab-control').addEventListener('click', () => setMode('control'));
   document.getElementById('peek-open-control').addEventListener('click', () => setMode('control'));
   document.getElementById('peek-goto-control-2').addEventListener('click', () => setMode('control'));
-  for (let i = 2; i <= 10; i++) {
+  for (let i = 2; i <= 11; i++) {
     document.getElementById(`b${i}-peek-open-control`)?.addEventListener('click', () => setMode('control'));
     document.getElementById(`b${i}-peek-goto-ctrl-2`)?.addEventListener('click', () => setMode('control'));
   }
@@ -214,7 +217,7 @@
     const savedMode = localStorage.getItem('snc_mode');
     if (savedMode === 'control' || savedMode === 'peek') currentMode = savedMode;
     const savedBlk = Number(localStorage.getItem('snc_block'));
-    if (savedBlk >= 1 && savedBlk <= 10) activeBlock = savedBlk;
+    if (savedBlk >= 1 && savedBlk <= 11) activeBlock = savedBlk;
   } catch (_) {}
   syncVisibility();
 
@@ -1221,16 +1224,21 @@
   }
 
   // Wire buttons
-  document.getElementById('btn-top-refresh').addEventListener('click', () => {
+  function refreshActiveBlockNow() {
     refreshRuntime(true, false);
     if (activeBlock === 2) refreshBlock2(true);
     if (activeBlock === 3) refreshBlock3(true);
-  });
-  document.getElementById('mobile-refresh').addEventListener('click', () => {
-    refreshRuntime(true, false);
-    if (activeBlock === 2) refreshBlock2(true);
-    if (activeBlock === 3) refreshBlock3(true);
-  });
+    if (activeBlock === 4) refreshBlock4(true);
+    if (activeBlock === 5) refreshBlock5(true);
+    if (activeBlock === 6) refreshBlock6(true);
+    if (activeBlock === 7) refreshBlock7(true);
+    if (activeBlock === 8) refreshBlock8(true);
+    if (activeBlock === 9) refreshBlock9(true);
+    if (activeBlock === 10) refreshBlock10(true);
+    if (activeBlock === 11) refreshBlock11(true);
+  }
+  document.getElementById('btn-top-refresh').addEventListener('click', refreshActiveBlockNow);
+  document.getElementById('mobile-refresh').addEventListener('click', refreshActiveBlockNow);
   document.getElementById('btn-retry-conn').addEventListener('click', () => refreshRuntime(true, false));
   document.getElementById('peek-recheck').addEventListener('click', () => refreshRuntime(true, false));
 
@@ -1672,7 +1680,8 @@
 
   document.querySelectorAll('[data-action="add-node"]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      notify('Run ops/provision-brave-phone-node.sh on any new Android phone over ADB');
+      setBlock(11);
+      setMode('control');
     });
   });
 
@@ -3782,6 +3791,277 @@
     }
   });
 
+  // ---- BLOCK 11: MULTI-PHONE FLEET MANAGER & 1-COMMAND PROVISIONING ----
+  function renderProvisionOutput(res) {
+    if (!res) return;
+    const cmdEl = document.getElementById('b11-prov-cmd');
+    if (cmdEl) cmdEl.value = res.command || '';
+    const stepsWrap = document.getElementById('b11-prov-steps');
+    if (stepsWrap) {
+      stepsWrap.innerHTML = '';
+      for (const s of res.steps || []) {
+        const div = document.createElement('div');
+        div.className = 'dna-obj-item';
+        div.style.fontSize = '12.5px';
+        div.textContent = s;
+        stepsWrap.appendChild(div);
+      }
+    }
+  }
+
+  function applyBlueprintPreset(bp) {
+    if (!bp) return;
+    document.getElementById('b11-prov-key').value = bp.page_key || '';
+    document.getElementById('b11-prov-name').value = bp.page_name || '';
+    document.getElementById('b11-prov-bio').value = bp.bio_link || '';
+    document.getElementById('b11-prov-ssh').value = `rootation-${bp.page_key || 'phone2'}`;
+    if (bp.asset_id) document.getElementById('b11-prov-asset').value = bp.asset_id;
+    // Also pre-fill register form fields if empty or switching personas
+    document.getElementById('b11-reg-name').value = bp.default_node_name || bp.name || '';
+    document.getElementById('b11-reg-page').value = bp.page_name || '';
+    document.getElementById('b11-reg-key').value = bp.page_key || '';
+    document.getElementById('b11-reg-bio').value = bp.bio_link || '';
+  }
+
+  async function generateBlock11Command(silent = false) {
+    try {
+      const res = await api('POST', 'api/v1/block11/provision-cmd', {
+        page_key: document.getElementById('b11-prov-key').value.trim(),
+        page_name: document.getElementById('b11-prov-name').value.trim(),
+        asset_id: document.getElementById('b11-prov-asset').value.trim(),
+        bio_link: document.getElementById('b11-prov-bio').value.trim(),
+        adb_serial: document.getElementById('b11-prov-serial').value.trim(),
+        ssh_host: document.getElementById('b11-prov-ssh').value.trim(),
+      });
+      renderProvisionOutput(res.result);
+      if (!silent) notify(`1-line provision command ready for ${res.result.page_name}`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Blueprint error: ${err.message}`);
+    }
+  }
+
+  function syncFleetRailLists(nodes) {
+    const extras = (nodes || []).filter((n) => !n.is_local);
+    document.querySelectorAll('.node-list').forEach((ul) => {
+      ul.querySelectorAll('li[data-fleet-extra]').forEach((li) => li.remove());
+      for (const n of extras) {
+        const li = document.createElement('li');
+        li.setAttribute('data-fleet-extra', '1');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'node-btn';
+        btn.dataset.block = '11';
+        const ledClass = n.status === 'online' ? 'ok' : (n.status === 'offline' ? 'fault' : '');
+        const subText = n.status === 'online'
+          ? `${n.tailscale_ip || 'Tailscale'} · ${n.blocks_count || 11} blk`
+          : (n.status === 'offline' ? 'Offline — check Tailscale' : 'Ready to provision');
+        btn.innerHTML = `<span class="led ${ledClass}" aria-hidden="true"></span><span class="node-meta"><span class="node-name"></span><span class="node-detail"></span></span>`;
+        btn.querySelector('.node-name').textContent = n.name;
+        btn.querySelector('.node-detail').textContent = subText;
+        li.appendChild(btn);
+        ul.appendChild(li);
+      }
+    });
+  }
+
+  function renderBlock11(b11) {
+    latestBlock11 = b11;
+    const h = b11.humanized;
+    const nodes = b11.nodes || [];
+
+    // Easy Peek Hero
+    document.getElementById('b11-peek-hero').className = `peek-hero ${h.level}`;
+    document.getElementById('b11-peek-badge').className = `status-badge ${h.level}`;
+    document.getElementById('b11-peek-led').className = `led ${h.level}`;
+    document.getElementById('b11-peek-badge-text').textContent = h.badge;
+    document.getElementById('b11-peek-verdict').textContent = h.verdict;
+    document.getElementById('b11-peek-explain').textContent = h.explain;
+    document.getElementById('b11-peek-footer').textContent = h.footer;
+
+    for (const k of ['fleet', 'isolation', 'provisioner', 'scale']) {
+      const c = h.cards[k];
+      if (!c) continue;
+      const chip = document.getElementById(`b11-pk-${k}-chip`);
+      chip.textContent = c.chip;
+      chip.className = `state-chip ${c.level}`;
+      document.getElementById(`b11-pk-${k}-human`).textContent = c.headline;
+      document.getElementById(`b11-pk-${k}-why`).textContent = c.detail;
+    }
+
+    // Sync left rail + mobile drawer node lists
+    syncFleetRailLists(nodes);
+
+    // Persona Quick-Fill Pills
+    const pillsWrap = document.getElementById('b11-blueprint-pills');
+    if (pillsWrap && pillsWrap.children.length === 0 && (b11.blueprints || []).length) {
+      for (const bp of b11.blueprints) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-sm';
+        b.textContent = `${bp.page_name} (${bp.page_key})`;
+        b.addEventListener('click', () => {
+          applyBlueprintPreset(bp);
+          generateBlock11Command(false);
+        });
+        pillsWrap.appendChild(b);
+      }
+    }
+
+    if (!b11ProvisionInitialized && b11.default_provision) {
+      b11ProvisionInitialized = true;
+      renderProvisionOutput(b11.default_provision);
+    }
+
+    // Fleet Nodes Table
+    const tbody = document.getElementById('b11-nodes-tbody');
+    tbody.innerHTML = '';
+    for (const n of nodes) {
+      const tr = document.createElement('tr');
+      const chipCls = n.status === 'online' ? 'ok' : (n.status === 'offline' ? 'fault' : 'warn');
+      const statusTxt = n.status === 'online'
+        ? `ONLINE · ${n.blocks_count || 11}/11 blk${n.latency_ms ? ` · ${n.latency_ms}ms` : ''}`
+        : (n.status === 'offline' ? 'OFFLINE' : 'SLOT READY');
+      tr.innerHTML = `
+        <td data-label="Phone &amp; Page"><strong class="b11-nm"></strong><div class="mono b11-pg" style="font-size:11.5px;color:var(--ink-muted)"></div></td>
+        <td data-label="Tailscale / Endpoint" class="mono b11-ep" style="font-size:12px"></td>
+        <td data-label="Status &amp; OS"><span class="state-chip ${chipCls} b11-st"></span><div class="mono b11-ver" style="font-size:11px;color:var(--ink-muted);margin-top:3px"></div></td>
+        <td data-label="150% Bio Link" class="mono b11-bio" style="font-size:12px"></td>
+        <td data-label="Actions" class="col-actions b11-act"></td>
+      `;
+      tr.querySelector('.b11-nm').textContent = n.is_local ? `${n.name} (This Phone)` : n.name;
+      tr.querySelector('.b11-pg').textContent = `${n.page_name}${n.asset_id ? ` · ${n.asset_id}` : ''}`;
+      tr.querySelector('.b11-ep').textContent = n.tailscale_ip || n.endpoint || 'Not assigned yet';
+      tr.querySelector('.b11-st').textContent = statusTxt;
+      tr.querySelector('.b11-ver').textContent = n.version || '';
+      tr.querySelector('.b11-bio').textContent = n.bio_link || '—';
+
+      const act = tr.querySelector('.b11-act');
+      if (n.public_url && !n.is_local) {
+        const a = document.createElement('a');
+        a.href = n.public_url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.className = 'btn btn-sm btn-primary';
+        a.textContent = 'Open';
+        act.appendChild(a);
+      }
+      if (!n.is_local) {
+        const pBtn = document.createElement('button');
+        pBtn.type = 'button';
+        pBtn.className = 'btn btn-sm';
+        pBtn.textContent = 'Provision';
+        pBtn.addEventListener('click', () => {
+          applyBlueprintPreset({
+            page_key: n.page_key,
+            page_name: n.page_name,
+            bio_link: n.bio_link,
+            asset_id: n.asset_id,
+            default_node_name: n.name.replace(' (Slot)', ''),
+          });
+          generateBlock11Command(false);
+          document.getElementById('b11-prov-heading')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+        act.appendChild(pBtn);
+
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'btn btn-sm';
+        rmBtn.style.marginLeft = '6px';
+        rmBtn.textContent = 'Remove';
+        rmBtn.addEventListener('click', () => {
+          openConfirm(
+            `Remove ${n.name}?`,
+            'Removes this phone node or slot from the Block 11 fleet registry. Does not touch any phone software.',
+            'Remove',
+            async () => {
+              try {
+                const res = await api('POST', 'api/v1/block11/remove-node', { node_id: n.node_id });
+                renderBlock11(res.block11);
+                notify(`Removed ${n.name}`);
+              } catch (err) {
+                if (err.message !== 'AUTH_REQUIRED') notify(`Remove error: ${err.message}`);
+              }
+            }
+          );
+        });
+        act.appendChild(rmBtn);
+      } else {
+        const tag = document.createElement('span');
+        tag.className = 'state-chip ok';
+        tag.textContent = 'Primary';
+        act.appendChild(tag);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function refreshBlock11(silent = true) {
+    try {
+      const b11 = await api('GET', 'api/v1/block11/status');
+      renderBlock11(b11);
+      if (!silent) notify('Fleet status refreshed');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED' && !silent) notify(`Block 11 error: ${err.message}`);
+    }
+  }
+
+  async function runFleetProbe(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block11/probe-fleet', {});
+      renderBlock11(res.block11);
+      notify(`Fleet Probe: ${res.result.online} online · ${res.result.offline} offline · ${res.result.slots} slots ready`);
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Probe error: ${err.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  document.getElementById('b11-peek-probe')?.addEventListener('click', (e) => runFleetProbe(e.currentTarget));
+  document.getElementById('b11-ctrl-probe')?.addEventListener('click', (e) => runFleetProbe(e.currentTarget));
+  document.getElementById('b11-peek-refresh')?.addEventListener('click', () => refreshBlock11(false));
+  document.getElementById('b11-btn-gen-cmd')?.addEventListener('click', () => generateBlock11Command(false));
+  document.getElementById('b11-btn-copy-cmd')?.addEventListener('click', async () => {
+    const val = document.getElementById('b11-prov-cmd')?.value || '';
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      notify('Provision command copied to clipboard!');
+    } catch (_) {
+      document.getElementById('b11-prov-cmd')?.select();
+      notify('Selected command — press Cmd+C to copy');
+    }
+  });
+
+  document.getElementById('b11-register-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('b11-btn-register');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('POST', 'api/v1/block11/register-node', {
+        name: document.getElementById('b11-reg-name').value.trim(),
+        page_name: document.getElementById('b11-reg-page').value.trim(),
+        page_key: document.getElementById('b11-reg-key').value.trim(),
+        tailscale_ip: document.getElementById('b11-reg-ts').value.trim(),
+        asset_id: document.getElementById('b11-reg-asset').value.trim(),
+        bio_link: document.getElementById('b11-reg-bio').value.trim(),
+        public_url: document.getElementById('b11-reg-url').value.trim(),
+      });
+      if (res.result?.ok) {
+        renderBlock11(res.block11);
+        e.target.reset();
+        notify(`Registered ${res.result.node.name} in your fleet!`);
+      } else {
+        notify(res.result?.error || 'Could not register phone');
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Register error: ${err.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
   // Live polling (pauses when tab is hidden to save mobile battery; faster polling during render jobs)
   function startPolling() {
     stopPolling();
@@ -3797,6 +4077,7 @@
         if (activeBlock === 8) refreshBlock8(true);
         if (activeBlock === 9 || latestBlock9?.autopilot?.running) refreshBlock9(true);
         if (activeBlock === 10) refreshBlock10(true);
+        if (activeBlock === 11) refreshBlock11(true);
       }
     }, 6000);
   }
@@ -3815,6 +4096,7 @@
       if (activeBlock === 8) refreshBlock8(true);
       if (activeBlock === 9) refreshBlock9(true);
       if (activeBlock === 10) refreshBlock10(true);
+      if (activeBlock === 11) refreshBlock11(true);
       startPolling();
     } else {
       stopPolling();
@@ -3831,5 +4113,6 @@
   refreshBlock8(true);
   refreshBlock9(true);
   refreshBlock10(true);
+  refreshBlock11(true);
   startPolling();
 })();

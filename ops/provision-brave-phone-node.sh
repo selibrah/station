@@ -1,24 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-Command Multi-Phone Fleet Provisioner (Brave + Phone Station v0.5.2 + Pocket AI + Termux)
+# One-Command Multi-Phone Fleet Provisioner (Brave + Phone Station v0.5.6 + Station Node Control v2.0 11-Block OS + Termux:Boot)
 # Zero Linux Chromium, Zero Meta App Review, Zero Mac Dependency after setup!
 #
 # Usage:
 #   ./ops/provision-brave-phone-node.sh --serial <ADB_SERIAL_OR_IP:5555> \
-#       [--ssh-host jazolino-s20fe] [--page-key sofia] [--asset-id 1538603465993151]
+#       [--ssh-host rootation-carlos] [--page-key carlos] [--page-name "Carlos Rutina Real"] \
+#       [--asset-id <META_ASSET_ID>] [--bio-link https://linktwin.co/slgfhg]
 
 SERIAL=""
 SSH_HOST=""
 PAGE_KEY="sofia"
+PAGE_NAME="Sofía Bienestar"
 ASSET_ID=""
+BIO_LINK=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --serial) SERIAL="$2"; shift 2 ;;
     --ssh-host) SSH_HOST="$2"; shift 2 ;;
     --page-key) PAGE_KEY="$2"; shift 2 ;;
+    --page-name) PAGE_NAME="$2"; shift 2 ;;
     --asset-id) ASSET_ID="$2"; shift 2 ;;
+    --bio-link) BIO_LINK="$2"; shift 2 ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -52,10 +57,21 @@ adb -s "$SERIAL" shell "
 adb -s "$SERIAL" tcpip 5555 >/dev/null 2>&1 || true
 
 if [ -n "$SSH_HOST" ]; then
-  echo "[3/4] Deploying brave_phone_transport.py + standalone MCP gateway to $SSH_HOST..."
-  scp -o ConnectTimeout=8 "$ROOTATION_REPO/scripts/brave_phone_transport.py" "$SSH_HOST:~/rootation/scripts/brave_phone_transport.py"
-  scp -o ConnectTimeout=8 "$STATION_REPO/mobile/mcp-gateway/server.mjs" "$SSH_HOST:~/phone-station/server.mjs"
-  ssh -o ConnectTimeout=8 "$SSH_HOST" "chmod +x ~/rootation/scripts/brave_phone_transport.py"
+  echo "[3/4] Deploying 11-Block Station Node Control v2.0 + standalone MCP gateway to $SSH_HOST..."
+  ssh -o ConnectTimeout=8 "$SSH_HOST" "mkdir -p ~/station-node-control/static ~/station-node-control/data ~/phone-station ~/.termux/boot"
+  scp -q -o ConnectTimeout=8 "$STATION_REPO/apps/node-control/"*.py "$STATION_REPO/apps/node-control/start.sh" "$SSH_HOST:~/station-node-control/"
+  scp -q -o ConnectTimeout=8 "$STATION_REPO/apps/node-control/static/"* "$SSH_HOST:~/station-node-control/static/"
+  scp -q -o ConnectTimeout=8 "$STATION_REPO/mobile/mcp-gateway/server.mjs" "$SSH_HOST:~/phone-station/server.mjs"
+  ssh -o ConnectTimeout=8 "$SSH_HOST" "
+    chmod +x ~/station-node-control/start.sh
+    cat > ~/station-node-control/data/node.env <<EOF
+export ROOTATION_PAGE_NAME=\"$PAGE_NAME\"
+export ROOTATION_ASSET_ID=\"$ASSET_ID\"
+export ROOTATION_BIO_LINK=\"$BIO_LINK\"
+export NODE_CONTROL_NODE_ID=\"phone-$PAGE_KEY\"
+EOF
+    ~/station-node-control/start.sh restart || true
+  "
 else
   echo "[3/4] Skipping Termux SSH sync (pass --ssh-host <host> once Termux SSH is configured)."
 fi

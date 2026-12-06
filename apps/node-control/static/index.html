@@ -78,8 +78,8 @@
                 </span>
               </button>
             </li>
-            <li>
-              <button type="button" class="node-btn" disabled title="Clone via ops/provision-brave-phone-node.sh">
+            <li data-fleet-extra="1">
+              <button type="button" class="node-btn" data-block="11" title="Open Block 11 to provision Carlos">
                 <span class="led" aria-hidden="true"></span>
                 <span class="node-meta">
                   <span class="node-name">Phone #2 · Carlos (slot)</span>
@@ -104,7 +104,7 @@
             <li><button type="button" class="block-btn" data-block="8"><span>8. Insights &amp; Telemetry</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="9"><span>9. Growth Strategist</span><span class="block-pill">Live</span></button></li>
             <li><button type="button" class="block-btn" data-block="10"><span>10. Safety &amp; Watchdog</span><span class="block-pill">Live</span></button></li>
-            <li class="block-item"><span>11. Multi-Phone Fleet</span><span class="block-pill">Next</span></li>
+            <li><button type="button" class="block-btn" data-block="11"><span>11. Multi-Phone Fleet</span><span class="block-pill">Live</span></button></li>
           </ul>
         </div>
       </div>
@@ -129,6 +129,7 @@
         <button type="button" class="block-strip-btn" data-block="8">8. Insights</button>
         <button type="button" class="block-strip-btn" data-block="9">9. Strategist</button>
         <button type="button" class="block-strip-btn" data-block="10">10. Safety</button>
+        <button type="button" class="block-strip-btn" data-block="11">11. Fleet</button>
       </nav>
 
       <!-- Top Mode Switcher + Live Sync Indicator -->
@@ -2613,6 +2614,200 @@
           </section>
         </div>
       </div><!-- /block-10-view -->
+
+      <!-- BLOCK 11 CONTAINER: MULTI-PHONE FLEET MANAGER & 1-COMMAND PROVISIONER -->
+      <div id="block-11-view" hidden>
+        <!-- BLOCK 11: EASY PEEK -->
+        <div id="panel-b11-peek" class="peek-wrap">
+          <section class="peek-hero ok" id="b11-peek-hero">
+            <div class="peek-hero-copy">
+              <span class="status-badge ok" id="b11-peek-badge">
+                <span class="led ok" id="b11-peek-led" style="margin-top:0" aria-hidden="true"></span>
+                <span id="b11-peek-badge-text">Fleet Ready · 1 Live</span>
+              </span>
+              <h1 class="peek-verdict" id="b11-peek-verdict">Checking your Android phone node fleet...</h1>
+              <p class="peek-explain" id="b11-peek-explain">Manage Sofía's live S20 FE and clone all 11 blocks onto additional phones for Carlos, Maya, or Mateo in ~2 minutes.</p>
+            </div>
+            <div class="peek-cta-stack">
+              <button type="button" class="btn btn-primary btn-lg" id="b11-peek-probe">Probe Fleet Health</button>
+              <button type="button" class="btn" id="b11-peek-open-control">Add / Provision Phone</button>
+            </div>
+          </section>
+
+          <section class="peek-grid" aria-label="Humanized Multi-Phone Fleet overview">
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">Fleet Status</span>
+                <span class="state-chip ok" id="b11-pk-fleet-chip">...</span>
+              </div>
+              <p class="peek-card-human" id="b11-pk-fleet-human">Checking live phone nodes...</p>
+              <p class="peek-card-why" id="b11-pk-fleet-why">All registered phones and armed expansion slots over Tailscale.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">100% Account Isolation</span>
+                <span class="state-chip ok" id="b11-pk-isolation-chip">100% Isolated</span>
+              </div>
+              <p class="peek-card-human" id="b11-pk-isolation-human">Each phone holds its own real Android Brave cookies, IP, &amp; 150% Bio link.</p>
+              <p class="peek-card-why" id="b11-pk-isolation-why">Zero shared browser fingerprints, zero Meta API risk, zero Facebook cookies on your Mac.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">1-Command Cloner</span>
+                <span class="state-chip ok" id="b11-pk-provisioner-chip">1-Command Setup</span>
+              </div>
+              <p class="peek-card-human" id="b11-pk-provisioner-human">ops/provision-brave-phone-node.sh clones all 11 blocks in ~2 minutes.</p>
+              <p class="peek-card-why" id="b11-pk-provisioner-why">Auto-installs Phone Station v0.5.6 APK, Doze hardening, Node Control v2.0, &amp; Termux:Boot.</p>
+            </article>
+
+            <article class="peek-card">
+              <div class="peek-card-top">
+                <span class="peek-card-title">11-Block Standalone OS</span>
+                <span class="state-chip ok" id="b11-pk-scale-chip">11 / 11 Complete</span>
+              </div>
+              <p class="peek-card-human" id="b11-pk-scale-human">All 11 Rootation Phone Node Control blocks are LIVE &amp; verified!</p>
+              <p class="peek-card-why" id="b11-pk-scale-why">Scale to Phone #2 (Carlos), Phone #3 (Maya), or Phone #4 (Mateo) anytime.</p>
+            </article>
+          </section>
+
+          <div class="peek-footer-bar">
+            <span id="b11-peek-footer">Syncing Multi-Phone Fleet...</span>
+            <div class="peek-footer-actions">
+              <button type="button" class="btn btn-sm" id="b11-peek-refresh">Refresh Fleet</button>
+              <button type="button" class="btn btn-sm" id="b11-peek-goto-ctrl-2">Open Provisioner &amp; Registry</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 11: FULL CONTROL & QUICK FIX -->
+        <div id="panel-b11-control" class="control-wrap" hidden>
+          <!-- Registered Fleet Nodes Table -->
+          <section class="panel" aria-labelledby="b11-nodes-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b11-nodes-heading">Registered Android Phone Nodes &amp; Expansion Slots</h2>
+                <span class="panel-sub" id="b11-nodes-sub">Probe every phone over Tailscale or click Provision to generate its 1-line setup command</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-primary" id="b11-ctrl-probe">Probe All Phones</button>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="b11-nodes-heading">
+              <table class="services-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Phone &amp; Page</th>
+                    <th scope="col">Tailscale / Endpoint</th>
+                    <th scope="col">Status &amp; OS</th>
+                    <th scope="col">150% Bio Link</th>
+                    <th scope="col" class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="b11-nodes-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Split Workbench: 1-Command Provisioning Blueprint + Register New Phone -->
+          <div class="ops-grid">
+            <section class="panel" aria-labelledby="b11-prov-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b11-prov-heading">1-Command Phone Provisioner Blueprint</h2>
+                  <span class="panel-sub">Pick a Rootation persona preset to generate the exact ADB + Termux setup command</span>
+                </div>
+                <span class="state-chip ok">~2 min clone</span>
+              </div>
+              <div class="tool-body">
+                <div style="display:flex;gap:6px;flex-wrap:wrap" id="b11-blueprint-pills"></div>
+
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
+                  <div>
+                    <label class="field-label" for="b11-prov-key">Page key</label>
+                    <input id="b11-prov-key" type="text" class="auth-input" style="font-family:var(--font-mono)" value="carlos" placeholder="carlos">
+                  </div>
+                  <div>
+                    <label class="field-label" for="b11-prov-name">Facebook Page name</label>
+                    <input id="b11-prov-name" type="text" class="auth-input" style="font-family:var(--font-sans)" value="Carlos Rutina Real" placeholder="Carlos Rutina Real">
+                  </div>
+                  <div>
+                    <label class="field-label" for="b11-prov-asset">Meta Asset ID (optional)</label>
+                    <input id="b11-prov-asset" type="text" class="auth-input" style="font-family:var(--font-mono)" placeholder="15386034...">
+                  </div>
+                  <div>
+                    <label class="field-label" for="b11-prov-bio">150% Bio Link</label>
+                    <input id="b11-prov-bio" type="text" class="auth-input" style="font-family:var(--font-mono)" value="https://linktwin.co/slgfhg" placeholder="https://linktwin.co/...">
+                  </div>
+                  <div>
+                    <label class="field-label" for="b11-prov-serial">ADB Serial or Wi-Fi IP:5555</label>
+                    <input id="b11-prov-serial" type="text" class="auth-input" style="font-family:var(--font-mono)" value="<PHONE_ADB_IP:5555>" placeholder="192.168.100.120:5555">
+                  </div>
+                  <div>
+                    <label class="field-label" for="b11-prov-ssh">Termux SSH Host</label>
+                    <input id="b11-prov-ssh" type="text" class="auth-input" style="font-family:var(--font-mono)" value="rootation-carlos" placeholder="rootation-carlos">
+                  </div>
+                </div>
+
+                <div class="tool-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="b11-btn-gen-cmd">Generate 1-Line Command</button>
+                  <button type="button" class="btn btn-sm" id="b11-btn-copy-cmd">Copy Command</button>
+                </div>
+
+                <label class="field-label" for="b11-prov-cmd" style="margin-top:4px">Run on your Mac terminal (Station v2 repo)</label>
+                <textarea id="b11-prov-cmd" class="field-textarea mono" rows="3" readonly></textarea>
+
+                <div class="dna-obj-list" id="b11-prov-steps" style="margin-top:4px"></div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="b11-reg-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="b11-reg-heading">Register Provisioned Phone in Fleet</h2>
+                  <span class="panel-sub">Add a provisioned phone's Tailscale IP to probe &amp; open it from your fleet rail</span>
+                </div>
+              </div>
+              <form id="b11-register-form" class="tool-body">
+                <div>
+                  <label class="field-label" for="b11-reg-name">Phone label *</label>
+                  <input id="b11-reg-name" type="text" class="auth-input" style="font-family:var(--font-sans)" required placeholder="e.g. Galaxy A54 · Carlos">
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
+                  <div>
+                    <label class="field-label" for="b11-reg-page">Facebook Page name *</label>
+                    <input id="b11-reg-page" type="text" class="auth-input" style="font-family:var(--font-sans)" required placeholder="Carlos Rutina Real">
+                  </div>
+                  <div>
+                    <label class="field-label" for="b11-reg-key">Page key</label>
+                    <input id="b11-reg-key" type="text" class="auth-input" style="font-family:var(--font-mono)" placeholder="carlos">
+                  </div>
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
+                  <div>
+                    <label class="field-label" for="b11-reg-ts">Tailscale IP (port 19840)</label>
+                    <input id="b11-reg-ts" type="text" class="auth-input" style="font-family:var(--font-mono)" placeholder="100.x.y.z">
+                  </div>
+                  <div>
+                    <label class="field-label" for="b11-reg-asset">Meta Asset ID</label>
+                    <input id="b11-reg-asset" type="text" class="auth-input" style="font-family:var(--font-mono)" placeholder="15386034...">
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label" for="b11-reg-bio">150% Bio Link</label>
+                  <input id="b11-reg-bio" type="text" class="auth-input" style="font-family:var(--font-mono)" placeholder="https://linktwin.co/slgfhg">
+                </div>
+                <div>
+                  <label class="field-label" for="b11-reg-url">Public Funnel URL (optional)</label>
+                  <input id="b11-reg-url" type="url" class="auth-input" style="font-family:var(--font-mono)" placeholder="https://phone2.taile2f93c.ts.net/node-control/">
+                </div>
+                <div class="tool-actions">
+                  <button type="submit" class="btn btn-primary btn-sm" id="b11-btn-register">Register Phone in Fleet</button>
+                </div>
+              </form>
+            </section>
+          </div>
+        </div>
+      </div><!-- /block-11-view -->
     </main>
   </div>
 

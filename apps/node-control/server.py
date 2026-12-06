@@ -43,9 +43,10 @@ import block7_publisher
 import block8_insights
 import block9_strategist
 import block10_safety
+import block11_fleet
 import buyer_memory
 
-APP_VERSION = "1.11.0-block10-safety"
+APP_VERSION = "2.0.0-fleet-complete"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1124,7 +1125,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]})
+            self._send_json(HTTPStatus.OK, {"ok": True, "service": "station-node-control", "version": APP_VERSION, "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]})
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -1188,6 +1189,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, block10_safety.collect_block10_status(collect_runtime_snapshot(False)))
+            return
+        if path == "/api/v1/block11/status":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block11_fleet.collect_block11_status())
             return
         if path == "/api/v1/block6/thumb":
             if not self._require_auth():
@@ -1689,6 +1695,42 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             res = block10_safety.run_full_safety_audit()
             append_event("ok" if res["ok"] else "warn", f"Block 10 Safety Audit: {res['passed']}/{res['total']} checks passed ({res['latency_ms']} ms)")
             self._send_json(HTTPStatus.OK, {"result": res, "block10": block10_safety.collect_block10_status(collect_runtime_snapshot(False))})
+            return
+        if path == "/api/v1/block11/probe-fleet":
+            res = block11_fleet.probe_all_fleet_nodes()
+            append_event("ok", f"Block 11 probed fleet: {res['online']} online, {res['offline']} offline, {res['slots']} ready slots")
+            self._send_json(HTTPStatus.OK, {"result": res, "block11": block11_fleet.collect_block11_status()})
+            return
+        if path == "/api/v1/block11/register-node":
+            res = block11_fleet.register_fleet_node(
+                name=str(body.get("name") or ""),
+                page_name=str(body.get("page_name") or ""),
+                page_key=str(body.get("page_key") or ""),
+                asset_id=str(body.get("asset_id") or ""),
+                bio_link=str(body.get("bio_link") or ""),
+                endpoint=str(body.get("endpoint") or ""),
+                tailscale_ip=str(body.get("tailscale_ip") or ""),
+                public_url=str(body.get("public_url") or ""),
+                ssh_host=str(body.get("ssh_host") or ""),
+            )
+            if res.get("ok"):
+                append_event("ok", f"Block 11 registered fleet node: {res['node']['name']} ({res['node']['page_name']})")
+            self._send_json(HTTPStatus.OK, {"result": res, "block11": block11_fleet.collect_block11_status()})
+            return
+        if path == "/api/v1/block11/remove-node":
+            res = block11_fleet.remove_fleet_node(str(body.get("node_id") or ""))
+            self._send_json(HTTPStatus.OK, {"result": res, "block11": block11_fleet.collect_block11_status()})
+            return
+        if path == "/api/v1/block11/provision-cmd":
+            res = block11_fleet.build_provision_blueprint(
+                page_key=str(body.get("page_key") or "carlos"),
+                page_name=str(body.get("page_name") or "Carlos Rutina Real"),
+                asset_id=str(body.get("asset_id") or ""),
+                bio_link=str(body.get("bio_link") or ""),
+                adb_serial=str(body.get("adb_serial") or "<PHONE_ADB_IP:5555>"),
+                ssh_host=str(body.get("ssh_host") or ""),
+            )
+            self._send_json(HTTPStatus.OK, {"result": res})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
