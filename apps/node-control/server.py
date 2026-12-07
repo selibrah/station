@@ -1907,13 +1907,20 @@ def watchdog_loop() -> None:
                     audit_res = block10_safety.run_full_safety_audit(
                         include_visual_qa=True,
                         capture_live_qa=(not brave_is_busy),
+                        on_event=append_event,
+                        auto_halt_on_meta_wall=True,
                     )
                     vqa = audit_res.get("visual_qa") or {}
                     verdict = str(vqa.get("verdict") or ("PASS" if audit_res.get("ok") else "WARN"))
                     vqa_score = int(vqa.get("score") or 0)
                     vqa_n = int(vqa.get("audited_captures") or 0)
                     top_find = (vqa.get("findings") or [{}])[0].get("detail", "") if vqa.get("findings") else ""
-                    if verdict == "CRITICAL":
+                    if audit_res.get("auto_halted_meta_wall"):
+                        append_event(
+                            "fault",
+                            f"EMERGENCY AUTO-HALT (Meta Wall): Visual QA paused ALL 5 loops — {top_find}",
+                        )
+                    elif verdict == "CRITICAL":
                         append_event(
                             "fault",
                             f"CRITICAL Auto Visual QA ({vqa_score}/100 · {audit_res.get('passed')}/{audit_res.get('total')} checks): {top_find}",

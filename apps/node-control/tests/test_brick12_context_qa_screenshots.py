@@ -297,6 +297,55 @@ class TestBrick12ContextQAScreenshots(unittest.TestCase):
         self.assertTrue(vqa_check["ok"])
         self.assertEqual(audit["visual_qa"]["verdict"], "PASS")
 
+    def test_10_meta_wall_triggers_emergency_auto_halt(self) -> None:
+        import block10_safety
+
+        db_p = Path(self.tmp.name) / "state_wall.db"
+        state_f = Path(self.tmp.name) / "b10_wall.json"
+        wall_rep = {
+            "ok": False,
+            "verdict": "CRITICAL",
+            "score": 55,
+            "audited_captures": 1,
+            "findings_count": 1,
+            "findings": [{"severity": "critical", "code": "META_WALL_OR_CHECKPOINT", "detail": "Meta danger wall detected: 'account restricted'"}],
+            "summary": "Visual QA CRITICAL (55/100)",
+        }
+        with mock.patch.object(block10_safety, "_probe_http", return_value=(True, 10.0, {"a11y_connected": True, "device_locked": False, "cookies_ready": True})), \
+             mock.patch.object(block10_safety.block5_links, "verify_shortlink_zero_click", return_value={"ok": True, "method": "linktwin_api_zero_click"}), \
+             mock.patch.object(block10_safety.qa_screenshots, "run_visual_qa_audit", return_value=wall_rep), \
+             mock.patch.object(block10_safety, "emergency_stop_all", return_value={"ok": True, "halted": True}) as m_halt:
+            audit = block10_safety.run_full_safety_audit(
+                state_file=state_f,
+                db_path=db_p,
+                include_visual_qa=True,
+                capture_live_qa=True,
+                evidence_dir=self.edir,
+                auto_halt_on_meta_wall=True,
+            )
+        self.assertTrue(audit["auto_halted_meta_wall"])
+        m_halt.assert_called_once()
+        vqa_check = next(c for c in audit["checks"] if c["id"] == "visual_qa")
+        self.assertFalse(vqa_check["ok"])
+        self.assertIn("AUTO-HALTED ALL 5 LOOPS", vqa_check["detail"])
+
+    def test_11_buyer_chat_mentioning_checkpoint_never_false_halts(self) -> None:
+        # Active open Messenger thread where buyer wrote 'session expired' must NOT trigger Meta Wall!
+        self.assertEqual(
+            qa_screenshots._detect_meta_danger_wall(
+                "business.facebook.com/latest/inbox/all",
+                "Reply in Messenger... | Buyer said: mi app dice session expired | Send",
+            ),
+            "",
+        )
+        # Actual Meta checkpoint URL or full-screen lock MUST still trigger!
+        self.assertTrue(
+            qa_screenshots._detect_meta_danger_wall("https://www.facebook.com/checkpoint/12345", "Confirm your identity")
+        )
+        self.assertTrue(
+            qa_screenshots._detect_meta_danger_wall("business.facebook.com", "Account restricted — Confirm your identity")
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

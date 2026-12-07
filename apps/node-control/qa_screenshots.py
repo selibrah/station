@@ -524,8 +524,13 @@ def capture_live_context_snapshot(
 
 
 _QA_URL_RE = re.compile(r"https?://|linktw\.in/|linktwin\.co/|amzn\.to/", re.I)
+_META_DANGER_URL_TERMS = (
+    "/checkpoint",
+    "facebook.com/login",
+    "business.facebook.com/login",
+    "account_quality",
+)
 _META_DANGER_WALL_TERMS = (
-    "checkpoint",
     "account restricted",
     "temporarily blocked",
     "confirm your identity",
@@ -533,13 +538,23 @@ _META_DANGER_WALL_TERMS = (
     "log in to facebook",
     "your account has been disabled",
     "we suspended your account",
+    "your account has been locked",
+    "help us confirm it's you",
+    "checkpoint",
 )
 
 
 def _detect_meta_danger_wall(url_hint: str, labels_join: str) -> str:
-    hay = f"{url_hint or ''} | {labels_join or ''}".lower()
+    low_url = (url_hint or "").lower()
+    for ut in _META_DANGER_URL_TERMS:
+        if ut in low_url:
+            return f"url:{ut}"
+    low_dom = (labels_join or "").lower()
+    # Prevent false positives when an active Messenger thread is open and a buyer mentions these words
+    if "reply in messenger" in low_dom:
+        return ""
     for term in _META_DANGER_WALL_TERMS:
-        if term in hay:
+        if term in low_dom:
             return term
     return ""
 

@@ -173,6 +173,8 @@ def run_full_safety_audit(
     include_visual_qa: bool = True,
     capture_live_qa: bool | None = None,
     evidence_dir: Path | str | None = None,
+    on_event: Any = None,
+    auto_halt_on_meta_wall: bool = True,
 ) -> dict[str, Any]:
     """Execute a live zero-trust system audit across hardware, endpoints, SQLite integrity, disk, 150% link, and Visual QA."""
     t0 = time.monotonic()
@@ -266,6 +268,7 @@ def run_full_safety_audit(
 
     # 7. Automated Context-Aware Visual QA Audit (live screenshot + recent send invariants)
     visual_qa: dict[str, Any] | None = None
+    auto_halted_meta_wall = False
     if include_visual_qa:
         eff_live_qa = (db_path is None and evidence_dir is None) if capture_live_qa is None else bool(capture_live_qa)
         try:
@@ -275,12 +278,28 @@ def run_full_safety_audit(
                 evidence_dir=evidence_dir,
                 db_path=db_path,
             )
+            wall_findings = [
+                f for f in (visual_qa.get("findings") or [])
+                if str(f.get("code") or "") == "META_WALL_OR_CHECKPOINT"
+            ]
+            if wall_findings and auto_halt_on_meta_wall:
+                wall_detail = str(wall_findings[0].get("detail") or "Meta checkpoint/restriction wall detected")
+                emergency_stop_all(
+                    reason=f"Auto Visual QA Meta Wall Guard: {wall_detail[:160]}",
+                    on_event=on_event,
+                    state_file=state_file,
+                )
+                auto_halted_meta_wall = True
             vqa_ok = (visual_qa.get("verdict") != "CRITICAL") and int(visual_qa.get("score") or 0) >= 80
             checks.append({
                 "id": "visual_qa",
                 "name": "Automated Context Visual QA",
                 "ok": vqa_ok,
-                "detail": str(visual_qa.get("summary") or "Visual QA evaluated"),
+                "detail": (
+                    f"AUTO-HALTED ALL 5 LOOPS — {visual_qa.get('summary')}"
+                    if auto_halted_meta_wall
+                    else str(visual_qa.get("summary") or "Visual QA evaluated")
+                ),
             })
         except Exception as e:
             checks.append({
@@ -300,6 +319,7 @@ def run_full_safety_audit(
         "total": len(checks),
         "checks": checks,
         "visual_qa": visual_qa,
+        "auto_halted_meta_wall": auto_halted_meta_wall,
     }
     save_safety_state({"last_audit": audit}, state_file=state_file)
     return audit
