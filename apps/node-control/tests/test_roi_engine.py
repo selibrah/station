@@ -441,7 +441,7 @@ class TestROIEngine(unittest.TestCase):
             self.assertIn("night_factory_active", st9)
 
     def test_server_version_and_routes_present(self):
-        self.assertTrue(server.APP_VERSION.startswith("2."))
+        self.assertTrue(server.APP_VERSION.startswith(("2.", "3.")))
         src = (NODE_CONTROL_DIR / "server.py").read_text(encoding="utf-8")
         for route in (
             "/api/v1/block6/archive-reel",

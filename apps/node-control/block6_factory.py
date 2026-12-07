@@ -35,6 +35,30 @@ from typing import Any
 
 import node_platform
 
+broadcast_compositor: Any = None
+lipsync_cloner: Any = None
+_STUDIO_IMPORTS_TRIED = False
+
+
+def _load_studio_modules() -> None:
+    """Lazily import sibling broadcast modules after block6_factory finishes initializing."""
+    global broadcast_compositor, lipsync_cloner, _STUDIO_IMPORTS_TRIED
+    if _STUDIO_IMPORTS_TRIED:
+        return
+    _STUDIO_IMPORTS_TRIED = True
+    if broadcast_compositor is None:
+        try:
+            import broadcast_compositor as _bc  # type: ignore[import-not-found]
+            broadcast_compositor = _bc
+        except ImportError:
+            pass
+    if lipsync_cloner is None:
+        try:
+            import lipsync_cloner as _lc  # type: ignore[import-not-found]
+            lipsync_cloner = _lc
+        except ImportError:
+            pass
+
 ROOTATION_DIR = node_platform.rootation_dir()
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
 GENERATED_DIR = ROOTATION_DIR / "generated"
@@ -81,6 +105,11 @@ _BUILD_JOB: dict[str, Any] = {
     "size_mb": 0.0,
     "qa": None,
     "error": "",
+    "broadcast_mode": False,
+    "face_safe_y": None,
+    "karaoke_frames": 0,
+    "antidup_seed": "",
+    "comment_bubble": None,
 }
 
 
@@ -947,6 +976,18 @@ def broll_ambient_audio_source() -> str:
     return "anoisesrc=color=pink:amplitude=0.012:sample_rate=48000,aformat=channel_layouts=stereo"
 
 
+def list_archived_reels(limit: int = 15) -> list[str]:
+    """Return up to `limit` archived MP4 filenames from ARCHIVE_DIR sorted newest first."""
+    if not ARCHIVE_DIR.exists():
+        return []
+    files = [
+        p for p in ARCHIVE_DIR.iterdir()
+        if p.is_file() and p.suffix.lower() == ".mp4" and not _is_hidden_or_appledouble(p.name)
+    ]
+    files.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+    return [p.name for p in files[: max(1, int(limit or 15))]]
+
+
 def start_build_reel_job(
     *,
     hook_path: str,
@@ -957,6 +998,14 @@ def start_build_reel_job(
     output_name: str = "",
     page_key: str = "",
     normalize_audio: bool = True,
+    broadcast_mode: bool = True,
+    comment_author: str = "",
+    comment_question: str = "",
+    callout_badge: str = "",
+    enable_karaoke: bool = True,
+    enable_face_safe: bool = True,
+    enable_dynamic_zoom: bool = True,
+    enable_antidup: bool = True,
     on_event: Any = None,
 ) -> dict[str, Any]:
     """Validate inputs fail-closed and launch background 9:16 FFmpeg + Captions assembly on the phone."""
@@ -989,13 +1038,29 @@ def start_build_reel_job(
         stem = default_stem
     out_filename = f"{stem}.mp4"
 
+    c_author = str(comment_author or "").strip()
+    c_question = str(comment_question or "").strip()
+    comment_bubble = (
+        {"author": c_author or "Seguidora", "question": c_question}
+        if (c_author or c_question)
+        else None
+    )
+    c_badge = str(callout_badge or "").strip()
+    _load_studio_modules()
+    comp_fn = (
+        getattr(broadcast_compositor, "compose_broadcast_reel", None)
+        if (broadcast_mode and broadcast_compositor is not None)
+        else None
+    )
+    use_broadcast = bool(broadcast_mode and callable(comp_fn))
+
     with _JOB_LOCK:
         if _BUILD_JOB["running"]:
             return {"ok": False, "error": f"Another Reel build is already running ({_BUILD_JOB['output_name']})"}
         _BUILD_JOB.update({
             "running": True,
             "state": "running",
-            "stage": "Starting 9:16 Video Factory on S20 FE...",
+            "stage": "Starting Broadcast Studio 9:16 render..." if use_broadcast else "Starting 9:16 Video Factory on S20 FE...",
             "output_name": out_filename,
             "output_file": "",
             "started_at": time.time(),
@@ -1004,6 +1069,11 @@ def start_build_reel_job(
             "size_mb": 0.0,
             "qa": None,
             "error": "",
+            "broadcast_mode": use_broadcast,
+            "face_safe_y": None,
+            "karaoke_frames": 0,
+            "antidup_seed": "",
+            "comment_bubble": comment_bubble,
         })
 
     def worker() -> None:
@@ -1018,94 +1088,138 @@ def start_build_reel_job(
             READY_DIR.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="b6_factory_") as td:
                 wd = Path(td)
-                rendered_caps: list[dict[str, Any]] = []
-                if beats:
-                    _BUILD_JOB["stage"] = f"Rendering {len(beats)} 1080x1920 Cyan caption PNGs..."
-                    rendered_caps = _render_caption_pngs(beats, wd)
-
-                # Step 1: Normalize Hook (and optional 4K jar B-roll) to clean 1080x1920 30fps base MP4
-                _BUILD_JOB["stage"] = "Encoding 1080x1920 9:16 base video..."
-                base_mp4 = wd / "base_1080x1920.mp4"
-                vf_scale = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1"
-
-                if broll_p:
-                    b_sec = max(2.0, min(6.0, float(broll_sec or 3.5)))
-                    h_norm = wd / "hook_norm.mp4"
-                    b_norm = wd / "broll_norm.mp4"
-                    # Encode Hook to 1080x1920 30fps with stereo 48kHz audio
-                    h_cmd = [FFMPEG, "-y", "-i", str(hook_p)]
-                    if not hook_info.get("has_audio"):
-                        h_cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-shortest"]
-                    h_cmd += ["-vf", vf_scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", str(h_norm)]
-                    p1 = subprocess.run(h_cmd, capture_output=True, text=True, timeout=180)
-                    if p1.returncode != 0:
-                        raise RuntimeError(f"Hook encode failed: {p1.stderr[-300:]}")
-
-                    _BUILD_JOB["stage"] = f"Splicing {b_sec:.1f}s 4K physical jar B-roll ({broll_p.name})..."
-                    def _broll_cmd(lavfi_src: str) -> list[str]:
-                        return [
-                            FFMPEG, "-y", "-t", f"{b_sec:.2f}", "-i", str(broll_p),
-                            "-f", "lavfi", "-t", f"{b_sec:.2f}", "-i", lavfi_src,
-                            "-map", "0:v:0", "-map", "1:a:0",
-                            "-vf", vf_scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", "-shortest", str(b_norm),
-                        ]
-
-                    p2 = subprocess.run(_broll_cmd(broll_ambient_audio_source()), capture_output=True, text=True, timeout=180)
-                    if p2.returncode != 0:
-                        p2 = subprocess.run(
-                            _broll_cmd("anullsrc=channel_layout=stereo:sample_rate=48000"),
-                            capture_output=True, text=True, timeout=180,
-                        )
-                    if p2.returncode != 0:
-                        raise RuntimeError(f"B-roll encode failed: {p2.stderr[-300:]}")
-
-                    concat_txt = wd / "concat.txt"
-                    concat_txt.write_text(f"file '{h_norm}'\nfile '{b_norm}'\n", encoding="utf-8")
-                    p3 = subprocess.run(
-                        [FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(base_mp4)],
-                        capture_output=True, text=True, timeout=90,
-                    )
-                    if p3.returncode != 0:
-                        raise RuntimeError(f"Concat failed: {p3.stderr[-300:]}")
-                else:
-                    h_cmd = [FFMPEG, "-y", "-i", str(hook_p)]
-                    if not hook_info.get("has_audio"):
-                        h_cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-shortest"]
-                    h_cmd += ["-vf", vf_scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", str(base_mp4)]
-                    p1 = subprocess.run(h_cmd, capture_output=True, text=True, timeout=180)
-                    if p1.returncode != 0:
-                        raise RuntimeError(f"Base encode failed: {p1.stderr[-300:]}")
-
-                # Step 2: Overlay timed 1080x1920 RGBA caption PNGs + EBU R128 -14 LUFS loudness normalization
-                _BUILD_JOB["stage"] = "Compositing captions + -14 LUFS audio mastering..."
                 out_tmp = wd / out_filename
-                cmd = [FFMPEG, "-y", "-i", str(base_mp4)]
-                for cap in rendered_caps:
-                    cmd += ["-i", cap["out_png"]]
+                face_safe_y: Any = None
+                karaoke_frames = 0
+                antidup_seed = ""
+                cb_meta = comment_bubble
 
-                if rendered_caps:
-                    fg_parts: list[str] = []
-                    prev = "[0:v]"
-                    for idx, cap in enumerate(rendered_caps, 1):
-                        nxt = f"[v{idx}]" if idx < len(rendered_caps) else "[vout]"
-                        fg_parts.append(f"{prev}[{idx}:v]overlay=0:0:enable='between(t,{cap['start']:.2f},{cap['end']:.2f})'{nxt}")
-                        prev = nxt
-                    cmd += ["-filter_complex", ";".join(fg_parts), "-map", "[vout]", "-map", "0:a?"]
+                if use_broadcast and callable(comp_fn):
+                    _BUILD_JOB["stage"] = "Compositing Broadcast Studio 9:16 Reel..."
+
+                    def _progress_cb(*args: Any, **kwargs: Any) -> None:
+                        msg = str(kwargs.get("stage") or (args[0] if args else "") or "").strip()
+                        if msg:
+                            _BUILD_JOB["stage"] = msg[:160]
+
+                    comp_res = comp_fn(
+                        hook_path=str(hook_p),
+                        output_path=str(out_tmp),
+                        script_text=script_text,
+                        captions=beats if beats else None,
+                        broll_path=str(broll_p) if broll_p else None,
+                        broll_sec=max(2.0, min(6.0, float(broll_sec or 3.5))),
+                        page_key=pk,
+                        comment_bubble=comment_bubble,
+                        callout_badge=c_badge,
+                        enable_karaoke=bool(enable_karaoke),
+                        enable_face_safe=bool(enable_face_safe),
+                        enable_dynamic_zoom=bool(enable_dynamic_zoom),
+                        enable_antidup=bool(enable_antidup),
+                        normalize_audio=bool(normalize_audio),
+                        progress_cb=_progress_cb,
+                    )
+                    if isinstance(comp_res, dict):
+                        if comp_res.get("ok") is False:
+                            raise RuntimeError(str(comp_res.get("error") or "Broadcast compositor failed"))
+                        alt_out = comp_res.get("output_path")
+                        if not out_tmp.exists() and alt_out and Path(str(alt_out)).exists():
+                            shutil.copy2(str(alt_out), out_tmp)
+                        face_safe_y = comp_res.get("face_safe_y")
+                        karaoke_frames = int(comp_res.get("karaoke_frames") or 0)
+                        antidup_seed = str(comp_res.get("antidup_seed") or "")
+                        if "comment_bubble" in comp_res:
+                            cb_meta = comp_res.get("comment_bubble")
+                    if not out_tmp.exists():
+                        raise RuntimeError("Broadcast compositor did not produce output MP4")
                 else:
-                    cmd += ["-map", "0:v", "-map", "0:a?"]
+                    rendered_caps: list[dict[str, Any]] = []
+                    if beats:
+                        _BUILD_JOB["stage"] = f"Rendering {len(beats)} 1080x1920 Cyan caption PNGs..."
+                        rendered_caps = _render_caption_pngs(beats, wd)
 
-                if normalize_audio:
-                    cmd += ["-af", "loudnorm=I=-14:TP=-1.5:LRA=11"]
+                    # Step 1: Normalize Hook (and optional 4K jar B-roll) to clean 1080x1920 30fps base MP4
+                    _BUILD_JOB["stage"] = "Encoding 1080x1920 9:16 base video..."
+                    base_mp4 = wd / "base_1080x1920.mp4"
+                    vf_scale = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1"
 
-                cmd += [
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
-                    "-movflags", "+faststart", str(out_tmp),
-                ]
-                pf = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
-                if pf.returncode != 0:
-                    raise RuntimeError(f"Final Reel composite failed: {pf.stderr[-350:]}")
+                    if broll_p:
+                        b_sec = max(2.0, min(6.0, float(broll_sec or 3.5)))
+                        h_norm = wd / "hook_norm.mp4"
+                        b_norm = wd / "broll_norm.mp4"
+                        # Encode Hook to 1080x1920 30fps with stereo 48kHz audio
+                        h_cmd = [FFMPEG, "-y", "-i", str(hook_p)]
+                        if not hook_info.get("has_audio"):
+                            h_cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-shortest"]
+                        h_cmd += ["-vf", vf_scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", str(h_norm)]
+                        p1 = subprocess.run(h_cmd, capture_output=True, text=True, timeout=180)
+                        if p1.returncode != 0:
+                            raise RuntimeError(f"Hook encode failed: {p1.stderr[-300:]}")
+
+                        _BUILD_JOB["stage"] = f"Splicing {b_sec:.1f}s 4K physical jar B-roll ({broll_p.name})..."
+                        def _broll_cmd(lavfi_src: str) -> list[str]:
+                            return [
+                                FFMPEG, "-y", "-t", f"{b_sec:.2f}", "-i", str(broll_p),
+                                "-f", "lavfi", "-t", f"{b_sec:.2f}", "-i", lavfi_src,
+                                "-map", "0:v:0", "-map", "1:a:0",
+                                "-vf", vf_scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", "-shortest", str(b_norm),
+                            ]
+
+                        p2 = subprocess.run(_broll_cmd(broll_ambient_audio_source()), capture_output=True, text=True, timeout=180)
+                        if p2.returncode != 0:
+                            p2 = subprocess.run(
+                                _broll_cmd("anullsrc=channel_layout=stereo:sample_rate=48000"),
+                                capture_output=True, text=True, timeout=180,
+                            )
+                        if p2.returncode != 0:
+                            raise RuntimeError(f"B-roll encode failed: {p2.stderr[-300:]}")
+
+                        concat_txt = wd / "concat.txt"
+                        concat_txt.write_text(f"file '{h_norm}'\nfile '{b_norm}'\n", encoding="utf-8")
+                        p3 = subprocess.run(
+                            [FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c", "copy", str(base_mp4)],
+                            capture_output=True, text=True, timeout=90,
+                        )
+                        if p3.returncode != 0:
+                            raise RuntimeError(f"Concat failed: {p3.stderr[-300:]}")
+                    else:
+                        h_cmd = [FFMPEG, "-y", "-i", str(hook_p)]
+                        if not hook_info.get("has_audio"):
+                            h_cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-shortest"]
+                        h_cmd += ["-vf", vf_scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", str(base_mp4)]
+                        p1 = subprocess.run(h_cmd, capture_output=True, text=True, timeout=180)
+                        if p1.returncode != 0:
+                            raise RuntimeError(f"Base encode failed: {p1.stderr[-300:]}")
+
+                    # Step 2: Overlay timed 1080x1920 RGBA caption PNGs + EBU R128 -14 LUFS loudness normalization
+                    _BUILD_JOB["stage"] = "Compositing captions + -14 LUFS audio mastering..."
+                    cmd = [FFMPEG, "-y", "-i", str(base_mp4)]
+                    for cap in rendered_caps:
+                        cmd += ["-i", cap["out_png"]]
+
+                    if rendered_caps:
+                        fg_parts: list[str] = []
+                        prev = "[0:v]"
+                        for idx, cap in enumerate(rendered_caps, 1):
+                            nxt = f"[v{idx}]" if idx < len(rendered_caps) else "[vout]"
+                            fg_parts.append(f"{prev}[{idx}:v]overlay=0:0:enable='between(t,{cap['start']:.2f},{cap['end']:.2f})'{nxt}")
+                            prev = nxt
+                        cmd += ["-filter_complex", ";".join(fg_parts), "-map", "[vout]", "-map", "0:a?"]
+                    else:
+                        cmd += ["-map", "0:v", "-map", "0:a?"]
+
+                    if normalize_audio:
+                        cmd += ["-af", "loudnorm=I=-14:TP=-1.5:LRA=11"]
+
+                    cmd += [
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+                        "-movflags", "+faststart", str(out_tmp),
+                    ]
+                    pf = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+                    if pf.returncode != 0:
+                        raise RuntimeError(f"Final Reel composite failed: {pf.stderr[-350:]}")
 
                 # Step 3: Promote into ready_to_post/ and run Sentinel QA
                 _BUILD_JOB["stage"] = "Running Sentinel QA audit & generating thumbnail..."
@@ -1126,6 +1240,10 @@ def start_build_reel_job(
                     "size_mb": final_info["size_mb"],
                     "qa": qa,
                     "error": "",
+                    "face_safe_y": face_safe_y,
+                    "karaoke_frames": karaoke_frames,
+                    "antidup_seed": antidup_seed,
+                    "comment_bubble": cb_meta,
                 })
                 log("ok", f"Block 6 built 9:16 Reel {out_filename} ({final_info['duration_sec']}s, {final_info['size_mb']} MB, {qa['label']})")
         except Exception as e:
@@ -1198,10 +1316,18 @@ def build_block6_humanized(tc: dict[str, Any], sources: dict[str, Any], reels: l
 
 
 def collect_block6_status() -> dict[str, Any]:
+    _load_studio_modules()
     tc = check_toolchain()
     sources = list_source_clips()
     reels = list_ready_reels()
     job = dict(_BUILD_JOB)
+    cloner_job = None
+    get_cloner_fn = getattr(lipsync_cloner, "get_cloner_job", None) if lipsync_cloner is not None else None
+    if callable(get_cloner_fn):
+        try:
+            cloner_job = get_cloner_fn()
+        except Exception:
+            cloner_job = None
     return {
         "ok": True,
         "block": 6,
@@ -1209,6 +1335,12 @@ def collect_block6_status() -> dict[str, Any]:
         "toolchain": tc,
         "sources": sources,
         "reels": reels,
+        "archived_reels": list_archived_reels(15),
         "build_job": job,
+        "broadcast_ready": bool(
+            broadcast_compositor is not None
+            and callable(getattr(broadcast_compositor, "compose_broadcast_reel", None))
+        ),
+        "cloner_job": cloner_job,
         "humanized": build_block6_humanized(tc, sources, reels, job),
     }

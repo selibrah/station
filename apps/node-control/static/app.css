@@ -3422,3 +3422,58 @@ input[type="checkbox"][switch] {
     font-size: 16px;
   }
 }
+
+/* Broadcast Studio Options & 1-to-10 Winner Cloner */
+.b6-studio-box {
+  padding: 12px 14px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  background: var(--surface-inset);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.b6-studio-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.b6-studio-head strong {
+  font-size: 13.5px;
+  color: var(--ink-primary);
+}
+
+.b6-studio-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 8px 12px;
+}
+
+.b6-bubble-q-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.b6-cloner-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px 12px;
+}
+
+.b6-cloner-switch-cell {
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 6px;
+}
+
+.b6-clone-status-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

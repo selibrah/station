@@ -3909,7 +3909,12 @@
         document.getElementById(titleId).textContent =
           job.state === 'running' ? `Rendering ${job.output_name}...` :
           job.state === 'done' ? `Built ${job.output_file}!` : 'Reel build failed';
-        document.getElementById(stageId).textContent = job.error || job.stage || '';
+        const studioMeta = [];
+        if (job.face_safe_y != null) studioMeta.push(`Face-Safe y=${job.face_safe_y}`);
+        if (job.karaoke_frames) studioMeta.push(`${job.karaoke_frames} karaoke frames`);
+        if (job.antidup_seed) studioMeta.push(`seed ${job.antidup_seed}`);
+        const baseStage = job.error || job.stage || '';
+        document.getElementById(stageId).textContent = studioMeta.length ? `${baseStage} (${studioMeta.join(' · ')})` : baseStage;
       } else {
         box.hidden = true;
       }
@@ -3918,6 +3923,11 @@
     syncJobBox('b6-ctrl-job-box', 'b6-ctrl-job-title', 'b6-ctrl-job-stage');
     const buildBtn = document.getElementById('b6-btn-build');
     if (buildBtn) buildBtn.disabled = Boolean(job.running);
+    const studioChip = document.getElementById('b6-studio-chip');
+    if (studioChip) {
+      studioChip.textContent = b6.broadcast_ready ? 'Studio Ready' : 'Legacy FFmpeg';
+      studioChip.className = `state-chip ${b6.broadcast_ready ? 'ok' : 'warn'}`;
+    }
 
     // Easy Peek Latest Reels Thumbnail Strip (top 6, filtered & persona-badged)
     const rPanel = document.getElementById('b6-peek-reels-panel');
@@ -4024,6 +4034,29 @@
       }
       if (prev) bSel.value = prev;
     }
+
+    // Populate Winner Cloner source dropdown (ready_to_post/ + archive_reels/) & live status
+    const arcReels = b6.archived_reels || [];
+    const cSel = document.getElementById('b6-clone-source');
+    const cSig = `${reels.map((r) => r.name).join('|')}::${arcReels.join('|')}`;
+    if (cSel && cSel.dataset.sig !== cSig && !hasActiveFormFocus(cSel.parentElement)) {
+      const prev = cSel.value;
+      cSel.dataset.sig = cSig;
+      cSel.replaceChildren();
+      if (!reels.length && !arcReels.length) {
+        cSel.add(new Option('No ready or archived Reels found yet', ''));
+      } else {
+        for (const r of reels) {
+          cSel.add(new Option(`[Ready] ${r.name} (${r.duration_sec || '?'}s)`, r.name));
+        }
+        for (const arc of arcReels) {
+          cSel.add(new Option(`[Archive] ${arc}`, arc));
+        }
+      }
+      if (prev) cSel.value = prev;
+    }
+
+    renderClonerStatus(b6.cloner_job);
 
     // Ready-to-Post Queue Table
     document.getElementById('b6-queue-count').textContent = `${visibleReels.length} reels`;
@@ -4137,6 +4170,94 @@
     }
   });
 
+  function renderClonerStatus(cj) {
+    const box = document.getElementById('b6-clone-status');
+    const badge = document.getElementById('b6-clone-badge');
+    const startBtn = document.getElementById('b6-btn-start-clone');
+    if (startBtn) startBtn.disabled = Boolean(cj?.running);
+    if (!cj || !cj.state || cj.state === 'idle' || cj.state === 'unavailable') {
+      if (box) box.hidden = true;
+      if (badge) {
+        badge.textContent = cj?.state === 'unavailable' ? 'Offline' : 'Ready';
+        badge.className = `state-chip ${cj?.state === 'unavailable' ? 'warn' : ''}`.trim();
+      }
+      return;
+    }
+    if (box) {
+      box.hidden = false;
+      box.className = `flow-job-banner ${cj.state === 'done' ? 'ok' : cj.state === 'error' ? 'fault' : ''}`.trim();
+    }
+    const done = Number(cj.completed || cj.done_count || 0);
+    const total = Math.max(1, Number(cj.total || cj.count || 1));
+    const pct = cj.progress_pct != null ? Math.max(0, Math.min(100, Number(cj.progress_pct))) : (cj.state === 'done' ? 100 : Math.round((done / total) * 100));
+    const titleEl = document.getElementById('b6-clone-status-title');
+    if (titleEl) {
+      titleEl.textContent = cj.running
+        ? `Cloning ${done}/${total} variants...`
+        : cj.state === 'done'
+        ? `Cloned ${done}/${total} Winner Variants!`
+        : 'Winner Cloner failed';
+    }
+    const pctEl = document.getElementById('b6-clone-status-pct');
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    const barEl = document.getElementById('b6-clone-status-bar');
+    if (barEl) {
+      barEl.style.width = `${Math.max(4, pct)}%`;
+      barEl.className = `meter-fill ${cj.state === 'error' ? 'fault' : ''}`.trim();
+    }
+    const stageEl = document.getElementById('b6-clone-status-stage');
+    if (stageEl) stageEl.textContent = cj.error || cj.stage || '';
+    if (badge) {
+      badge.textContent = cj.running ? `${pct}% Running` : cj.state === 'done' ? 'Done' : 'Error';
+      badge.className = `state-chip ${cj.running ? 'warn' : cj.state === 'done' ? 'ok' : 'fault'}`;
+    }
+  }
+
+  document.getElementById('b6-btn-fill-objection')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const pk = activeCharacter !== 'all' ? activeCharacter : 'sofia';
+    const fallbackByPage = {
+      sofia: { author: 'María G.', q: '¿En Costco cuestan $100?' },
+      carlos: { author: 'Jorge R.', q: '¿Sirven sin azúcar?' },
+      lupita: { author: 'Elena M.', q: '¿Dónde las consigo en EE. UU.?' },
+    };
+    const fb = fallbackByPage[pk] || fallbackByPage.sofia;
+    try {
+      const res = await api('POST', 'api/v1/block9/mine-objections', { limit: 5 });
+      const topObjs = res?.result?.top_objections || [];
+      let pickedQ = fb.q;
+      if (topObjs.length) {
+        const ex = (topObjs[0].examples || []).find((x) => (x.includes('?') || x.includes('¿')) && x.length >= 8 && x.length <= 95);
+        const byCode = {
+          precio_costco: '¿En Costco cuestan $100?',
+          azucar_ingredientes: '¿Sirven sin azúcar?',
+          amazon_envio: '¿Dónde las consigo en EE. UU.?',
+          como_tomar: '¿Cómo se toman las gomitas?',
+          resultados_edad: '¿Sí funcionan con la cena?',
+        };
+        pickedQ = ex || byCode[topObjs[0].code] || fb.q;
+      }
+      const authorEl = document.getElementById('b6-opt-bubble-author');
+      const qEl = document.getElementById('b6-opt-bubble-q');
+      const calloutEl = document.getElementById('b6-opt-callout');
+      if (authorEl) authorEl.value = fb.author;
+      if (qEl) qEl.value = pickedQ;
+      if (calloutEl && !calloutEl.value.trim()) calloutEl.value = '2 Gomitas · 0g Azúcar · Amazon EE. UU.';
+      notify('Auto-filled top live buyer objection into comment bubble');
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') {
+        const authorEl = document.getElementById('b6-opt-bubble-author');
+        const qEl = document.getElementById('b6-opt-bubble-q');
+        if (authorEl) authorEl.value = fb.author;
+        if (qEl) qEl.value = fb.q;
+        notify(`Loaded default objection (${err.message})`);
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   document.getElementById('b6-btn-build')?.addEventListener('click', async (e) => {
     const hook_path = document.getElementById('b6-hook-select')?.value || '';
     if (!hook_path) { notify('Select a Hook clip first'); return; }
@@ -4147,7 +4268,16 @@
       script_text: (document.getElementById('b6-script-text')?.value || '').trim(),
       captions: b6PreviewBeats.length ? b6PreviewBeats : null,
       output_name: (document.getElementById('b6-out-name')?.value || '').trim(),
+      page_key: activeCharacter !== 'all' ? activeCharacter : 'sofia',
       normalize_audio: Boolean(document.getElementById('b6-norm-audio')?.checked),
+      broadcast_mode: true,
+      comment_author: (document.getElementById('b6-opt-bubble-author')?.value || '').trim(),
+      comment_question: (document.getElementById('b6-opt-bubble-q')?.value || '').trim(),
+      callout_badge: (document.getElementById('b6-opt-callout')?.value || '').trim(),
+      enable_karaoke: Boolean(document.getElementById('b6-opt-karaoke')?.checked ?? true),
+      enable_face_safe: Boolean(document.getElementById('b6-opt-facesafe')?.checked ?? true),
+      enable_dynamic_zoom: Boolean(document.getElementById('b6-opt-zoom')?.checked ?? true),
+      enable_antidup: Boolean(document.getElementById('b6-opt-antidup')?.checked ?? true),
     };
     e.currentTarget.disabled = true;
     try {
@@ -4162,6 +4292,86 @@
     } catch (err) {
       if (err.message !== 'AUTH_REQUIRED') notify(`Build error: ${err.message}`);
       e.currentTarget.disabled = false;
+    }
+  });
+
+  document.getElementById('b6-btn-preview-clones')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const payload = {
+      page_key: document.getElementById('b6-clone-page')?.value || 'sofia',
+      count: Number(document.getElementById('b6-clone-count')?.value || 3),
+      target_lang: document.getElementById('b6-clone-lang')?.value || 'es-US',
+      source_angle: (document.getElementById('b6-script-text')?.value || '').trim(),
+    };
+    try {
+      const res = await api('POST', 'api/v1/block6/preview-clones', payload);
+      const wrap = document.getElementById('b6-clone-preview-list');
+      const clones = res.clones || [];
+      if (wrap) {
+        wrap.hidden = false;
+        wrap.replaceChildren();
+        if (!clones.length) {
+          wrap.appendChild(safeEl('p', {
+            style: { margin: '0', fontSize: '13px', color: 'var(--ink-muted)' },
+            textContent: res.error || 'No clone scripts returned.',
+          }));
+        } else {
+          for (const [idx, cl] of clones.entries()) {
+            const hookTxt = typeof cl === 'string' ? cl : (cl.hook || cl.script || cl.text || JSON.stringify(cl));
+            const angleTxt = typeof cl === 'object' && cl ? (cl.angle || cl.label || `Variant #${idx + 1}`) : `Variant #${idx + 1}`;
+            const item = safeEl(
+              'div',
+              { className: 'dna-obj-item' },
+              safeEl(
+                'div',
+                { className: 'dna-obj-top' },
+                safeEl('strong', { style: { fontSize: '13px' }, textContent: angleTxt }),
+                safeEl('span', { className: 'state-chip ok', textContent: payload.target_lang })
+              ),
+              safeEl('p', { style: { margin: '4px 0 0', fontSize: '13px', color: 'var(--ink-secondary)' }, textContent: hookTxt })
+            );
+            wrap.appendChild(item);
+          }
+        }
+      }
+      notify(res.ok ? `Previewed ${clones.length} clone hooks ($0)` : (res.error || 'Preview unavailable'));
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Preview clones error: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('b6-btn-start-clone')?.addEventListener('click', async (e) => {
+    const source_file = document.getElementById('b6-clone-source')?.value || '';
+    if (!source_file) { notify('Select a source Winner Reel first'); return; }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const payload = {
+      source_file,
+      page_key: document.getElementById('b6-clone-page')?.value || 'sofia',
+      count: Number(document.getElementById('b6-clone-count')?.value || 3),
+      target_lang: document.getElementById('b6-clone-lang')?.value || 'es-US',
+      mode: 'auto',
+      auto_schedule: Boolean(document.getElementById('b6-clone-autosched')?.checked),
+    };
+    try {
+      const res = await api('POST', 'api/v1/block6/clone-winner', payload);
+      if (res.block6) renderBlock6(res.block6);
+      if (res.result?.started || res.result?.ok) {
+        notify(`Launched 1-to-${payload.count} Winner Cloner for ${payload.page_key}`);
+        try {
+          const st = await api('GET', 'api/v1/block6/cloner-status');
+          renderClonerStatus(st);
+        } catch (_) {}
+      } else {
+        notify(`Cloner blocked: ${res.result?.error || 'Unavailable'}`);
+        btn.disabled = false;
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') notify(`Cloner error: ${err.message}`);
+      btn.disabled = false;
     }
   });
 
@@ -7339,7 +7549,7 @@
         if (activeBlock === 3) refreshBlock3(true);
         if (activeBlock === 4) refreshBlock4(true);
         if (activeBlock === 5) refreshBlock5(true);
-        if (activeBlock === 6 || latestBlock6?.build_job?.running) refreshBlock6(true);
+        if (activeBlock === 6 || latestBlock6?.build_job?.running || latestBlock6?.cloner_job?.running) refreshBlock6(true);
         if (activeBlock === 7 || latestBlock7?.publish_job?.running) refreshBlock7(true);
         if (activeBlock === 8) refreshBlock8(true);
         if (activeBlock === 9 || latestBlock9?.autopilot?.running) refreshBlock9(true);

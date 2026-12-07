@@ -334,7 +334,7 @@ class TestBlock3Hardening(unittest.TestCase):
         self.assertIn("comments_paused", lup_q)
 
         # server.py version bump
-        self.assertTrue(server.APP_VERSION.startswith("2.9."))
+        self.assertTrue(server.APP_VERSION.startswith(("2.9.", "3.")))
 
     def test_real_engagement_ledger_write_ahead_prevents_double_send(self):
         # End-to-end against real engagement_ledger.py SQLite DB (no mock!)

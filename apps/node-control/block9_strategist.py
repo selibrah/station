@@ -828,6 +828,42 @@ def _append_tournament_log(entry: dict[str, Any], log_file: Path | None = None) 
     _write_json(p, items[:50])
 
 
+_BROADCAST_BUBBLE_DEFAULTS: dict[str, tuple[str, str]] = {
+    "sofia": ("María G.", "¿En Costco cuestan $100?"),
+    "carlos": ("Jorge R.", "¿Sirven sin azúcar?"),
+    "lupita": ("Elena M.", "¿Dónde las consigo en EE. UU.?"),
+}
+
+_OBJECTION_CODE_QUESTIONS: dict[str, str] = {
+    "precio_costco": "¿En Costco cuestan $100?",
+    "azucar_ingredientes": "¿Sirven sin azúcar?",
+    "amazon_envio": "¿Dónde las consigo en EE. UU.?",
+    "como_tomar": "¿Cómo se toman las gomitas?",
+    "resultados_edad": "¿Sí funcionan con la cena?",
+}
+
+
+def _pick_broadcast_comment_bubble(page_key: str) -> tuple[str, str]:
+    """Select a crisp Spanish buyer comment bubble from live objections or persona defaults."""
+    pk = (page_key or "sofia").strip().lower()
+    default_author, default_q = _BROADCAST_BUBBLE_DEFAULTS.get(pk, ("María G.", "¿En Costco cuestan $100?"))
+    try:
+        mined = mine_live_objections(limit=5)
+        top_objs = (mined or {}).get("top_objections") or []
+        if top_objs:
+            top0 = top_objs[0]
+            for ex in (top0.get("examples") or []):
+                q = re.sub(r"\s+", " ", str(ex or "")).strip()
+                if ("?" in q or "¿" in q) and 8 <= len(q) <= 90:
+                    return default_author, q
+            code_q = _OBJECTION_CODE_QUESTIONS.get(str(top0.get("code") or ""))
+            if code_q:
+                return default_author, code_q
+    except Exception:
+        pass
+    return default_author, default_q
+
+
 def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: bool = False, page_key: str = "") -> dict[str, Any]:
     """Closed-Loop ROI Autopilot: Smart Ready-First (0 cr) -> Best-of-N Tournament -> Video Factory -> Staggered Prime Schedule."""
     def emit(lvl: str, stage: str, msg: str, **kw: Any) -> None:
@@ -1035,9 +1071,10 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         })
         emit("ok", "tournament_winner", f"Tournament Winner ({pg_name}): Take #{winner['take_idx']} ({winner['score']}/100) beat {len(discarded_files)} take(s)", page_key=pk)
 
-        # Stage 3: Block 6 On-Phone FFmpeg Video Factory + Cyan Safe-Zone Captions + 4K Jar B-roll + -14 LUFS
+        # Stage 3: Block 6 Broadcast Studio 9:16 Reels Factory + Karaoke Captions + 4K Jar B-roll + -14 LUFS
         out_stem = f"{pk.upper()}_Auto_{time.strftime('%m%d_%H%M')}_Bio150"
-        emit("ok", "assembling_reel", f"Stage 3/5 ({pg_name}): Assembling 1080x1920 Reel + Cyan Captions + 4K Jar ({broll_pick['name'] if broll_pick else 'none'})...", page_key=pk)
+        c_author, c_question = _pick_broadcast_comment_bubble(pk)
+        emit("ok", "assembling_reel", f"Stage 3/5 ({pg_name}): Assembling Broadcast Studio 1080x1920 Reel + Karaoke + 4K Jar ({broll_pick['name'] if broll_pick else 'none'})...", page_key=pk)
         bld = block6_factory.start_build_reel_job(
             hook_path=winner["file_path"],
             broll_path=broll_pick["path"] if broll_pick else "",
@@ -1046,6 +1083,14 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             output_name=out_stem,
             page_key=pk,
             normalize_audio=True,
+            broadcast_mode=True,
+            comment_author=c_author,
+            comment_question=c_question,
+            callout_badge="2 Gomitas · 0g Azúcar · Amazon EE. UU.",
+            enable_karaoke=True,
+            enable_face_safe=True,
+            enable_dynamic_zoom=True,
+            enable_antidup=True,
             on_event=on_event,
         )
         if not bld.get("started"):

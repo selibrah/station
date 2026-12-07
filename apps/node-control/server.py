@@ -57,7 +57,12 @@ try:
 except ImportError:
     engagement_ledger = None  # type: ignore[assignment]
 
-APP_VERSION = "2.9.2-translator-darija-en"
+try:
+    import lipsync_cloner  # type: ignore[import-not-found]
+except ImportError:
+    lipsync_cloner = None  # type: ignore[assignment]
+
+APP_VERSION = "3.0.0-broadcast-studio"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -1486,6 +1491,15 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, block6_factory.collect_block6_status())
             return
+        if path == "/api/v1/block6/cloner-status":
+            if not self._require_auth():
+                return
+            fn = getattr(lipsync_cloner, "get_cloner_job", None) if lipsync_cloner is not None else None
+            if not callable(fn):
+                self._send_json(HTTPStatus.OK, {"ok": False, "running": False, "state": "unavailable", "error": "lipsync_cloner unavailable"})
+                return
+            self._send_json(HTTPStatus.OK, fn())
+            return
         if path == "/api/v1/block7/status":
             if not self._require_auth():
                 return
@@ -2084,18 +2098,66 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 "normalize_audio": bool(body.get("normalize_audio", True)),
                 "on_event": append_event,
             }
+            optional_build_kwargs: dict[str, Any] = {
+                "page_key": str(body.get("page_key") or ""),
+                "broadcast_mode": bool(body.get("broadcast_mode", True)),
+                "comment_author": str(body.get("comment_author") or ""),
+                "comment_question": str(body.get("comment_question") or ""),
+                "callout_badge": str(body.get("callout_badge") or ""),
+                "enable_karaoke": bool(body.get("enable_karaoke", True)),
+                "enable_face_safe": bool(body.get("enable_face_safe", True)),
+                "enable_dynamic_zoom": bool(body.get("enable_dynamic_zoom", True)),
+                "enable_antidup": bool(body.get("enable_antidup", True)),
+            }
             try:
                 sig_params = inspect.signature(block6_factory.start_build_reel_job).parameters
-                if "page_key" in sig_params or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
-                ):
-                    build_kwargs["page_key"] = str(body.get("page_key") or "")
+                accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+                for k, v in optional_build_kwargs.items():
+                    if accepts_var_kw or k in sig_params:
+                        build_kwargs[k] = v
             except Exception:
                 pass
             res = block6_factory.start_build_reel_job(**build_kwargs)
             if res.get("started"):
                 append_event("ok", f"Block 6 started 9:16 Reel build: {res['output_name']}")
             self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
+            return
+        if path == "/api/v1/block6/clone-winner":
+            fn = getattr(lipsync_cloner, "start_clone_winner_job", None) if lipsync_cloner is not None else None
+            if not callable(fn):
+                self._send_json(HTTPStatus.OK, {
+                    "result": {"ok": False, "error": "lipsync_cloner unavailable"},
+                    "block6": block6_factory.collect_block6_status(),
+                })
+                return
+            res = fn(
+                source_file=str(body.get("source_file") or ""),
+                page_key=str(body.get("page_key") or "sofia"),
+                count=int(body.get("count") or 3),
+                target_lang=str(body.get("target_lang") or "es-US"),
+                mode=str(body.get("mode") or "auto"),
+                auto_schedule=bool(body.get("auto_schedule", False)),
+                on_event=append_event,
+            )
+            if isinstance(res, dict) and (res.get("started") or res.get("ok")):
+                append_event("ok", f"Block 6 started 1-to-{int(body.get('count') or 3)} Winner Cloner ({body.get('page_key') or 'sofia'})")
+            elif isinstance(res, dict):
+                append_event("warn", f"Block 6 clone-winner blocked: {res.get('error') or 'unknown error'}")
+            self._send_json(HTTPStatus.OK, {"result": res, "block6": block6_factory.collect_block6_status()})
+            return
+        if path == "/api/v1/block6/preview-clones":
+            fn = getattr(lipsync_cloner, "generate_clone_scripts", None) if lipsync_cloner is not None else None
+            if not callable(fn):
+                self._send_json(HTTPStatus.OK, {"ok": False, "clones": [], "error": "lipsync_cloner unavailable"})
+                return
+            clones = fn(
+                page_key=str(body.get("page_key") or "sofia"),
+                count=int(body.get("count") or 5),
+                target_lang=str(body.get("target_lang") or "es-US"),
+                source_angle=str(body.get("source_angle") or ""),
+                use_ai=bool(body.get("use_ai", True)),
+            )
+            self._send_json(HTTPStatus.OK, {"ok": True, "clones": clones})
             return
         if path == "/api/v1/block7/draft-caption":
             res = block7_publisher.draft_reel_caption_ai(
