@@ -17,6 +17,7 @@ Hard Safety Invariants:
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -96,7 +98,31 @@ _PUB_JOB: dict[str, Any] = {
     "started_at": 0.0,
     "finished_at": 0.0,
     "error": "",
+    "error_stage": "",
 }
+
+
+def _compute_file_sha256(path: Path | None) -> str:
+    """Compute fast chunked SHA-256 hex digest of a file; returns '' if missing or unreadable."""
+    if path is None:
+        return ""
+    try:
+        p = Path(path)
+        if not p.is_file():
+            return ""
+        h = hashlib.sha256()
+        with p.open("rb") as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return ""
+
+
+compute_file_sha256 = _compute_file_sha256
 
 
 def _http_json(method: str, url: str, body: dict[str, Any] | None = None, timeout: float = 25.0) -> tuple[bool, int, float, Any]:
@@ -148,10 +174,14 @@ def init_publish_db(db_path: Path | None = None) -> sqlite3.Connection:
             caption TEXT NOT NULL,
             mode TEXT NOT NULL,
             ai_label_set INTEGER NOT NULL DEFAULT 0,
-            verified INTEGER NOT NULL DEFAULT 1
+            verified INTEGER NOT NULL DEFAULT 1,
+            file_sha256 TEXT NOT NULL DEFAULT ''
         )
         """
     )
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(published_reels)").fetchall()}
+    if "file_sha256" not in cols:
+        conn.execute("ALTER TABLE published_reels ADD COLUMN file_sha256 TEXT NOT NULL DEFAULT ''")
     conn.commit()
     return conn
 
@@ -168,20 +198,38 @@ def get_published_filenames(db_path: Path | None = None) -> set[str]:
     return {str(r[0]).strip() for r in rows if r[0] and str(r[0]).strip()}
 
 
+def get_published_sha256s(db_path: Path | None = None) -> set[str]:
+    """Return the set of non-empty SHA-256 fingerprints already published via publish_now."""
+    conn = init_publish_db(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT file_sha256 FROM published_reels WHERE mode='publish_now' AND file_sha256 != ''"
+        ).fetchall()
+    finally:
+        conn.close()
+    return {str(r[0]).strip().lower() for r in rows if r[0] and str(r[0]).strip()}
+
+
 def get_publish_rates(
     db_path: Path | None = None,
     asset_id: str | None = None,
     page_key: str | None = None,
     pages_file: Path | None = None,
+    now_ts: float | None = None,
 ) -> dict[str, Any]:
     conn = init_publish_db(db_path)
     try:
-        now = time.time()
+        now = time.time() if now_ts is None else float(now_ts)
         day_cnt = conn.execute(
             "SELECT COUNT(*) FROM published_reels WHERE mode='publish_now' AND ts>=?",
             (now - 86400,),
         ).fetchone()[0]
         total_cnt = conn.execute("SELECT COUNT(*) FROM published_reels WHERE mode='publish_now'").fetchone()[0]
+        last_pub_row = conn.execute(
+            "SELECT COALESCE(MAX(ts), 0.0) FROM published_reels WHERE mode='publish_now' AND ts<=?",
+            (now,),
+        ).fetchone()
+        last_pub_ts = float(last_pub_row[0] or 0.0) if last_pub_row else 0.0
         grouped = conn.execute(
             "SELECT asset_id, page_name, COUNT(*) FROM published_reels "
             "WHERE mode='publish_now' AND ts>=? GROUP BY asset_id, page_name",
@@ -268,6 +316,8 @@ def get_publish_rates(
         "max_day": cap,
         "fleet_max_day": fleet_max_day,
         "total_published": total_cnt,
+        "last_publish_ts": last_pub_ts,
+        "min_reel_stagger_sec": int(sim_limits.get("min_reel_stagger_sec") or 0),
         "allowed": allowed,
         "by_page": by_page,
         "recent_publishes": [
@@ -359,34 +409,61 @@ def preflight_reel_for_publish(
     allow_duplicate: bool = False,
     sched_file: Path | None = None,
     check_schedule_dup: bool = True,
+    pages_file: Path | None = None,
+    now_ts: float | None = None,
 ) -> dict[str, Any]:
-    """Run full Sentinel + Caption + Anti-Duplicate + Cap pre-flight gate before touching Brave."""
+    """Run full Sentinel + Caption + Anti-Duplicate (filename & sha256) + Cap pre-flight gate before touching Brave."""
     errors: list[str] = []
     warnings: list[str] = []
+    duplicate_blocked = False
 
     clean_name = Path(str(filename or "")).name
     if clean_name.startswith("."):
         errors.append(f"Rejected hidden/AppleDouble dotfile '{filename}'")
 
+    mp4 = block6_factory.resolve_safe_media_path(filename, "ready")
+    file_sha = _compute_file_sha256(mp4) if mp4 else ""
+
     pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
     if not allow_duplicate and filename:
-        if filename in get_published_filenames(db_path):
+        pub_names = get_published_filenames(db_path)
+        pub_shas = get_published_sha256s(db_path)
+        if filename in pub_names:
+            duplicate_blocked = True
             errors.append(f"Duplicate publish blocked: '{filename}' was already published")
+        elif file_sha and file_sha.lower() in pub_shas:
+            duplicate_blocked = True
+            errors.append(
+                f"Duplicate publish blocked: '{filename}' content (sha256={file_sha[:12]}...) was already published"
+            )
         elif check_schedule_dup:
             for item in load_schedule(sched_file):
                 if not isinstance(item, dict):
                     continue
-                if item.get("status") not in ("scheduled", "publishing"):
+                if item.get("status") not in ("scheduled", "publishing", "unconfirmed_locked"):
                     continue
                 item_pk = (
                     str(item.get("page_key") or "").strip().lower()
                     or pages_registry.infer_page_key_from_filename(str(item.get("filename") or ""))
                 )
-                if item.get("filename") == filename and item_pk == pk:
-                    errors.append(f"Duplicate schedule blocked: '{filename}' is already scheduled for '{pk}'")
+                if item_pk != pk:
+                    continue
+                item_name = str(item.get("filename") or "")
+                item_sha = str(item.get("file_sha256") or "").strip().lower()
+                if not item_sha and file_sha and item_name:
+                    legacy_mp4 = block6_factory.resolve_safe_media_path(item_name, "ready")
+                    item_sha = _compute_file_sha256(legacy_mp4).lower() if legacy_mp4 else ""
+                if item_name == filename:
+                    duplicate_blocked = True
+                    errors.append(f"Duplicate schedule blocked: '{filename}' is already scheduled/locked for '{pk}'")
+                    break
+                if file_sha and item_sha and item_sha == file_sha.lower():
+                    duplicate_blocked = True
+                    errors.append(
+                        f"Duplicate schedule blocked: '{filename}' matches content (sha256={file_sha[:12]}...) of '{item_name}' for '{pk}'"
+                    )
                     break
 
-    mp4 = block6_factory.resolve_safe_media_path(filename, "ready")
     info: dict[str, Any] = {}
     if not mp4:
         errors.append(f"Reel '{filename}' not found in ~/rootation/ready_to_post/")
@@ -401,7 +478,7 @@ def preflight_reel_for_publish(
     errors.extend(cap_errs)
     warnings.extend(cap_warns)
 
-    rates = get_publish_rates(db_path, page_key=pk)
+    rates = get_publish_rates(db_path, page_key=pk, pages_file=pages_file, now_ts=now_ts)
     if not rates["allowed"]:
         warnings.append(f"Daily publish cap reached ({rates['day_count']}/{rates['max_day']} today)")
 
@@ -410,14 +487,59 @@ def preflight_reel_for_publish(
         "errors": errors,
         "warnings": warnings,
         "file": filename,
+        "file_sha256": file_sha,
+        "duplicate_blocked": duplicate_blocked,
         "media": info,
         "rates_allowed": rates["allowed"],
         "rates_max_day": rates["max_day"],
     }
 
 
+_FALLBACK_REEL_CAPTIONS: dict[str, tuple[str, ...]] = {
+    "sofia": (
+        "Dos gomitas sin azúcar de berberina con canela de Ceilán junto con tu cena. Así mantengo mi rutina diaria fácil en EE. UU. Encuéntralas en Amazon tocando el enlace azul en mi bio. #ad #bienestar #rutinadiaria",
+        "¿Buscas un hábito sencillo después de cenar? Dos gomitas sin azúcar de berberina y canela cada noche hacen la diferencia en tu día a día. Toca el enlace azul en mi perfil para verlas en Amazon EE. UU. #ad #vidasana #habitos",
+        "Cero complicaciones: solo 2 gomitas sin azúcar con berberina y canela de Ceilán en tu cena. Calidad disponible en Amazon EE. UU. Mira todos los detalles en el enlace azul de mi bio. #ad #bienestar #saludable",
+    ),
+    "carlos": (
+        "Sin cuentos largos: 2 gomitas sin azúcar de berberina y canela de Ceilán con la cena y listo. Práctico, sin pastillas gigantes y directo por Amazon EE. UU. Toca el enlace azul en mi bio para verlas. #ad #rutinareal #bienestar",
+        "Mi rutina de cada noche en casa: dos gomitas sin azúcar con berberina y canela después de cenar. Disponibles en Amazon EE. UU. Revisa la etiqueta completa en el enlace azul de mi perfil. #ad #habitos #estilodevida",
+        "Para quienes prefieren lo práctico y sin azúcar añadida: 2 gomitas de berberina con canela de Ceilán en tu cena. Consíguelas en Amazon EE. UU. tocando el enlace azul en mi bio. #ad #rutinadiaria #bienestar",
+    ),
+    "lupita": (
+        "¡Ojo con esto! Nada de cápsulas enormes ni azúcar extra: solo 2 gomitas de berberina con canela de Ceilán con tu cena. Búscalas en Amazon EE. UU. tocando el enlace azul en mi bio. #ad #rutina #bienestar",
+        "Te lo digo sin filtro: lo constante es lo que cuenta. Dos gomitas sin azúcar de berberina y canela cada noche con tu cena. Están en Amazon EE. UU., entra al enlace azul en mi perfil. #ad #vidasana #consejos",
+        "Sin tanto rodeo: 2 gomitas sin azúcar de berberina con canela de Ceilán junto a tu cena y a seguir con fuerza. Encuéntralas en Amazon EE. UU. en el enlace azul de mi bio. #ad #habitos #bienestar",
+    ),
+}
+
+
+def _build_deterministic_reel_caption(page_key: str, filename: str = "", angle: str = "") -> str:
+    """Return a deterministic, lint-verified, gender-neutral Spanish #ad Reel caption for the persona."""
+    pk = (page_key or "sofia").strip().lower()
+    variants = _FALLBACK_REEL_CAPTIONS.get(pk) or _FALLBACK_REEL_CAPTIONS["sofia"]
+    seed = f"{pk}:{Path(filename or '').name}:{angle.strip()}".encode("utf-8", errors="replace")
+    idx = zlib.crc32(seed) % len(variants)
+    return variants[idx]
+
+
+def _is_pocket_ai_hard_code(code: int, data: Any) -> bool:
+    if code in (1211, 1155):
+        return True
+    if isinstance(data, dict):
+        for k in ("code", "error_code", "status"):
+            if str(data.get(k) or "").strip() in ("1211", "1155"):
+                return True
+        msg = f"{data.get('error') or ''} {data.get('message') or ''}"
+        if "1211" in msg or "1155" in msg:
+            return True
+    elif isinstance(data, str) and ("1211" in data or "1155" in data):
+        return True
+    return False
+
+
 def draft_reel_caption_ai(filename: str, angle: str = "", page_key: str = "") -> dict[str, Any]:
-    """Draft a compliant, high-converting US Spanish Facebook Reel caption at $0 via Pocket AI."""
+    """Draft a compliant, high-converting US Spanish Facebook Reel caption at $0 via Pocket AI (with deterministic #ad fallback)."""
     pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
     pg = pages_registry.get_page(pk)
     dna = buyer_memory.build_clientele_dna()
@@ -437,23 +559,41 @@ def draft_reel_caption_ai(filename: str, angle: str = "", page_key: str = "") ->
         "5. Output ONLY the exact caption text (no quotes, no intro)."
     )
     ok, code, ms, data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 160}, timeout=45.0)
-    if not ok or not isinstance(data, dict) or not data.get("ok"):
+    if (not ok or not isinstance(data, dict) or not data.get("ok")) and not _is_pocket_ai_hard_code(code, data):
         time.sleep(1.5)
         ok, code, ms, data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 160}, timeout=45.0)
-    if not ok or not isinstance(data, dict) or not data.get("ok"):
-        return {"ok": False, "error": f"Pocket AI failed (HTTP {code}): {data}"}
 
-    text = block2_ai.sanitize_plain_text(str(data.get("text") or ""))
-    if "#ad" not in text.lower():
-        text = (text + " #ad").strip()
-    lint_ok, errs, warns = lint_reel_caption(text)
+    fallback_reason = ""
+    if ok and isinstance(data, dict) and data.get("ok"):
+        text = block2_ai.sanitize_plain_text(str(data.get("text") or ""))
+        if "#ad" not in text.lower():
+            text = (text + " #ad").strip()
+        lint_ok, errs, warns = lint_reel_caption(text)
+        if lint_ok:
+            return {
+                "ok": True,
+                "caption": text,
+                "lint_ok": True,
+                "errors": [],
+                "warnings": warns,
+                "latency_ms": int(data.get("latency_ms") or ms),
+                "draft_source": "pocket_ai",
+            }
+        fallback_reason = f"Pocket AI output failed lint: {'; '.join(errs)}"
+    else:
+        fallback_reason = f"Pocket AI unavailable (HTTP {code}): {str(data)[:120]}"
+
+    fb_text = _build_deterministic_reel_caption(pk, filename=filename, angle=angle)
+    fb_ok, fb_errs, fb_warns = lint_reel_caption(fb_text)
     return {
         "ok": True,
-        "caption": text,
-        "lint_ok": lint_ok,
-        "errors": errs,
-        "warnings": warns,
-        "latency_ms": int(data.get("latency_ms") or ms),
+        "caption": fb_text,
+        "lint_ok": fb_ok,
+        "errors": fb_errs,
+        "warnings": fb_warns,
+        "latency_ms": int(ms or 0),
+        "draft_source": "deterministic_fallback",
+        "fallback_reason": fallback_reason,
     }
 
 
@@ -579,7 +719,7 @@ def next_staggered_prime_slot_for_page(
     sched = existing_schedule if existing_schedule is not None else load_schedule()
     active_items = [
         it for it in sched
-        if isinstance(it, dict) and it.get("status") in ("scheduled", "publishing")
+        if isinstance(it, dict) and it.get("status") in ("scheduled", "publishing", "unconfirmed_locked")
     ]
     busy_ts = [float(it.get("scheduled_ts") or 0.0) for it in active_items if float(it.get("scheduled_ts") or 0.0) > 0]
 
@@ -650,6 +790,8 @@ def enqueue_scheduled_reel(
     sched_file: Path | None = None,
     db_path: Path | None = None,
     allow_duplicate: bool = False,
+    pages_file: Path | None = None,
+    now_ts: float | None = None,
 ) -> dict[str, Any]:
     pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
     pre = preflight_reel_for_publish(
@@ -660,24 +802,48 @@ def enqueue_scheduled_reel(
         allow_duplicate=allow_duplicate,
         sched_file=sched_file,
         check_schedule_dup=True,
+        pages_file=pages_file,
+        now_ts=now_ts,
     )
     if not pre["ok"]:
-        return {"ok": False, "error": "; ".join(pre["errors"])}
+        return {
+            "ok": False,
+            "duplicate_blocked": bool(pre.get("duplicate_blocked")),
+            "error": "; ".join(pre["errors"]),
+        }
 
-    pg = pages_registry.get_page(pk)
+    file_sha = str(pre.get("file_sha256") or "")
+    pg = pages_registry.get_page(pk, pages_file=pages_file)
+    now_val = time.time() if now_ts is None else float(now_ts)
     with _SCHED_LOCK:
         items = load_schedule(sched_file)
         if not allow_duplicate:
             for it in items:
-                if not isinstance(it, dict) or it.get("status") not in ("scheduled", "publishing"):
+                if not isinstance(it, dict) or it.get("status") not in ("scheduled", "publishing", "unconfirmed_locked"):
                     continue
                 it_pk = (
                     str(it.get("page_key") or "").strip().lower()
                     or pages_registry.infer_page_key_from_filename(str(it.get("filename") or ""))
                 )
-                if it.get("filename") == filename and it_pk == pg["page_key"]:
-                    return {"ok": False, "error": f"Duplicate schedule blocked: '{filename}' is already scheduled for '{pk}'"}
-        item_id = f"pub_{int(time.time())}_{len(items)+1}"
+                if it_pk != pg["page_key"]:
+                    continue
+                it_name = str(it.get("filename") or "")
+                it_sha = str(it.get("file_sha256") or "").strip().lower()
+                if not it_sha and file_sha and it_name:
+                    legacy_mp4 = block6_factory.resolve_safe_media_path(it_name, "ready")
+                    it_sha = _compute_file_sha256(legacy_mp4).lower() if legacy_mp4 else ""
+                if it_name == filename or (file_sha and it_sha and it_sha == file_sha.lower()):
+                    return {
+                        "ok": False,
+                        "duplicate_blocked": True,
+                        "error": f"Duplicate schedule blocked: '{filename}' is already scheduled/locked for '{pk}'",
+                    }
+        existing_ids = {str(it.get("id") or "") for it in items if isinstance(it, dict)}
+        seq = len(items) + 1
+        item_id = f"pub_{int(now_val)}_{seq}"
+        while item_id in existing_ids:
+            seq += 1
+            item_id = f"pub_{int(now_val)}_{seq}"
         rec = {
             "id": item_id,
             "filename": filename,
@@ -688,8 +854,14 @@ def enqueue_scheduled_reel(
             "scheduled_ts": float(scheduled_ts),
             "scheduled_human": time.strftime("%m-%d %H:%M UTC", time.gmtime(float(scheduled_ts))),
             "status": "scheduled",
-            "created_at": time.time(),
+            "created_at": now_val,
             "error": "",
+            "last_error": "",
+            "attempts": 0,
+            "max_attempts": 3,
+            "next_retry_ts": 0.0,
+            "file_sha256": file_sha,
+            "error_stage": "",
         }
         items.append(rec)
         items.sort(key=lambda x: (0 if x.get("status") == "scheduled" else 1, float(x.get("scheduled_ts") or 0)))
@@ -708,13 +880,25 @@ def remove_scheduled_reel(item_id: str, *, sched_file: Path | None = None) -> di
 cancel_scheduled_reel = remove_scheduled_reel
 
 
-def retry_scheduled_reel(item_id: str, sched_file: Path | None = None) -> dict[str, Any]:
+def retry_scheduled_reel(
+    item_id: str,
+    sched_file: Path | None = None,
+    *,
+    confirm_unconfirmed: bool = False,
+) -> dict[str, Any]:
     """Reset a failed/cancelled schedule item back to scheduled at the next prime slot."""
     with _SCHED_LOCK:
         items = load_schedule(sched_file)
         target = next((it for it in items if isinstance(it, dict) and it.get("id") == item_id), None)
         if target is None:
             return {"ok": False, "error": "Item not found"}
+
+        if str(target.get("status") or "").strip().lower() == "unconfirmed_locked" and not confirm_unconfirmed:
+            return {
+                "ok": False,
+                "unconfirmed_locked": True,
+                "error": "Item is locked fail-closed (unconfirmed_locked) after post-submit ambiguity — inspect Facebook Page and confirm before retrying.",
+            }
 
         pk = (
             str(target.get("page_key") or "").strip().lower()
@@ -732,6 +916,10 @@ def retry_scheduled_reel(item_id: str, sched_file: Path | None = None) -> dict[s
         new_ts = float(slot["ts"]) if isinstance(slot, dict) and slot.get("ts") else (time.time() + 180.0)
         target["status"] = "scheduled"
         target["error"] = ""
+        target["last_error"] = ""
+        target["error_stage"] = ""
+        target["attempts"] = 0
+        target["next_retry_ts"] = 0.0
         target["scheduled_ts"] = new_ts
         if "scheduled_for" in target:
             target["scheduled_for"] = new_ts
@@ -757,7 +945,7 @@ def update_scheduled_reel(
             return {"ok": False, "error": "Item not found"}
 
         status = str(target.get("status") or "scheduled").strip().lower()
-        if status in ("published", "publishing"):
+        if status in ("published", "publishing", "unconfirmed_locked"):
             return {"ok": False, "error": f"Cannot edit item with status '{status}'"}
 
         if caption is not None:
@@ -872,9 +1060,14 @@ def get_calendar_7d(sched_file: Path | None = None) -> dict[str, Any]:
     }
 
 
-def recover_stale_publishing(max_age_sec: float = 600.0, *, sched_file: Path | None = None) -> int:
-    """Reset stale 'publishing' items older than max_age_sec back to 'scheduled' after crash/reboot."""
-    now = time.time()
+def recover_stale_publishing(
+    max_age_sec: float = 600.0,
+    *,
+    sched_file: Path | None = None,
+    now_ts: float | None = None,
+) -> int:
+    """Reset stale 'publishing' items older than max_age_sec safely (fail-closed to unconfirmed_locked if post_submit)."""
+    now = time.time() if now_ts is None else float(now_ts)
     recovered = 0
     with _SCHED_LOCK:
         items = load_schedule(sched_file)
@@ -888,7 +1081,13 @@ def recover_stale_publishing(max_age_sec: float = 600.0, *, sched_file: Path | N
                     or 0.0
                 )
                 if (now - started) > max_age_sec:
-                    it["status"] = "scheduled"
+                    if it.get("submit_tapped") or it.get("error_stage") == "post_submit":
+                        it["status"] = "unconfirmed_locked"
+                        it["error_stage"] = "post_submit"
+                        it["error"] = it.get("error") or "Stale publishing after final Share/Publish tap — locked fail-closed"
+                        it["last_error"] = it["error"]
+                    else:
+                        it["status"] = "scheduled"
                     it.pop("publishing_started_at", None)
                     changed = True
                     recovered += 1
@@ -1079,6 +1278,87 @@ def _pick_staged_video_android(els: list[dict[str, Any]], staged: Path) -> None:
             _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": done_ref}, timeout=10.0)
 
 
+_UPLOAD_PROGRESS_KEYWORDS = (
+    "uploading",
+    "subiendo",
+    "processing",
+    "procesando",
+    "preparing",
+    "preparando",
+)
+_UPLOAD_PCT_RE = re.compile(r"(\d{1,3})\s*%")
+
+
+def _detect_upload_progress_signal(els: list[dict[str, Any]]) -> tuple[bool, str]:
+    """Detect Reels Composer upload/processing progress cues (%, uploading, subiendo, processing, etc.)."""
+    for e in els or []:
+        if not isinstance(e, dict):
+            continue
+        raw = f"{e.get('label') or ''} {e.get('text') or ''}".strip()
+        if not raw:
+            continue
+        m = _UPLOAD_PCT_RE.search(raw)
+        if m:
+            pct = max(0, min(100, int(m.group(1))))
+            return True, f"{pct}%"
+        low = raw.lower()
+        for kw in _UPLOAD_PROGRESS_KEYWORDS:
+            if kw in low:
+                return True, kw
+    return False, ""
+
+
+def _wait_for_reels_composer_upload(
+    snap_fn: Any = None,
+    *,
+    base_timeout_sec: float = 45.0,
+    adaptive_grace_sec: float = 60.0,
+    poll_interval_sec: float = 2.5,
+) -> tuple[bool, str]:
+    """Wait for Meta Business Suite upload with bounded +60s adaptive grace when progress is detected."""
+    poll_snap = snap_fn or _snap
+    step = max(0.05, float(poll_interval_sec))
+    base_sec = max(step, float(base_timeout_sec))
+    grace_sec = max(0.0, float(adaptive_grace_sec))
+    start_ts = time.monotonic()
+    grace_granted = False
+    last_signal = ""
+    iters = 0
+    max_total_iters = max(1, int((base_sec + grace_sec) / step) + 2)
+
+    while iters < max_total_iters:
+        time.sleep(step)
+        iters += 1
+        u_snap = poll_snap() or {}
+        if (u_snap.get("package") or "").lower() == BRAVE_PKG:
+            u_els = u_snap.get("elements") or []
+            if any(
+                "100%" in (e.get("label") or "")
+                or "replace video" in (e.get("label") or "").lower()
+                or "edit video" in (e.get("label") or "").lower()
+                for e in u_els
+                if isinstance(e, dict)
+            ):
+                return True, last_signal or "100%"
+            if _find_ref(u_els, role="button", exact="Next") and not _find_ref(u_els, role="button", exact="Add video"):
+                return True, last_signal or "next_ready"
+
+            prog_ok, prog_sig = _detect_upload_progress_signal(u_els)
+            if prog_ok:
+                if not grace_granted and (prog_sig != last_signal or prog_sig):
+                    grace_granted = True
+                if prog_sig != last_signal:
+                    last_signal = prog_sig
+                    _PUB_JOB["stage"] = f"Uploading Reel in Composer ({prog_sig})..."
+
+        elapsed = max(time.monotonic() - start_ts, iters * step)
+        limit = (base_sec + grace_sec) if grace_granted else base_sec
+        if elapsed >= limit:
+            break
+
+    return False, last_signal
+
+
 def start_publish_job(
     *,
     filename: str,
@@ -1086,14 +1366,17 @@ def start_publish_job(
     mode: str = "draft_only",
     page_key: str = "",
     allow_duplicate: bool = False,
+    db_path: Path | None = None,
+    sched_file: Path | None = None,
+    pages_file: Path | None = None,
     on_event: Any = None,
 ) -> dict[str, Any]:
     """Launch background Brave Reels job (`draft_only` or `publish_now`) under shared _BRAVE_LOCK."""
     if mode not in ("draft_only", "publish_now"):
-        return {"ok": False, "error": "mode must be 'draft_only' or 'publish_now'"}
+        return {"ok": False, "error": "mode must be 'draft_only' or 'publish_now'", "error_stage": "pre_publish"}
 
     pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
-    pg = pages_registry.get_page(pk)
+    pg = pages_registry.get_page(pk, pages_file=pages_file)
     target_aid = str(pg.get("asset_id") or "").strip() or DEFAULT_ASSET_ID
     target_page_id = str(pg.get("page_id") or "").strip()
     target_page_name = str(pg.get("page_name") or DEFAULT_PAGE_NAME)
@@ -1101,18 +1384,35 @@ def start_publish_job(
     pre = preflight_reel_for_publish(
         filename,
         caption,
+        db_path=db_path,
         page_key=pk,
         allow_duplicate=allow_duplicate,
+        sched_file=sched_file,
         check_schedule_dup=False,
+        pages_file=pages_file,
     )
     if not pre["ok"]:
-        return {"ok": False, "error": "Pre-flight blocked: " + "; ".join(pre["errors"])}
+        return {
+            "ok": False,
+            "duplicate_blocked": bool(pre.get("duplicate_blocked")),
+            "error": "Pre-flight blocked: " + "; ".join(pre["errors"]),
+            "error_stage": "pre_publish",
+        }
     if mode == "publish_now" and not pre["rates_allowed"]:
-        return {"ok": False, "error": f"Daily publish cap reached ({pre.get('rates_max_day', MAX_REELS_PER_DAY)}/day)"}
+        return {
+            "ok": False,
+            "error": f"Daily publish cap reached ({pre.get('rates_max_day', MAX_REELS_PER_DAY)}/day)",
+            "error_stage": "pre_publish",
+        }
 
     with _PUB_LOCK:
         if _PUB_JOB["running"]:
-            return {"ok": False, "error": f"Publisher already busy with {_PUB_JOB['file']}"}
+            return {
+                "ok": False,
+                "busy": True,
+                "error": f"Publisher already busy with {_PUB_JOB['file']}",
+                "error_stage": "pre_publish",
+            }
         _PUB_JOB.update({
             "running": True,
             "state": "running",
@@ -1124,9 +1424,12 @@ def start_publish_job(
             "started_at": time.time(),
             "finished_at": 0.0,
             "error": "",
+            "error_stage": "",
         })
 
     def worker() -> None:
+        submit_tapped = False
+
         def log(lvl: str, msg: str) -> None:
             if callable(on_event):
                 try:
@@ -1137,6 +1440,7 @@ def start_publish_job(
         try:
             _PUB_JOB["stage"] = f"Staging {filename} into /sdcard/Download/ for Android picker..."
             staged = stage_reel_for_brave(filename)
+            file_sha = _compute_file_sha256(staged) or str(pre.get("file_sha256") or "")
 
             with block3_closer._BRAVE_LOCK:
                 if not node_platform.IS_PC and mode != "draft_only":
@@ -1313,6 +1617,7 @@ def start_publish_job(
                         raise RuntimeError("Could not find 'Publish'/'Post'/'Share' button on facebook.com/reels/create/")
 
                     _PUB_JOB["stage"] = "Publishing Reel on Facebook..."
+                    submit_tapped = True
                     _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": pub_ref}, timeout=10.0)
                     time.sleep(8.0)
 
@@ -1322,11 +1627,11 @@ def start_publish_job(
                     if "/reels/create" in fin_url or (not fin_url and _find_ref(fin_snap.get("elements") or [], role="button", exact="Publish")):
                         raise RuntimeError(f"Reel publish remained on /reels/create/ ('{fin_url}') — aborted fail-closed")
 
-                    conn = init_publish_db()
+                    conn = init_publish_db(db_path)
                     try:
                         conn.execute(
-                            "INSERT INTO published_reels(ts, asset_id, page_name, filename, caption, mode, ai_label_set, verified) VALUES(?,?,?,?,?,?,?,1)",
-                            (time.time(), target_aid, target_page_name, filename, caption.strip(), "publish_now", 0),
+                            "INSERT INTO published_reels(ts, asset_id, page_name, filename, caption, mode, ai_label_set, verified, file_sha256) VALUES(?,?,?,?,?,?,?,1,?)",
+                            (time.time(), target_aid, target_page_name, filename, caption.strip(), "publish_now", 0, file_sha),
                         )
                         conn.commit()
                     finally:
@@ -1339,6 +1644,7 @@ def start_publish_job(
                         "state": "done",
                         "stage": f"Published '{filename}' to {target_page_name}!",
                         "finished_at": time.time(),
+                        "error_stage": "",
                     })
                     log("ok", f"Block 7 PUBLISHED Reel '{filename}' to {target_page_name} via facebook.com/reels/create/")
                     return
@@ -1394,21 +1700,14 @@ def start_publish_job(
                     _PUB_JOB["stage"] = "Opening Android video picker & selecting staged Reel..."
                     _pick_staged_video_android(els, staged)
 
-                # Wait for video upload processing inside Brave Reels Composer
+                # Wait for video upload processing inside Brave Reels Composer (adaptive +60s grace on active progress)
                 _PUB_JOB["stage"] = "Waiting for Meta Business Suite video upload..."
-                uploaded = False
-                for _ in range(18):
-                    time.sleep(2.5)
-                    u_snap = _snap()
-                    if (u_snap.get("package") or "").lower() != BRAVE_PKG:
-                        continue
-                    u_els = u_snap.get("elements") or []
-                    if any("100%" in (e.get("label") or "") or "replace video" in (e.get("label") or "").lower() or "edit video" in (e.get("label") or "").lower() for e in u_els):
-                        uploaded = True
-                        break
-                    if _find_ref(u_els, role="button", exact="Next") and not _find_ref(u_els, role="button", exact="Add video"):
-                        uploaded = True
-                        break
+                uploaded, _upload_sig = _wait_for_reels_composer_upload(
+                    snap_fn=_snap,
+                    base_timeout_sec=45.0,
+                    adaptive_grace_sec=60.0,
+                    poll_interval_sec=2.5,
+                )
 
                 ai_label_set = False
                 if mode == "draft_only":
@@ -1461,14 +1760,15 @@ def start_publish_job(
                 if not share_ref:
                     raise RuntimeError("Could not find 'Share' / 'Publish' button on final Reels step")
 
+                submit_tapped = True
                 _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": share_ref}, timeout=10.0)
                 time.sleep(4.0)
 
-                conn = init_publish_db()
+                conn = init_publish_db(db_path)
                 try:
                     conn.execute(
-                        "INSERT INTO published_reels(ts, asset_id, page_name, filename, caption, mode, ai_label_set, verified) VALUES(?,?,?,?,?,?,?,1)",
-                        (time.time(), verified_aid, target_page_name, filename, caption.strip(), "publish_now", 1 if ai_label_set else 0),
+                        "INSERT INTO published_reels(ts, asset_id, page_name, filename, caption, mode, ai_label_set, verified, file_sha256) VALUES(?,?,?,?,?,?,?,1,?)",
+                        (time.time(), verified_aid, target_page_name, filename, caption.strip(), "publish_now", 1 if ai_label_set else 0, file_sha),
                     )
                     conn.commit()
                 finally:
@@ -1481,21 +1781,193 @@ def start_publish_job(
                     "state": "done",
                     "stage": f"Published '{filename}' to {target_page_name}!",
                     "finished_at": time.time(),
+                    "error_stage": "",
                 })
                 log("ok", f"Block 7 PUBLISHED Reel '{filename}' to {target_page_name} (ai_label={ai_label_set})")
         except Exception as e:
+            err_stage = "post_submit" if submit_tapped else "pre_publish"
             _PUB_JOB.update({
                 "running": False,
                 "state": "error",
-                "stage": "Publish stopped safely",
+                "stage": "Publish locked fail-closed (post-submit)" if submit_tapped else "Publish stopped safely (pre-publish)",
                 "finished_at": time.time(),
                 "error": str(e)[:240],
+                "error_stage": err_stage,
             })
-            log("fault", f"Block 7 publisher stopped: {str(e)[:160]}")
+            log("fault", f"Block 7 publisher stopped ({err_stage}): {str(e)[:160]}")
 
     t = threading.Thread(target=worker, daemon=True, name="block7-reels-publisher")
     t.start()
     return {"ok": True, "started": True, "job": dict(_PUB_JOB)}
+
+
+def _apply_publish_outcome(
+    item: dict[str, Any],
+    *,
+    ok: bool,
+    error: str,
+    error_stage: str,
+    now_ts: float,
+    duplicate_blocked: bool = False,
+) -> None:
+    """Apply strict two-phase publish outcome (pre_publish auto-retry vs post_submit permanent unconfirmed_locked)."""
+    item.pop("publishing_started_at", None)
+    if ok:
+        item["status"] = "published"
+        item["error"] = ""
+        item["last_error"] = ""
+        item["error_stage"] = ""
+        item["next_retry_ts"] = 0.0
+        return
+
+    err_msg = str(error or "Publish failed")[:240]
+    stage = (error_stage or "pre_publish").strip().lower()
+    if stage == "post_submit":
+        item["status"] = "unconfirmed_locked"
+        item["error_stage"] = "post_submit"
+        item["error"] = err_msg
+        item["last_error"] = err_msg
+        item["locked_at"] = float(now_ts)
+        item["next_retry_ts"] = 0.0
+        return
+
+    item["error_stage"] = "pre_publish"
+    item["error"] = err_msg
+    item["last_error"] = err_msg
+    if duplicate_blocked:
+        item["status"] = "failed"
+        item["next_retry_ts"] = 0.0
+        return
+
+    attempts = int(item.get("attempts") or 0) + 1
+    max_attempts = max(1, int(item.get("max_attempts") or 3))
+    item["attempts"] = attempts
+    item["max_attempts"] = max_attempts
+    if attempts < max_attempts:
+        backoff = 600.0 if attempts == 1 else (1800.0 if attempts == 2 else 3600.0)
+        item["status"] = "scheduled"
+        item["next_retry_ts"] = float(now_ts) + backoff
+    else:
+        item["status"] = "failed"
+        item["next_retry_ts"] = 0.0
+
+
+def run_due_scheduled_reels(
+    *,
+    now_ts: float | None = None,
+    sched_file: Path | None = None,
+    db_path: Path | None = None,
+    pages_file: Path | None = None,
+    cfg_file: Path | None = None,
+    on_event: Any = None,
+    poll_sec: float = 0.5,
+) -> dict[str, Any]:
+    """Run one deterministic scheduler tick: honor next_retry_ts, caps, stagger, and never pick unconfirmed_locked."""
+    now = time.time() if now_ts is None else float(now_ts)
+    recovered = recover_stale_publishing(600.0, sched_file=sched_file, now_ts=now)
+    if recovered and callable(on_event):
+        try:
+            on_event("warn", f"Block 7 publisher recovered {recovered} stale publishing Reel(s)")
+        except Exception:
+            pass
+
+    cfg = load_config(cfg_file)
+    if cfg.get("scheduler_paused") or _PUB_JOB["running"]:
+        return {"ok": True, "ran": False, "reason": "paused_or_busy", "recovered": recovered}
+
+    due_item: dict[str, Any] | None = None
+    with _SCHED_LOCK:
+        items = load_schedule(sched_file)
+        due_candidates = [
+            it for it in items
+            if isinstance(it, dict)
+            and it.get("status") == "scheduled"
+            and max(_item_schedule_ts(it), float(it.get("next_retry_ts") or 0.0)) <= now
+        ]
+        due_candidates.sort(
+            key=lambda it: max(_item_schedule_ts(it), float(it.get("next_retry_ts") or 0.0))
+        )
+        for cand in due_candidates:
+            rates = get_publish_rates(
+                db_path=db_path,
+                page_key=str(cand.get("page_key") or ""),
+                asset_id=str(cand.get("asset_id") or ""),
+                pages_file=pages_file,
+                now_ts=now,
+            )
+            if not rates["allowed"]:
+                continue
+            min_gap = int(rates.get("min_reel_stagger_sec") or 0)
+            last_pub_ts = float(rates.get("last_publish_ts") or 0.0)
+            if min_gap > 0 and last_pub_ts > 0 and 0 <= (now - last_pub_ts) < min_gap:
+                continue
+            busy, _ = block3_closer._is_phone_busy_with_chrome_or_locked()
+            if busy:
+                break
+            cand["status"] = "publishing"
+            cand["publishing_started_at"] = now
+            save_schedule(items, sched_file)
+            due_item = dict(cand)
+            break
+
+    if not due_item:
+        return {"ok": True, "ran": False, "reason": "none_due_or_eligible", "recovered": recovered}
+
+    res = start_publish_job(
+        filename=due_item["filename"],
+        caption=due_item["caption"],
+        mode="publish_now",
+        page_key=str(due_item.get("page_key") or ""),
+        db_path=db_path,
+        sched_file=sched_file,
+        pages_file=pages_file,
+        on_event=on_event,
+    )
+    if res.get("started"):
+        while _PUB_JOB["running"]:
+            time.sleep(max(0.01, float(poll_sec)))
+        outcome_ok = _PUB_JOB["state"] == "done"
+        outcome_err = _PUB_JOB.get("error") or ""
+        outcome_stage = _PUB_JOB.get("error_stage") or ("pre_publish" if not outcome_ok else "")
+        outcome_dup = False
+    elif res.get("busy"):
+        with _SCHED_LOCK:
+            items2 = load_schedule(sched_file)
+            for x in items2:
+                if x.get("id") == due_item["id"]:
+                    x["status"] = "scheduled"
+                    x.pop("publishing_started_at", None)
+            save_schedule(items2, sched_file)
+        return {"ok": True, "ran": False, "reason": "publisher_busy", "item_id": due_item["id"]}
+    else:
+        outcome_ok = False
+        outcome_err = res.get("error") or "Could not start"
+        outcome_stage = res.get("error_stage") or "pre_publish"
+        outcome_dup = bool(res.get("duplicate_blocked"))
+
+    updated_item: dict[str, Any] | None = None
+    with _SCHED_LOCK:
+        items2 = load_schedule(sched_file)
+        for x in items2:
+            if x.get("id") == due_item["id"]:
+                _apply_publish_outcome(
+                    x,
+                    ok=outcome_ok,
+                    error=outcome_err,
+                    error_stage=outcome_stage,
+                    now_ts=now,
+                    duplicate_blocked=outcome_dup,
+                )
+                updated_item = dict(x)
+        save_schedule(items2, sched_file)
+
+    return {
+        "ok": True,
+        "ran": True,
+        "published": outcome_ok,
+        "item": updated_item,
+        "recovered": recovered,
+    }
 
 
 def auto_publisher_daemon_loop(on_event: Any = None) -> None:
@@ -1504,52 +1976,7 @@ def auto_publisher_daemon_loop(on_event: Any = None) -> None:
     time.sleep(45.0)
     while True:
         try:
-            recovered = recover_stale_publishing(600.0)
-            if recovered and callable(on_event):
-                try:
-                    on_event("warn", f"Block 7 publisher recovered {recovered} stale publishing Reel(s)")
-                except Exception:
-                    pass
-            cfg = load_config()
-            if not cfg["scheduler_paused"] and not _PUB_JOB["running"]:
-                due_item: dict[str, Any] | None = None
-                with _SCHED_LOCK:
-                    items = load_schedule()
-                    now = time.time()
-                    due = next((it for it in items if it.get("status") == "scheduled" and float(it.get("scheduled_ts") or 0) <= now), None)
-                    if due:
-                        rates = get_publish_rates(
-                            page_key=str(due.get("page_key") or ""),
-                            asset_id=str(due.get("asset_id") or ""),
-                        )
-                        busy, _ = block3_closer._is_phone_busy_with_chrome_or_locked()
-                        if rates["allowed"] and not busy:
-                            due["status"] = "publishing"
-                            due["publishing_started_at"] = now
-                            save_schedule(items)
-                            due_item = dict(due)
-                if due_item:
-                    res = start_publish_job(filename=due_item["filename"], caption=due_item["caption"], mode="publish_now", page_key=str(due_item.get("page_key") or ""), on_event=on_event)
-                    if res.get("started"):
-                        while _PUB_JOB["running"]:
-                            time.sleep(2.0)
-                        with _SCHED_LOCK:
-                            items2 = load_schedule()
-                            for x in items2:
-                                if x.get("id") == due_item["id"]:
-                                    x["status"] = "published" if _PUB_JOB["state"] == "done" else "failed"
-                                    x["error"] = _PUB_JOB.get("error") or ""
-                                    x.pop("publishing_started_at", None)
-                            save_schedule(items2)
-                    else:
-                        with _SCHED_LOCK:
-                            items2 = load_schedule()
-                            for x in items2:
-                                if x.get("id") == due_item["id"]:
-                                    x["status"] = "failed"
-                                    x["error"] = res.get("error") or "Could not start"
-                                    x.pop("publishing_started_at", None)
-                            save_schedule(items2)
+            run_due_scheduled_reels(on_event=on_event, poll_sec=2.0)
         except Exception as e:
             logging.warning("block7 auto_publisher_daemon_loop error: %s", e)
             if callable(on_event):
