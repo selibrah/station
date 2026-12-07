@@ -88,11 +88,11 @@ class TestLipsyncCloner(unittest.TestCase):
         self.assertEqual(lipsync_cloner.PERSONA_VOICES["carlos"]["rate"], "+2%")
         self.assertEqual(lipsync_cloner.PERSONA_VOICES["carlos"]["pitch"], "-2Hz")
 
-        self.assertEqual(lipsync_cloner.PERSONA_VOICES["lupita"]["es-US"], "es-MX-CarlotaNeural")
-        self.assertEqual(lipsync_cloner.PERSONA_VOICES["lupita"]["es-US_fallback"], "es-MX-BeatrizNeural")
+        self.assertEqual(lipsync_cloner.PERSONA_VOICES["lupita"]["es-US"], "es-MX-DaliaNeural")
+        self.assertEqual(lipsync_cloner.PERSONA_VOICES["lupita"]["es-US_fallback"], "es-US-PalomaNeural")
         self.assertEqual(lipsync_cloner.PERSONA_VOICES["lupita"]["en-US"], "en-US-AriaNeural")
         self.assertEqual(lipsync_cloner.PERSONA_VOICES["lupita"]["rate"], "+6%")
-        self.assertEqual(lipsync_cloner.PERSONA_VOICES["lupita"]["pitch"], "-4Hz")
+        self.assertEqual(lipsync_cloner.PERSONA_VOICES["lupita"]["pitch"], "-6Hz")
 
     def test_generate_clone_scripts_all_personas_and_langs_compliant(self) -> None:
         required_keys = {
