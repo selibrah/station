@@ -479,6 +479,12 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
     active_loops = sum(1 for l in loops if l["enabled"])
     brave_busy = block3_closer.is_brave_lock_held()
     batt = ((runtime_snapshot or {}).get("hardware") or {}).get("battery") or {}
+    storage_free_gb: float | None = None
+    try:
+        probe_dir = DATA_DIR if DATA_DIR.exists() else Path(__file__).resolve().parent
+        storage_free_gb = round(shutil.disk_usage(str(probe_dir)).free / (1024**3), 2)
+    except Exception:
+        storage_free_gb = None
 
     c_score = {
         "chip": f"{score_info['score']}/100 · {score_info['threat']}",
@@ -522,6 +528,8 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
         "score": score_info,
         "locked_review_count": locked_review_count,
         "brave_lock_held": brave_busy,
+        "storage_free_gb": storage_free_gb,
+        "auto_prune_threshold_gb": 15.0,
         "loops": loops,
         "rate_gauges": rate_gauges,
         "per_page_quotas": per_page_quotas,

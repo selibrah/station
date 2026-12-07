@@ -20,6 +20,7 @@ Capabilities:
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -472,6 +473,171 @@ def archive_ready_reel(filename: str, reason: str = "") -> dict[str, Any]:
     }
 
 
+def _build_qa_contact_sheet_b64(video_path: Path, dur: float) -> str:
+    """Build a compact 3-frame horizontal JPEG strip (810x480) and return base64."""
+    vp = Path(video_path)
+    if not vp.exists() or dur <= 0 or not (FFMPEG and Path(FFMPEG).exists()):
+        return ""
+    max_t = max(0.05, dur - 0.1)
+    stamps = [
+        round(min(0.8, max_t), 2),
+        round(min(max(0.05, dur * 0.5), max_t), 2),
+        round(min(max(1.0, dur - 1.0), max_t), 2),
+    ]
+    fd, tmp_name = tempfile.mkstemp(prefix="b6_qa_strip_", suffix=".jpg")
+    os.close(fd)
+    tmp_jpg = Path(tmp_name)
+    try:
+        cmd = [
+            FFMPEG, "-y",
+            "-ss", f"{stamps[0]:.2f}", "-i", str(vp),
+            "-ss", f"{stamps[1]:.2f}", "-i", str(vp),
+            "-ss", f"{stamps[2]:.2f}", "-i", str(vp),
+            "-filter_complex",
+            (
+                "[0:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,setsar=1[v0];"
+                "[1:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,setsar=1[v1];"
+                "[2:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,setsar=1[v2];"
+                "[v0][v1][v2]hstack=inputs=3[out]"
+            ),
+            "-map", "[out]",
+            "-frames:v", "1",
+            "-q:v", "6",
+            str(tmp_jpg),
+        ]
+        p = subprocess.run(cmd, capture_output=True, timeout=18)
+        if p.returncode == 0 and tmp_jpg.exists() and tmp_jpg.stat().st_size > 200:
+            return base64.b64encode(tmp_jpg.read_bytes()).decode("ascii")
+    except Exception:
+        return ""
+    finally:
+        try:
+            tmp_jpg.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return ""
+
+
+def prune_storage_hygiene(
+    *,
+    force: bool = False,
+    target_free_gb: float = 15.0,
+    discard_age_hours: float = 48.0,
+    archive_age_days: float = 7.0,
+    download_age_days: float = 7.0,
+    thumb_age_hours: float = 48.0,
+    sched_file: Path | None = None,
+) -> dict[str, Any]:
+    """Prune stale discarded takes, archives, thumbs, and unscheduled Flow downloads while preserving ready_to_post/ and assets/."""
+    probe_dir = ROOTATION_DIR if ROOTATION_DIR.exists() else DATA_DIR
+    if not probe_dir.exists():
+        probe_dir.mkdir(parents=True, exist_ok=True)
+    free_gb_before = round(shutil.disk_usage(probe_dir).free / (1024 ** 3), 2)
+    if not force and free_gb_before >= target_free_gb:
+        return {
+            "ok": True,
+            "skipped": True,
+            "deleted_count": 0,
+            "freed_mb": 0.0,
+            "free_gb_before": free_gb_before,
+            "free_gb_after": free_gb_before,
+            "reason": f"Storage healthy ({free_gb_before:.1f} GB >= {target_free_gb:.0f} GB)",
+        }
+
+    protected_names: set[str] = set()
+    try:
+        import block7_publisher
+        for item in block7_publisher.load_schedule(sched_file):
+            if not isinstance(item, dict):
+                continue
+            if item.get("status") in ("scheduled", "publishing"):
+                fn = str(item.get("filename") or "").strip()
+                if fn:
+                    protected_names.add(Path(fn).name)
+    except Exception:
+        pass
+
+    ready_names: set[str] = set()
+    if READY_DIR.exists():
+        for p in READY_DIR.iterdir():
+            if p.is_file():
+                ready_names.add(p.name)
+
+    protected_roots: list[Path] = []
+    for d in (READY_DIR, ASSETS_DIR):
+        if d.exists():
+            try:
+                protected_roots.append(d.resolve())
+            except OSError:
+                pass
+
+    def _in_protected_root(path: Path) -> bool:
+        try:
+            rp = path.resolve()
+        except OSError:
+            return True
+        return any(rp == root or root in rp.parents for root in protected_roots)
+
+    now = time.time()
+    deleted_files: list[str] = []
+    deleted_count = 0
+    freed_bytes = 0
+
+    def _prune_file(path: Path, max_age_sec: float, *, check_ready: bool = False) -> None:
+        nonlocal deleted_count, freed_bytes
+        if not path.is_file() or _is_hidden_or_appledouble(path.name):
+            return
+        if _in_protected_root(path):
+            return
+        if path.name in protected_names:
+            return
+        if check_ready and path.name in ready_names:
+            return
+        try:
+            st = path.stat()
+        except OSError:
+            return
+        if (now - st.st_mtime) <= max_age_sec:
+            return
+        try:
+            sz = st.st_size
+            path.unlink()
+            deleted_count += 1
+            freed_bytes += sz
+            if len(deleted_files) < 20:
+                deleted_files.append(path.name)
+        except OSError:
+            pass
+
+    if DISCARDED_TAKES_DIR.exists():
+        for p in DISCARDED_TAKES_DIR.rglob("*"):
+            _prune_file(p, discard_age_hours * 3600.0)
+
+    if ARCHIVE_DIR.exists():
+        for p in ARCHIVE_DIR.rglob("*"):
+            _prune_file(p, archive_age_days * 86400.0)
+
+    for tdir in (THUMB_DIR, DATA_DIR / "video_audit_thumbs"):
+        if tdir.exists():
+            for p in tdir.rglob("*"):
+                _prune_file(p, thumb_age_hours * 3600.0)
+
+    if DOWNLOADS_DIR.exists():
+        for p in DOWNLOADS_DIR.glob("*.mp4"):
+            _prune_file(p, download_age_days * 86400.0, check_ready=True)
+
+    free_gb_after = round(shutil.disk_usage(probe_dir).free / (1024 ** 3), 2)
+    return {
+        "ok": True,
+        "skipped": False,
+        "deleted_count": deleted_count,
+        "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+        "free_gb_before": free_gb_before,
+        "free_gb_after": free_gb_after,
+        "deleted_files": deleted_files[:20],
+    }
+
+
 def score_video_candidate_qa(
     video_path: Path,
     *,
@@ -604,8 +770,12 @@ def score_video_candidate_qa(
     technical_score = max(0, min(55, struct_score + visual_score))
     tech_ok = bool(info.get("ok") and is_9_16 and dur >= 5.0 and has_audio and size_ok and not blank_or_frozen)
 
-    # Compliance & $0 Pocket AI gate (0..45, graceful heuristic fallback 35/45)
+    # Compliance & $0 Multimodal Pocket AI Vision QA gate (0..45, graceful heuristic fallback 35/45)
     ai_score = 0
+    ai_used = False
+    b64_strip = ""
+    bottle_ok: bool | None = None
+    face_ok: bool | None = None
     hook_clean = (hook_text or "").strip()
     med_hit = bool(FORBIDDEN_MEDICAL_RE.search(hook_clean)) if hook_clean else False
     dm_hit = bool(FORBIDDEN_DM_CTA_RE.search(hook_clean)) if hook_clean else False
@@ -619,25 +789,46 @@ def score_video_candidate_qa(
             try:
                 import urllib.request
                 ai_url = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").rstrip("/")
+                b64_strip = _build_qa_contact_sheet_b64(vp, dur)
                 prompt = (
-                    f"Evaluate this 9:16 Reel candidate ({page_key or 'sofia'}, {w}x{h}, {dur:.1f}s, audio={has_audio}, "
-                    f"keyframes={extracted_frames}, frame_stats={frame_metrics[:3]}, hook='{hook_clean[:120]}') "
-                    "on visual/conversion readiness from 0 to 45.\n"
-                    "Reply strictly: SCORE: <int 0-45> | REASON: <short>"
+                    f"Inspect the attached 3-frame horizontal strip from a 9:16 Rootation Berberine Gummies Reel "
+                    f"({page_key or 'sofia'}, {w}x{h}, {dur:.1f}s, hook='{hook_clean[:120]}').\n"
+                    "Evaluate strictly for:\n"
+                    "1) Real burgundy/dark-red Rootation Berberine Gummies bottle (NOT a generic white/blue/hallucinated bottle).\n"
+                    "2) Natural realistic human face & hands (no AI distortion).\n"
+                    "3) Strong scroll-stop framing & visual clarity.\n"
+                    "Reply with EXACTLY 4 lines:\n"
+                    "SCORE: <0-45>\n"
+                    "BOTTLE_OK: YES|NO\n"
+                    "FACE_OK: YES|NO\n"
+                    "REASON: <one concise line>"
                 )
+                payload: dict[str, Any] = {
+                    "prompt": prompt,
+                    "max_tokens": 180,
+                }
+                if b64_strip:
+                    payload["images"] = [{"mime_type": "image/jpeg", "data": b64_strip, "filename": "qa_strip.jpg"}]
                 req = urllib.request.Request(
                     f"{ai_url}/generate",
-                    data=json.dumps({"prompt": prompt, "max_tokens": 60}).encode("utf-8"),
+                    data=json.dumps(payload).encode("utf-8"),
                     method="POST",
                     headers={"Content-Type": "application/json"},
                 )
-                with urllib.request.urlopen(req, timeout=8.0) as resp:
+                with urllib.request.urlopen(req, timeout=18.0) as resp:
                     adata = json.loads(resp.read().decode("utf-8", errors="replace"))
                 if isinstance(adata, dict) and adata.get("ok"):
+                    ai_used = True
                     txt = str(adata.get("text") or "")
                     m_sc = re.search(r"SCORE\s*:\s*(\d{1,2})", txt, re.I)
                     if m_sc:
                         ai_score = max(0, min(45, int(m_sc.group(1))))
+                    m_bt = re.search(r"BOTTLE_OK\s*:\s*(YES|NO)", txt, re.I)
+                    if m_bt:
+                        bottle_ok = m_bt.group(1).upper() == "YES"
+                    m_fc = re.search(r"FACE_OK\s*:\s*(YES|NO)", txt, re.I)
+                    if m_fc:
+                        face_ok = m_fc.group(1).upper() == "YES"
                     m_rs = re.search(r"REASON\s*:\s*(.+)", txt, re.I)
                     if m_rs:
                         reasons.append(m_rs.group(1).strip()[:120])
@@ -645,7 +836,17 @@ def score_video_candidate_qa(
                 pass
 
     total_score = max(0, min(100, technical_score + ai_score))
-    passed = bool(total_score >= 60 and tech_ok and not med_hit and not dm_hit)
+    vision_rejected = False
+    if bottle_ok is False:
+        vision_rejected = True
+        total_score = min(total_score, 50)
+        reasons.insert(0, "Vision QA rejected: hallucinated/wrong bottle")
+    if face_ok is False:
+        vision_rejected = True
+        total_score = min(total_score, 50)
+        reasons.insert(0, "Vision QA rejected: distorted face")
+
+    passed = bool(total_score >= 60 and tech_ok and not med_hit and not dm_hit and not vision_rejected)
     if passed and not reasons:
         reasons.append(f"QA PASS ({total_score}/100)")
     return {
@@ -653,6 +854,9 @@ def score_video_candidate_qa(
         "file": vp.name,
         "score": total_score,
         "passed": passed,
+        "vision_multimodal": bool(b64_strip and ai_used),
+        "bottle_ok": bottle_ok,
+        "face_ok": face_ok,
         "reasons": reasons,
         "technical": {
             "score": technical_score,

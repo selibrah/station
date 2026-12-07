@@ -28,6 +28,7 @@ POCKET_AI_URL = os.environ.get("POCKET_STATION_URL", "http://127.0.0.1:19830").r
 PHONE_STATION_URL = os.environ.get("PHONE_STATION_LOCAL_URL", "http://127.0.0.1:19827").rstrip("/")
 COOKIES_PATH = Path(os.environ.get("POCKET_STATION_COOKIES_PATH", str(Path.home() / "jazolino-pocket/data/pocket-station-cookies.json")))
 LEDGER_PATH = Path(os.environ.get("FLOW_CREDIT_LEDGER_PATH", str(node_platform.rootation_dir() / "credit_ledger.json")))
+DEFAULT_FLOW_PROJECT_URL = "https://flow.google.com/project/442bb20a-a264-4b4b-8e01-15dc96885c1b"
 CHROME_PKG = os.environ.get("FLOW_ANDROID_BROWSER", "com.android.chrome")
 BRAVE_PKG = os.environ.get("ROOTATION_ANDROID_BROWSER", "com.brave.browser")
 BIO_LINK = os.environ.get("ROOTATION_BIO_LINK", "https://linktw.in/lpsneg")
@@ -72,7 +73,8 @@ FORBIDDEN_MEDICAL_RE = re.compile(
     re.I,
 )
 FORBIDDEN_DM_CTA_RE = re.compile(
-    r"\b(comment\s+link|comenta\s+precio|comenta\s+link|dm\s+me|manda\s+mensaje|te\s+mando\s+el\s+enlace)\b",
+    r"(comenta\s+[«\"']?(?:precio|link|rutina|info)|comment\s+[«\"']?(?:link|price|info)|"
+    r"te\s+mando\s+el\s+(?:enlace|link)|dm\s+me(?:\s+for)?|m[aá]ndame\s+mensaje|manda\s+mensaje)",
     re.I,
 )
 AI_SHEEN_BANNED_RE = re.compile(
@@ -232,10 +234,20 @@ def lint_flow_prompt(spoken_line: str, visual_prompt: str, role: str = "hook", m
 
     if role == "hook" and BRAND_IN_HOOK_RE.search(spoken_line or ""):
         errors.append("Keep brand name out of 0-8s Flow hook (belongs in locked CTA)")
-    if role == "hook" and FORBIDDEN_DM_CTA_RE.search(spoken_line or ""):
-        errors.append("Avoid DM CTA phrases inside the 0-8s hook")
 
-    med = FORBIDDEN_MEDICAL_RE.search(spoken_line or "")
+    try:
+        import block6_factory as _b6
+        b6_med_re = _b6.FORBIDDEN_MEDICAL_RE
+        b6_dm_re = _b6.FORBIDDEN_DM_CTA_RE
+    except Exception:
+        b6_med_re = None
+        b6_dm_re = None
+
+    dm_cta = FORBIDDEN_DM_CTA_RE.search(spoken_line or "") or (b6_dm_re.search(spoken_line or "") if b6_dm_re else None)
+    if dm_cta:
+        errors.append(f"Avoid DM CTA phrases inside Flow spoken line: '{dm_cta.group(0)}'")
+
+    med = FORBIDDEN_MEDICAL_RE.search(spoken_line or "") or (b6_med_re.search(spoken_line or "") if b6_med_re else None)
     if med:
         errors.append(f"Forbidden medical claim word: '{med.group(0)}'")
 
@@ -307,7 +319,7 @@ def inspect_flow_ledger() -> dict[str, Any]:
             "state": "warn",
             "label": "Ledger Missing",
             "account": "selibrah13@gmail.com",
-            "project_url": "https://flow.google.com/",
+            "project_url": DEFAULT_FLOW_PROJECT_URL,
             "live_balance": 0,
             "starting_balance": 0,
             "authorized_budget": 0,
@@ -356,7 +368,7 @@ def inspect_flow_ledger() -> dict[str, Any]:
 
     project_url = (
         os.environ.get("FLOW_PROJECT_URL", "").strip()
-        or str(raw.get("flow_project_url") or "https://flow.google.com/")
+        or str(raw.get("flow_project_url") or DEFAULT_FLOW_PROJECT_URL)
     )
     return {
         "available": True,
@@ -592,7 +604,7 @@ def run_live_ai_prompt(prompt: str = "", preset: str = "") -> dict[str, Any]:
 
 def open_flow_on_phone(browser: str = "chrome") -> dict[str, Any]:
     flow = inspect_flow_ledger()
-    url = flow.get("project_url") or "https://flow.google.com/"
+    url = flow.get("project_url") or DEFAULT_FLOW_PROJECT_URL
     pkg = BRAVE_PKG if browser == "brave" else CHROME_PKG
 
     # Use native Android ACTION_VIEW deep-link intent via Phone Station open_app(package, url)
@@ -888,6 +900,91 @@ def _record_flow_credit_debit(credits: int = 24, *, page_key: str = "", source: 
         tmp.replace(LEDGER_PATH)
 
 
+def _ensure_flow_editor_ready(
+    snap_fn: Any = None,
+    act_fn: Any = None,
+    ledger_path: Path | str | None = None,
+) -> tuple[str | None, dict[str, Any]]:
+    """Verify Flow editor is ready (`Settings trigger`); auto-recover from 404 or project list."""
+    snap = snap_fn or _phone_snap
+    act = act_fn or _phone_act
+    lp = Path(ledger_path) if ledger_path is not None else LEDGER_PATH
+
+    s = snap()
+    els = s.get("elements") or []
+    st_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Settings trigger"), None)
+    if st_ref:
+        return st_ref, s
+
+    labels_low = " ".join(str(e.get("label") or "").lower() for e in els)
+    url_bar_val = next(
+        (
+            str(e.get("label") or e.get("text") or e.get("value") or "").strip()
+            for e in els
+            if e.get("resource_id") == "url_bar"
+        ),
+        "",
+    )
+    url_low = url_bar_val.lower()
+    needs_recovery = (
+        "project not found" in labels_low
+        or "back to projects" in labels_low
+        or "open project" in labels_low
+        or "flow.google.com/404" in url_low
+        or ("flow.google.com" in url_low and "/project/" not in url_low)
+    )
+    if not needs_recovery:
+        return None, s
+
+    act({"action": "open_app", "package": CHROME_PKG, "url": "https://flow.google.com/"})
+    time.sleep(4.5)
+    s = snap()
+    els = s.get("elements") or []
+    st_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Settings trigger"), None)
+    if not st_ref:
+        open_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Open project"), None)
+        if not open_ref:
+            open_ref = next(
+                ("@" + str(e["ref"]) for e in els if "open project" in str(e.get("label") or "").lower()),
+                None,
+            )
+        if not open_ref:
+            return None, s
+        act({"action": "tap", "target": open_ref})
+        time.sleep(4.5)
+        s = snap()
+        els = s.get("elements") or []
+        st_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Settings trigger"), None)
+
+    if not st_ref:
+        return None, s
+
+    live_url = next(
+        (
+            str(e.get("label") or e.get("text") or e.get("value") or "").strip()
+            for e in els
+            if e.get("resource_id") == "url_bar"
+        ),
+        "",
+    )
+    if "flow.google.com/project/" in live_url.lower():
+        if not live_url.lower().startswith(("http://", "https://")):
+            live_url = "https://" + live_url.lstrip("/")
+        if lp.is_file():
+            with _LEDGER_LOCK:
+                try:
+                    raw = json.loads(lp.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        raw["flow_project_url"] = live_url
+                        tmp = lp.with_suffix(".tmp")
+                        tmp.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+                        tmp.replace(lp)
+                except Exception:
+                    pass
+
+    return st_ref, s
+
+
 def _flow_generate_worker(
     full_prompt: str,
     on_event: Any = None,
@@ -930,9 +1027,8 @@ def _flow_generate_worker(
             raise RuntimeError(f"Could not open Flow in Chrome: {res.get('error')}")
         time.sleep(4.0)
 
-        s = _phone_snap()
+        st_ref, s = _ensure_flow_editor_ready()
         els = s.get("elements") or []
-        st_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Settings trigger"), None)
         if not st_ref:
             raise RuntimeError("Flow editor not ready (Settings trigger not found — check Chrome login)")
 

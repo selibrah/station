@@ -316,6 +316,7 @@ def preflight_reel_for_publish(
     page_key: str = "",
     allow_duplicate: bool = False,
     sched_file: Path | None = None,
+    check_schedule_dup: bool = True,
 ) -> dict[str, Any]:
     """Run full Sentinel + Caption + Anti-Duplicate + Cap pre-flight gate before touching Brave."""
     errors: list[str] = []
@@ -329,7 +330,7 @@ def preflight_reel_for_publish(
     if not allow_duplicate and filename:
         if filename in get_published_filenames(db_path):
             errors.append(f"Duplicate publish blocked: '{filename}' was already published")
-        else:
+        elif check_schedule_dup:
             for item in load_schedule(sched_file):
                 if not isinstance(item, dict):
                     continue
@@ -560,6 +561,7 @@ def enqueue_scheduled_reel(
         page_key=pk,
         allow_duplicate=allow_duplicate,
         sched_file=sched_file,
+        check_schedule_dup=True,
     )
     if not pre["ok"]:
         return {"ok": False, "error": "; ".join(pre["errors"])}
@@ -738,16 +740,30 @@ def _pick_staged_video_android(els: list[dict[str, Any]], staged: Path) -> None:
         picker_snap = _snap()
         p_els = picker_snap.get("elements") or []
 
-    stem_prefix = staged.stem[:24].lower()
+    stem_low = staged.stem.lower()
+    norm_stem = re.sub(r"[\s_\-]+", " ", stem_low).strip()
     name_low = staged.name.lower()
 
     def _find_staged_item_root(elements: list[dict[str, Any]]) -> str | None:
+        # Priority 1: exact filename match
         for e in elements:
             if e.get("resource_id") != "item_root":
                 continue
             lbl = (e.get("label") or "").lower()
-            if name_low in lbl or (stem_prefix and stem_prefix in lbl):
+            if name_low and name_low in lbl:
                 return f"@{e['ref']}"
+        # Priority 2: exact stem (boundary-delimited) or normalized stem match
+        stem_pat = re.compile(rf"(?<![a-z0-9]){re.escape(stem_low)}(?![a-z0-9])") if stem_low else None
+        for e in elements:
+            if e.get("resource_id") != "item_root":
+                continue
+            lbl = (e.get("label") or "").lower()
+            if stem_pat and stem_pat.search(lbl):
+                return f"@{e['ref']}"
+            if norm_stem and len(norm_stem) >= 6:
+                norm_lbl = re.sub(r"[\s_\-]+", " ", lbl).strip()
+                if re.search(rf"(?<![a-z0-9]){re.escape(norm_stem)}(?![a-z0-9])", norm_lbl):
+                    return f"@{e['ref']}"
         return None
 
     pick_ref = _find_staged_item_root(p_els)
@@ -772,7 +788,7 @@ def _pick_staged_video_android(els: list[dict[str, Any]], staged: Path) -> None:
                 _http_json(
                     "POST",
                     f"{PHONE_STATION_URL}/act",
-                    {"action": "type", "target": search_inp, "value": staged.stem[:24], "submit": True},
+                    {"action": "type", "target": search_inp, "value": staged.stem, "submit": True},
                     timeout=10.0,
                 )
                 time.sleep(1.8)
@@ -815,7 +831,13 @@ def start_publish_job(
     target_page_id = str(pg.get("page_id") or "").strip()
     target_page_name = str(pg.get("page_name") or DEFAULT_PAGE_NAME)
 
-    pre = preflight_reel_for_publish(filename, caption, page_key=pk, allow_duplicate=allow_duplicate)
+    pre = preflight_reel_for_publish(
+        filename,
+        caption,
+        page_key=pk,
+        allow_duplicate=allow_duplicate,
+        check_schedule_dup=False,
+    )
     if not pre["ok"]:
         return {"ok": False, "error": "Pre-flight blocked: " + "; ".join(pre["errors"])}
     if mode == "publish_now" and not pre["rates_allowed"]:

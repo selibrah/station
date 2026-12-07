@@ -57,7 +57,7 @@ try:
 except ImportError:
     engagement_ledger = None  # type: ignore[assignment]
 
-APP_VERSION = "2.9.0-zero-dup-engagement-control"
+APP_VERSION = "2.9.1-vision-qa-flow-fix"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -104,10 +104,12 @@ BOOT_DESCRIPTIONS = {
 _STATE_LOCK = threading.Lock()
 _BATTERY_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 _TAILSCALE_CACHE: dict[str, Any] = {"ts": 0.0, "ip": ""}
+_SYSTEMUI_SNAP_CACHE: dict[str, Any] = {"ts": 0.0, "pkg": ""}
 _WATCHDOG_STATE: dict[str, Any] = {
     "last_tick_ts": 0.0,
     "brave_bg_since": 0.0,
     "flow_grace_until": 0.0,
+    "last_storage_prune_ts": 0.0,
     "recoveries": 0,
     "last_recovery": "",
     "service_fail_streaks": {},
@@ -579,6 +581,20 @@ def probe_all_services() -> tuple[list[dict[str, Any]], dict[str, Any]]:
     ws_ok = bool(ps_info.get("ws_connected"))
     dev_locked = bool(ps_info.get("device_locked"))
     screen_on = bool(ps_info.get("screen_interactive", True))
+    systemui_brave = False
+    if ps_ok and fg_pkg == "com.android.systemui" and not dev_locked and screen_on:
+        now_s = time.monotonic()
+        cache_ts = float(_SYSTEMUI_SNAP_CACHE.get("ts") or 0.0)
+        if cache_ts > 0.0 and (now_s - cache_ts) < 15.0:
+            snap_pkg = str(_SYSTEMUI_SNAP_CACHE.get("pkg") or "")
+        else:
+            snap_ok, _, _, snap_data = http_json("GET", f"{PHONE_STATION_URL}/snapshot", timeout=2.5)
+            snap_pkg = str(snap_data.get("package") or "") if (snap_ok and isinstance(snap_data, dict)) else ""
+            _SYSTEMUI_SNAP_CACHE["ts"] = now_s
+            _SYSTEMUI_SNAP_CACHE["pkg"] = snap_pkg
+        if snap_pkg == BRAVE_PKG:
+            fg_pkg = BRAVE_PKG
+            systemui_brave = True
     brave_focused = (fg_pkg == BRAVE_PKG) and not dev_locked and screen_on
 
     if not ps_ok or not a11y_ok:
@@ -596,7 +612,7 @@ def probe_all_services() -> tuple[list[dict[str, Any]], dict[str, Any]]:
     elif dev_locked or not screen_on:
         brave_state, brave_label, brave_metric = "fault", "Screen Locked", "Unlock required"
     elif brave_focused:
-        brave_state, brave_label, brave_metric = "ok", "Focused", f"{ps_ms} ms ping"
+        brave_state, brave_label, brave_metric = "ok", ("Running" if systemui_brave else "Focused"), f"{ps_ms} ms ping"
     else:
         short_pkg = fg_pkg.split(".")[-1] if fg_pkg else "unknown"
         brave_state, brave_label, brave_metric = "warn", "Background", f"Front: {short_pkg}"
@@ -1160,6 +1176,19 @@ def watchdog_loop() -> None:
                         pass
                     if unplugged and pct is not None and pct <= 25:
                         append_event("fault", f"Thermal/power safety pause active (battery={pct}%, temp={temp}°C)")
+
+            # 4. Automated storage auto-prune every 6 hours
+            if (time.time() - float(_WATCHDOG_STATE.get("last_storage_prune_ts") or 0.0)) >= 6 * 3600:
+                _WATCHDOG_STATE["last_storage_prune_ts"] = time.time()
+                try:
+                    pr = block6_factory.prune_storage_hygiene(force=False)
+                    if int(pr.get("deleted_count") or 0) > 0:
+                        append_event(
+                            "ok",
+                            f"Auto-prune freed {pr.get('freed_mb', 0)} MB ({pr['deleted_count']} stale files; {pr.get('free_gb_after', '?')} GB free)",
+                        )
+                except Exception:
+                    pass
         except Exception as e:
             append_event("warn", f"Watchdog tick error: {str(e)[:120]}")
         time.sleep(30.0)
@@ -2168,6 +2197,14 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/block10/run-audit":
             res = block10_safety.run_full_safety_audit()
             append_event("ok" if res["ok"] else "warn", f"Block 10 Safety Audit: {res['passed']}/{res['total']} checks passed ({res['latency_ms']} ms)")
+            self._send_json(HTTPStatus.OK, {"result": res, "block10": block10_safety.collect_block10_status(collect_runtime_snapshot(False))})
+            return
+        if path == "/api/v1/block10/prune-storage":
+            res = block6_factory.prune_storage_hygiene(force=bool(body.get("force", True)))
+            if int(res.get("deleted_count") or 0) > 0:
+                append_event("ok", f"Block 10 Storage Prune freed {res.get('freed_mb', 0)} MB ({res['deleted_count']} files)")
+            else:
+                append_event("ok", f"Block 10 Storage Prune: {res.get('reason') or '0 stale files removed'}")
             self._send_json(HTTPStatus.OK, {"result": res, "block10": block10_safety.collect_block10_status(collect_runtime_snapshot(False))})
             return
         if path == "/api/v1/block11/probe-fleet":

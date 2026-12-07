@@ -280,6 +280,8 @@ def _get_page_cache(page_key: str = "") -> dict[str, Any]:
 
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
 AUTO_CFG_FILE = DATA_DIR / "block4_auto.json"
+PENDING_C2DM_FILE = DATA_DIR / "block4_pending_c2dm.json"
+_PENDING_C2DM_LOCK = threading.Lock()
 DEFAULT_AUTO_CONFIG: dict[str, Any] = {
     "paused": False,
     "sweep_interval_sec": 360,   # 6 min rotating across 3 active pages -> ~18 min/page
@@ -354,6 +356,100 @@ def set_comments_paused(paused: bool) -> bool:
     return bool(save_auto_config({"paused": bool(paused)}).get("paused", False))
 
 
+def _pending_c2dm_key(asset_id: str, author: str) -> str:
+    return f"{str(asset_id or '').strip()}::{_normalize_actor(author)}"
+
+
+def _load_pending_c2dm(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    target = Path(path) if path is not None else PENDING_C2DM_FILE
+    try:
+        if target.is_file():
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+    except Exception:
+        pass
+    return {}
+
+
+def _save_pending_c2dm(data: dict[str, dict[str, Any]], path: Path | None = None) -> None:
+    target = Path(path) if path is not None else PENDING_C2DM_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(target)
+
+
+def schedule_deferred_c2dm(
+    asset_id: str,
+    author: str,
+    comment_text: str = "",
+    *,
+    delay_range: tuple[int, int] = (180, 420),
+    now_ts: float | None = None,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    """Schedule a deferred C2DM after a public comment reply to prevent public+C2DM burst bans."""
+    now = time.time() if now_ts is None else float(now_ts)
+    lo, hi = int(delay_range[0]), int(delay_range[1])
+    delay = random.uniform(min(lo, hi), max(lo, hi))
+    rec = {
+        "asset_id": str(asset_id or "").strip(),
+        "author": str(author or "").strip(),
+        "actor_norm": _normalize_actor(author),
+        "comment_text": str(comment_text or "")[:240],
+        "scheduled_ts": round(now, 3),
+        "not_before_ts": round(now + delay, 3),
+        "delay_sec": round(delay, 1),
+    }
+    key = _pending_c2dm_key(asset_id, author)
+    with _PENDING_C2DM_LOCK:
+        pending = _load_pending_c2dm(path)
+        pending[key] = rec
+        _save_pending_c2dm(pending, path)
+    return rec
+
+
+def is_c2dm_cooling_down(
+    asset_id: str,
+    author: str,
+    now_ts: float | None = None,
+    *,
+    path: Path | None = None,
+) -> bool:
+    """Return True if a deferred C2DM for (asset_id, author) is still inside its cooldown window."""
+    now = time.time() if now_ts is None else float(now_ts)
+    key = _pending_c2dm_key(asset_id, author)
+    with _PENDING_C2DM_LOCK:
+        pending = _load_pending_c2dm(path)
+        rec = pending.get(key)
+        if not isinstance(rec, dict):
+            return False
+        return now < float(rec.get("not_before_ts") or 0.0)
+
+
+def pop_due_deferred_c2dm(
+    asset_id: str,
+    author: str,
+    *,
+    now_ts: float | None = None,
+    path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Pop and return deferred C2DM record iff due (`now >= not_before_ts`); else return None."""
+    now = time.time() if now_ts is None else float(now_ts)
+    key = _pending_c2dm_key(asset_id, author)
+    with _PENDING_C2DM_LOCK:
+        pending = _load_pending_c2dm(path)
+        rec = pending.get(key)
+        if not isinstance(rec, dict):
+            return None
+        if now < float(rec.get("not_before_ts") or 0.0):
+            return None
+        pending.pop(key, None)
+        _save_pending_c2dm(pending, path)
+        return rec
+
+
 def select_auto_comment_candidates(
     comments: list[dict[str, Any]],
     *,
@@ -362,6 +458,7 @@ def select_auto_comment_candidates(
     send_c2dm: bool = True,
     recent_fail_authors: dict[str, float] | None = None,
     now: float | None = None,
+    asset_id: str = "",
 ) -> list[dict[str, Any]]:
     """Pure fail-closed candidate selector: hot only, zero duplicates, respects human mute & 30m fail cooldown."""
     t_now = time.time() if now is None else now
@@ -376,6 +473,8 @@ def select_auto_comment_candidates(
         wants_pub = bool(c.get("needs_reply"))
         wants_c2dm = bool(send_c2dm and c.get("c2dm_eligible") and c.get("has_c2dm"))
         if not (wants_pub or wants_c2dm):
+            continue
+        if asset_id and not wants_pub and wants_c2dm and is_c2dm_cooling_down(asset_id, c.get("author") or "", now_ts=t_now):
             continue
         if c.get("human_muted"):
             continue
@@ -497,6 +596,7 @@ def run_auto_comments_sweep(
                 max_per_sweep=cfg["max_per_sweep"],
                 send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"],
                 recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
+                asset_id=_cur_aid(),
             )
 
             # If current Reel has 0 unhandled hot commenters, inspect next top Reels (up to max_posts_check)
@@ -519,6 +619,7 @@ def run_auto_comments_sweep(
                         max_per_sweep=cfg["max_per_sweep"],
                         send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"],
                         recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
+                        asset_id=_cur_aid(),
                     )
                     if candidates:
                         break
@@ -606,37 +707,46 @@ def run_auto_comments_sweep(
                         total_ms=round((time.monotonic() - d_t0) * 1000, 1),
                     )
 
-                # 2. Human anti-ban pause (10-18s) before opening Header-Locked C2DM modal
+                # 2. Decouple Public Reply vs C2DM Burst (Audit #27):
+                #    Send ONLY the public 0-link reply on this sweep when both qualify, and schedule
+                #    C2DM with a randomized 180-420s (3-7 min) cooldown instead of bursting in 10-18s.
                 wants_c2 = bool(cfg["send_c2dm"] and cand.get("c2dm_eligible") and cand.get("has_c2dm") and rates_now["c2dm"]["allowed"] and draft.get("c2dm_lint_ok"))
+                c2dm_deferred = False
                 if wants_c2:
                     if did_pub:
-                        _AUTO_STATE["state"] = "anti_ban_pause"
-                        time.sleep(random.uniform(10.0, 18.0))
-                    _AUTO_STATE["state"] = "sending_c2dm"
-                    c_res = send_c2dm_private_reply(
-                        author,
-                        draft["c2dm_reply"],
-                        inbound_text=str(cand.get("text") or ""),
-                        post_title=active_post_title,
-                        score=int(cand.get("score") or 0),
-                        tier=str(cand.get("tier") or ""),
-                        sweep_id=sweep_id,
-                        trigger=trigger_mode,
-                    )
-                    if c_res.get("sent"):
-                        did_c2dm = True
-                        c2dm_sent.append(author)
-                        _AUTO_STATE["auto_c2dm_total"] += 1
-                        log("ok", f"Auto-Comments SENT Header-Locked C2DM to {author} ({c_res.get('latency_ms')}ms)")
+                        sched = schedule_deferred_c2dm(_cur_aid(), author, str(cand.get("text") or ""))
+                        c2dm_deferred = True
+                        log("info", f"Auto-Comments decoupled C2DM for {author}: scheduled after {int(sched.get('delay_sec') or 0)}s anti-ban cooldown")
+                    elif is_c2dm_cooling_down(_cur_aid(), author):
+                        c2dm_deferred = True
+                        log("info", f"Auto-Comments C2DM still cooling down for {author}")
                     else:
-                        err_s = str(c_res.get("error") or "")
-                        if "no 'send message' button" in err_s.lower():
-                            # Self-healing skip cache: stop retrying commenters who lack C2DM button for 12h
-                            _AUTO_STATE["recent_fail_authors"][akey] = time.time() + 43200.0
-                        if c_res.get("unconfirmed_locked"):
-                            log("warn", f"Auto-Comments C2DM AMBIGUOUS — permanently locked for {author}: {err_s}")
+                        pop_due_deferred_c2dm(_cur_aid(), author)
+                        _AUTO_STATE["state"] = "sending_c2dm"
+                        c_res = send_c2dm_private_reply(
+                            author,
+                            draft["c2dm_reply"],
+                            inbound_text=str(cand.get("text") or ""),
+                            post_title=active_post_title,
+                            score=int(cand.get("score") or 0),
+                            tier=str(cand.get("tier") or ""),
+                            sweep_id=sweep_id,
+                            trigger=trigger_mode,
+                        )
+                        if c_res.get("sent"):
+                            did_c2dm = True
+                            c2dm_sent.append(author)
+                            _AUTO_STATE["auto_c2dm_total"] += 1
+                            log("ok", f"Auto-Comments SENT Header-Locked C2DM to {author} ({c_res.get('latency_ms')}ms)")
                         else:
-                            log("warn", f"Auto-Comments C2DM skipped for {author}: {err_s}")
+                            err_s = str(c_res.get("error") or "")
+                            if "no 'send message' button" in err_s.lower():
+                                # Self-healing skip cache: stop retrying commenters who lack C2DM button for 12h
+                                _AUTO_STATE["recent_fail_authors"][akey] = time.time() + 43200.0
+                            if c_res.get("unconfirmed_locked"):
+                                log("warn", f"Auto-Comments C2DM AMBIGUOUS — permanently locked for {author}: {err_s}")
+                            else:
+                                log("warn", f"Auto-Comments C2DM skipped for {author}: {err_s}")
                 elif cfg["send_c2dm"] and cand.get("c2dm_eligible") and cand.get("has_c2dm") and not draft.get("c2dm_lint_ok"):
                     _ledger_record_attempt(
                         page_key=pk,
@@ -655,7 +765,7 @@ def run_auto_comments_sweep(
                         total_ms=round((time.monotonic() - d_t0) * 1000, 1),
                     )
 
-                if not did_pub and not did_c2dm:
+                if not did_pub and not did_c2dm and not c2dm_deferred:
                     _AUTO_STATE["recent_fail_authors"][akey] = time.time()
 
             _AUTO_STATE["last_summary"] = (
