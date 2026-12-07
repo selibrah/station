@@ -1708,8 +1708,8 @@ def _snapshot_is_truncated_right_pane(snap: dict[str, Any], active: dict[str, An
     )
 
 
-def _search_inbox_for_buyer(snap: dict[str, Any], target_buyer: str) -> dict[str, Any]:
-    """Type target_buyer's first token into left-pane Search so even read threads collapse to 1 row (<160 refs)."""
+def _search_inbox_for_buyer(snap: dict[str, Any], target_buyer: str, *, full_name: bool = False) -> dict[str, Any]:
+    """Type target_buyer into left-pane Search (re-anchoring ref after tap zoom) so thread collapses to 1 row (<160 refs)."""
     buyer_q = (target_buyer or "").strip()
     if not buyer_q:
         return snap
@@ -1729,12 +1729,30 @@ def _search_inbox_for_buyer(snap: dict[str, Any], target_buyer: str) -> dict[str
     )
     if not search_el:
         return snap
-    first_tok = buyer_q.split()[0] if buyer_q.split() else buyer_q
-    query = first_tok[:18]
+    tokens = buyer_q.split()
+    if full_name and len(tokens) >= 2:
+        query = " ".join(tokens[:2])[:24]
+    else:
+        query = (tokens[0] if tokens else buyer_q)[:18]
+    search_res_id = str(search_el.get("resource_id") or "").strip()
     target_ref = f"@{str(search_el['ref']).lstrip('@')}"
-    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": target_ref}, timeout=8.0)
-    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "type", "target": target_ref, "value": query, "submit": True}, timeout=10.0)
-    time.sleep(2.0)
+    _, _, _, tap_resp = _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": target_ref}, timeout=8.0)
+    time.sleep(0.5)
+    # Meta Business Suite zooms in on tap and shifts Search's ref (e.g. e17 -> e9).
+    # Phone Station's tap response already embeds the fresh post-tap `snapshot_text` (`@e9 i "Search" #js_26 [edit] [foc]`).
+    fresh_ref = target_ref
+    if isinstance(tap_resp, dict):
+        snap_txt = str(tap_resp.get("snapshot_text") or "")
+        if snap_txt:
+            m_ref = None
+            if search_res_id:
+                m_ref = re.search(rf"@(e\d+)\s+i\s+[^\n]*#{re.escape(search_res_id)}\b", snap_txt)
+            if not m_ref:
+                m_ref = re.search(r'@(e\d+)\s+i\s+"(?:Search|Buscar)"', snap_txt, re.I)
+            if m_ref:
+                fresh_ref = f"@{m_ref.group(1)}"
+    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "type", "target": fresh_ref, "value": query, "submit": True}, timeout=10.0)
+    time.sleep(2.2)
     return _snap_brave(ensure_open=False)
 
 
@@ -3737,11 +3755,27 @@ def _open_verified_thread_for_nudge(
         threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
         match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
         if not match:
-            snap = _search_inbox_for_buyer(snap, target_buyer)
+            snap = _search_inbox_for_buyer(snap, target_buyer, full_name=True)
             assert_brave_valid(snap)
             verified_aid = verify_asset_id(snap, aid)
             threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
             match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
+            if not match:
+                # Search result rows may omit Messenger icon / Move to Done; fall back to direct actor-name element
+                for el in snap.get("elements") or []:
+                    lbl = (el.get("label") or "").strip()
+                    b = el.get("bounds") or []
+                    if (
+                        lbl
+                        and el.get("ref")
+                        and el.get("role") in ("text", "button", "view")
+                        and len(b) >= 4
+                        and b[1] >= 480
+                        and b[0] < 700
+                        and _actor_names_match(lbl, target_buyer)
+                    ):
+                        match = {"buyer": lbl, "ref": f"@{str(el['ref']).lstrip('@')}"}
+                        break
         if match:
             _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
             time.sleep(2.0)

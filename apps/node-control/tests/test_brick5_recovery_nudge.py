@@ -427,6 +427,46 @@ class TestBrick5RecoveryNudge(unittest.TestCase):
         self.assertEqual(aid, "1538603465993151")
         self.assertEqual(locked, "Ramona Mendozca")
 
+    def test_07_search_inbox_reanchors_ref_after_tap_zoom(self):
+        """Live S20 FE catch: tapping Search (#js_26) shifts ref e17 -> e9 in tap snapshot_text; must type into @e9!"""
+        snap_before = {
+            "ok": True,
+            "package": block3_closer.BRAVE_PKG,
+            "elements": [
+                {"ref": "e17", "role": "input", "resource_id": "js_26", "label": "Search", "bounds": [105, 362, 414, 381]},
+            ],
+        }
+        snap_after_type = {
+            "ok": True,
+            "package": block3_closer.BRAVE_PKG,
+            "elements": [
+                {"ref": "e9", "role": "input", "resource_id": "js_26", "label": "Ramona Mendozca", "bounds": [238, 523, 934, 565]},
+                {"ref": "e24", "role": "text", "label": "Ramona Mendozca", "bounds": [288, 660, 520, 700]},
+            ],
+        }
+        calls: list[dict] = []
+
+        def _fake_http(method: str, url: str, body=None, timeout: float = 10.0):
+            calls.append(dict(body or {}))
+            if (body or {}).get("action") == "tap":
+                return True, 200, 4.0, {
+                    "ok": True,
+                    "snapshot_text": 'Pkg:com.brave.browser\n@e8 v "Search"\n@e9 i "Search" #js_26 [edit] [foc]\n',
+                }
+            return True, 200, 4.0, {"ok": True}
+
+        with mock.patch.object(block3_closer, "_http_json", side_effect=_fake_http), \
+             mock.patch.object(block3_closer, "_snap_brave", return_value=snap_after_type), \
+             mock.patch("time.sleep", return_value=None):
+            out = block3_closer._search_inbox_for_buyer(snap_before, "Ramona Mendozca", full_name=True)
+
+        self.assertEqual(calls[0]["action"], "tap")
+        self.assertEqual(calls[0]["target"], "@e17")
+        self.assertEqual(calls[1]["action"], "type")
+        self.assertEqual(calls[1]["target"], "@e9")
+        self.assertEqual(calls[1]["value"], "Ramona Mendozca")
+        self.assertEqual(out["elements"][1]["label"], "Ramona Mendozca")
+
 
 if __name__ == "__main__":
     unittest.main()
