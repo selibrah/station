@@ -187,6 +187,7 @@ def _ledger_begin_send_intent(
     channel: str,
     actor_name: str,
     post_title: str = "",
+    post_key: str = "",
     inbound_text: str = "",
     draft_text: str = "",
     score: int = 0,
@@ -205,6 +206,7 @@ def _ledger_begin_send_intent(
             channel=channel,
             actor_name=actor_name,
             post_title=post_title,
+            post_key=post_key,
             inbound_text=inbound_text,
             draft_text=draft_text,
             score=score,
@@ -345,6 +347,7 @@ DEFAULT_AUTO_CONFIG: dict[str, Any] = {
     "delay_min_sec": 16,        # Human jitter between sends
     "delay_max_sec": 26,
     "circadian_sleep_enabled": True,
+    "auto_nudge_enabled": False,  # Brick #5: strictly manual 1-tap default
 }
 
 
@@ -494,34 +497,68 @@ def init_db(db_path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+NUDGE_MAX_HR = 4
+NUDGE_MAX_DAY = 15
+
+
+def record_send(
+    buyer_name: str,
+    reply_text: str,
+    *,
+    kind: str = "direct_dm",
+    asset_id: str = "",
+    verified: int = 1,
+    ts: float | None = None,
+    db_path: Path | None = None,
+) -> None:
+    """Persist a send row into brave_sends for per-channel & shared-SIM rate enforcement."""
+    ts_val = float(ts if ts is not None else time.time())
+    aid = str(asset_id or _cur_aid())
+    conn = init_db(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO brave_sends(ts, kind, asset_id, buyer_name, reply_text, verified) VALUES(?,?,?,?,?,?)",
+            (ts_val, str(kind or "direct_dm"), aid, str(buyer_name or ""), str(reply_text or ""), int(verified)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def get_rate_stats(
     kind: str = "direct_dm",
     db_path: Path | None = None,
     asset_id: str | None = None,
     all_pages: bool = False,
+    now: float | None = None,
 ) -> dict[str, Any]:
     conn = init_db(db_path)
     aid = str(asset_id or _cur_aid())
     try:
-        now = time.time()
-        fleet_hr_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND ts>=?", (kind, now - 3600)).fetchone()[0]
+        ts_now = float(now if now is not None else time.time())
+        fleet_hr_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND ts>=?", (kind, ts_now - 3600)).fetchone()[0]
+        fleet_day_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND ts>=?", (kind, ts_now - 86400)).fetchone()[0]
+        combined_dm_hr_cnt = conn.execute(
+            "SELECT COUNT(*) FROM brave_sends WHERE kind IN ('direct_dm', 'direct_dm_nudge') AND ts>=?",
+            (ts_now - 3600,),
+        ).fetchone()[0]
         if all_pages:
             hr_cnt = fleet_hr_cnt
-            day_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND ts>=?", (kind, now - 86400)).fetchone()[0]
+            day_cnt = fleet_day_cnt
             dedup_rows = conn.execute(
                 "SELECT buyer_name FROM brave_sends WHERE kind=? AND ts>=?",
-                (kind, now - 86400),
+                (kind, ts_now - 86400),
             ).fetchall()
             rows = conn.execute(
                 "SELECT ts, buyer_name, reply_text, verified, asset_id FROM brave_sends WHERE kind=? ORDER BY ts DESC LIMIT 18",
                 (kind,),
             ).fetchall()
         else:
-            hr_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?", (kind, aid, now - 3600)).fetchone()[0]
-            day_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?", (kind, aid, now - 86400)).fetchone()[0]
+            hr_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?", (kind, aid, ts_now - 3600)).fetchone()[0]
+            day_cnt = conn.execute("SELECT COUNT(*) FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?", (kind, aid, ts_now - 86400)).fetchone()[0]
             dedup_rows = conn.execute(
                 "SELECT buyer_name FROM brave_sends WHERE kind=? AND asset_id=? AND ts>=?",
-                (kind, aid, now - 86400),
+                (kind, aid, ts_now - 86400),
             ).fetchall()
             rows = conn.execute(
                 "SELECT ts, buyer_name, reply_text, verified, asset_id FROM brave_sends WHERE kind=? AND asset_id=? ORDER BY ts DESC LIMIT 12",
@@ -532,28 +569,51 @@ def get_rate_stats(
         conn.close()
 
     sim_limits = pages_registry.get_fleet_sim_limits()
-    fleet_max_hr = int(sim_limits["max_dm_hr"] if kind == "direct_dm" else sim_limits["max_c2dm_hr"])
-    if all_pages:
-        max_hr = fleet_max_hr
-        cap_key = "dm_day_cap" if kind == "direct_dm" else "c2dm_day_cap"
-        per_page = sim_limits.get("per_page") or {}
-        max_day = sum(int(p.get(cap_key) or 0) for p in per_page.values()) or (200 if kind == "direct_dm" else 120)
-        ramp_label = f"Fleet ({sim_limits.get('active_page_count', 1)} pages)"
+    if kind == "direct_dm_nudge":
+        max_hr = NUDGE_MAX_HR
+        max_day = NUDGE_MAX_DAY
+        fleet_max_hr = int(sim_limits["max_dm_hr"])
+        ramp_label = "Nudge Safe Cap (4/hr · 15/day)"
+        allowed = (
+            (hr_cnt < max_hr)
+            and (day_cnt < max_day)
+            and (fleet_hr_cnt < max_hr)
+            and (fleet_day_cnt < max_day)
+            and (combined_dm_hr_cnt < fleet_max_hr)
+        )
+        if allowed:
+            reason = "OK"
+        elif combined_dm_hr_cnt >= fleet_max_hr:
+            reason = f"Shared-SIM hourly ceiling reached ({combined_dm_hr_cnt}/{fleet_max_hr})"
+        elif hr_cnt >= max_hr or fleet_hr_cnt >= max_hr:
+            eff_hr = max(hr_cnt, fleet_hr_cnt)
+            reason = f"Nudge hourly cap reached ({eff_hr}/{max_hr})"
+        else:
+            eff_day = max(day_cnt, fleet_day_cnt)
+            reason = f"Nudge daily cap reached ({eff_day}/{max_day})"
     else:
-        page_lim = pages_registry.get_effective_page_limits_by_asset(aid)
-        max_hr = int(page_lim["dm_hr_cap"] if kind == "direct_dm" else page_lim["c2dm_hr_cap"])
-        max_day = int(page_lim["dm_day_cap"] if kind == "direct_dm" else page_lim["c2dm_day_cap"])
-        ramp_label = str(page_lim.get("ramp_label") or "Mature")
+        fleet_max_hr = int(sim_limits["max_dm_hr"] if kind == "direct_dm" else sim_limits["max_c2dm_hr"])
+        if all_pages:
+            max_hr = fleet_max_hr
+            cap_key = "dm_day_cap" if kind == "direct_dm" else "c2dm_day_cap"
+            per_page = sim_limits.get("per_page") or {}
+            max_day = sum(int(p.get(cap_key) or 0) for p in per_page.values()) or (200 if kind == "direct_dm" else 120)
+            ramp_label = f"Fleet ({sim_limits.get('active_page_count', 1)} pages)"
+        else:
+            page_lim = pages_registry.get_effective_page_limits_by_asset(aid)
+            max_hr = int(page_lim["dm_hr_cap"] if kind == "direct_dm" else page_lim["c2dm_hr_cap"])
+            max_day = int(page_lim["dm_day_cap"] if kind == "direct_dm" else page_lim["c2dm_day_cap"])
+            ramp_label = str(page_lim.get("ramp_label") or "Mature")
 
-    allowed = (hr_cnt < max_hr) and (day_cnt < max_day) and (fleet_hr_cnt < fleet_max_hr)
-    if allowed:
-        reason = "OK"
-    elif fleet_hr_cnt >= fleet_max_hr and hr_cnt < max_hr:
-        reason = f"Shared-SIM hourly ceiling reached ({fleet_hr_cnt}/{fleet_max_hr})"
-    elif hr_cnt >= max_hr:
-        reason = f"Hourly cap reached ({hr_cnt}/{max_hr})"
-    else:
-        reason = f"Daily cap reached ({day_cnt}/{max_day})"
+        allowed = (hr_cnt < max_hr) and (day_cnt < max_day) and (fleet_hr_cnt < fleet_max_hr)
+        if allowed:
+            reason = "OK"
+        elif fleet_hr_cnt >= fleet_max_hr and hr_cnt < max_hr:
+            reason = f"Shared-SIM hourly ceiling reached ({fleet_hr_cnt}/{fleet_max_hr})"
+        elif hr_cnt >= max_hr:
+            reason = f"Hourly cap reached ({hr_cnt}/{max_hr})"
+        else:
+            reason = f"Daily cap reached ({day_cnt}/{max_day})"
 
     recent_list = [
         {
@@ -614,6 +674,7 @@ def load_auto_config() -> dict[str, Any]:
                 cfg["max_per_sweep"] = max(1, min(3, int(raw.get("max_per_sweep", cfg["max_per_sweep"]))))
                 cfg["max_backlog_per_sweep"] = max(0, min(3, int(raw.get("max_backlog_per_sweep", cfg["max_backlog_per_sweep"]))))
                 cfg["circadian_sleep_enabled"] = bool(raw.get("circadian_sleep_enabled", cfg["circadian_sleep_enabled"]))
+                cfg["auto_nudge_enabled"] = bool(raw.get("auto_nudge_enabled", cfg["auto_nudge_enabled"]))
         except Exception:
             pass
     return cfg
@@ -631,6 +692,8 @@ def save_auto_config(updates: dict[str, Any]) -> dict[str, Any]:
         cfg["max_backlog_per_sweep"] = max(0, min(3, int(updates["max_backlog_per_sweep"])))
     if "circadian_sleep_enabled" in updates:
         cfg["circadian_sleep_enabled"] = bool(updates["circadian_sleep_enabled"])
+    if "auto_nudge_enabled" in updates:
+        cfg["auto_nudge_enabled"] = bool(updates["auto_nudge_enabled"])
     AUTO_CFG_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = AUTO_CFG_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
@@ -1418,6 +1481,7 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
     seen_page = False
     page_messages: list[str] = []
     buyer_messages: list[str] = []
+    bubble_timeline: list[dict[str, Any]] = []
     reply_ref = ""
 
     skip_labels = {
@@ -1610,13 +1674,24 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             else:
                 if clean_lbl not in buyer_messages:
                     buyer_messages.append(clean_lbl)
+            y_pos = int(bounds[1]) if (bounds and len(bounds) >= 2) else 0
+            bubble_timeline.append(
+                {
+                    "sender": "page" if is_outgoing else "buyer",
+                    "text": clean_lbl,
+                    "y": y_pos,
+                    "idx": len(bubble_timeline),
+                }
+            )
 
+    bubble_timeline.sort(key=lambda b: (b["y"], b["idx"]))
     return {
         "seen_buyer": seen_buyer,
         "header_candidates": header_candidates,
         "seen_page": seen_page,
         "page_messages": page_messages,
         "buyer_messages": buyer_messages,
+        "bubble_timeline": bubble_timeline,
         "reply_ref": reply_ref,
     }
 
@@ -3325,3 +3400,682 @@ def collect_block3_status(page_key: str = "") -> dict[str, Any]:
             "profiles": profiles,
             "humanized": humanized,
         }
+
+
+# ---------------------------------------------------------------------------
+# Brick #5: Safe 24h / 72h Ghosted-Buyer Recovery Nudge Engine
+# ---------------------------------------------------------------------------
+
+NUDGE_TEMPLATES: dict[str, dict[int, tuple[str, ...]]] = {
+    "sofia": {
+        1: (
+            "Hola{g_name}, solo paso a confirmar si pudiste abrir el enlace de Amazon EE. UU. para ver las gomitas sin azucar de Rootation. Si no usas tarjeta, tambien se puede con tarjeta de regalo de Amazon en efectivo en Walmart o Walgreens. Aqui lo tienes a la mano: {dm_link}",
+            "Hola{g_name}, te saludo rapido para saber si te abrio bien la pagina de Amazon EE. UU. (sale en ingles como Rootation Berberine Gummies). Cualquier duda con el envio o si prefieres pagar en efectivo con gift card de Amazon, me dices: {dm_link}",
+            "Hola{g_name}, pasaba a ver si lograste revisar el frasco en Amazon EE. UU. Recuerda que si prefieres pagar en efectivo, en CVS, Walgreens o Walmart venden tarjetas de regalo de Amazon muy facil. Te dejo el enlace directo: {dm_link}",
+        ),
+        2: (
+            "Hola{g_name}, solo paso a dejarte el enlace de Amazon EE. UU. a mano por si luego te animas, sin compromiso. Que tengas excelente dia y aqui quedo a la orden: {dm_link}",
+            "Hola{g_name}, ultimo mensajito para no molestarte: te dejo aqui el enlace directo de Amazon EE. UU. por si mas adelante quieres revisar las gomitas Rootation con calma, cero presion: {dm_link}",
+            "Hola{g_name}, cierro por aqui para no quitarte tiempo. Solo te dejo el enlace oficial de Amazon EE. UU. guardado en el chat por si luego te animas, sin ningun compromiso: {dm_link}",
+        ),
+    },
+    "carlos": {
+        1: (
+            "Que tal{g_name}, solo checando si te abrio bien el enlace de Amazon EE. UU. para las gomitas Rootation. Si prefieres no usar tarjeta, con una tarjeta de regalo de Amazon en efectivo de Walmart o 7-Eleven queda listo en minutos: {dm_link}",
+            "Hola{g_name}, paso rapido a confirmar si pudiste ver la publicacion en Amazon EE. UU. (aparece en ingles como Rootation Berberine Gummies). Si ocupas ayuda para pedir con efectivo via gift card, avisame por aqui: {dm_link}",
+            "Que tal{g_name}, te escribo breve para ver si pudiste abrir el enlace de Amazon EE. UU. Cualquier duda con el pedido o si quieres usar tarjeta de regalo de Amazon comprada en efectivo en tienda, aqui te lo dejo: {dm_link}",
+        ),
+        2: (
+            "Que tal{g_name}, solo paso a dejarte el enlace de Amazon EE. UU. a mano por si luego te animas, sin compromiso. Saludos y cualquier duda aqui andamos: {dm_link}",
+            "Hola{g_name}, ultimo aviso sin presion: te dejo guardado el enlace oficial de Amazon EE. UU. para las gomitas Rootation por si mas adelante te decides a pedirlas con calma: {dm_link}",
+            "Que tal{g_name}, ya no te quito mas tiempo. Nomas dejo aqui a mano el enlace de Amazon EE. UU. por si despues te animas, cero compromiso y excelente semana: {dm_link}",
+        ),
+    },
+    "lupita": {
+        1: (
+            "Hola{g_name}, nomas paso a ver si si pudiste abrir el enlace de Amazon EE. UU. para ver las gomitas sin azucar de Rootation. Y si no tienes tarjeta, en Walmart o Walgreens compras una gift card de Amazon en efectivo y listo: {dm_link}",
+            "Hola{g_name}, te saludo rapido para confirmar si te cargo bien la pagina de Amazon EE. UU. (sale en ingles como Rootation Berberine Gummies). Cualquier duda con el pedido en efectivo con gift card, aqui ando: {dm_link}",
+            "Hola{g_name}, pasaba a checar si pudiste ver el frasco en Amazon EE. UU. Si se te complica la tarjeta, con tarjeta de regalo de Amazon en efectivo en CVS o Walmart se pide facilito. Te dejo el enlace: {dm_link}",
+        ),
+        2: (
+            "Hola{g_name}, solo paso a dejarte el enlace de Amazon EE. UU. a mano por si luego te animas, sin compromiso. Te mando un abrazo y aqui sigo a la orden: {dm_link}",
+            "Hola{g_name}, ultimo mensajito con todo carino y cero presion: aqui queda el enlace directo de Amazon EE. UU. para las gomitas Rootation por si mas adelante te decides: {dm_link}",
+            "Hola{g_name}, ya no te doy lata. Nomas te dejo el enlace oficial de Amazon EE. UU. guardado aqui por si despues te animas a pedirlas con calma, sin compromiso: {dm_link}",
+        ),
+    },
+}
+
+
+def _find_nudge_candidate(
+    buyer_name: str,
+    *,
+    page_key: str = "all",
+    now: float | None = None,
+    db_path: Path | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    res = buyer_memory.list_nudge_candidates(page_key or "all", now=now, db_path=db_path)
+    target = (buyer_name or "").strip()
+    target_norm = _normalize_actor(target)
+    for cand in res.get("candidates") or []:
+        if (
+            cand.get("buyer_key") == target.lower()
+            or _normalize_actor(str(cand.get("display_name") or "")) == target_norm
+            or _actor_names_match(str(cand.get("display_name") or ""), target)
+        ):
+            return cand, res
+    return None, res
+
+
+def draft_followup_nudge(
+    buyer_name: str,
+    *,
+    round_num: int = 1,
+    page_key: str = "",
+    now: float | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Draft a persona-adapted, 0-medical-word, gender-neutral R1 or R2 recovery nudge."""
+    target = (buyer_name or "").strip()
+    if not target:
+        return {"ok": False, "eligible": False, "error": "Buyer name is required"}
+    r_num = int(round_num or 1)
+    if r_num not in (1, 2):
+        return {"ok": False, "eligible": False, "error": f"Invalid nudge round {r_num} (expected 1 or 2)"}
+
+    scope_pk = (page_key or "").strip().lower() or "all"
+    cand, _ = _find_nudge_candidate(target, page_key=scope_pk, now=now, db_path=db_path)
+    if cand is None:
+        return {
+            "ok": False,
+            "eligible": False,
+            "error": f"Buyer '{target}' is not eligible for recovery nudge (excluded or cadence not met)",
+        }
+    if int(cand.get("round") or 0) != r_num:
+        return {
+            "ok": False,
+            "eligible": False,
+            "error": f"Buyer '{target}' is eligible for R{cand.get('round')}, not R{r_num}",
+        }
+
+    pk = str(cand.get("page_key") or "sofia").strip().lower()
+    pg = pages_registry.get_page(pk)
+    dm_link = str(pg.get("dm_link") or pg.get("bio_link") or BIO_LINK).strip()
+    fname = _first_name(str(cand.get("display_name") or target))
+    g_name = f" {fname}" if fname else ""
+
+    pool = (NUDGE_TEMPLATES.get(pk) or NUDGE_TEMPLATES["sofia"])[r_num]
+    objs = set(cand.get("objections") or [])
+    if r_num == 1 and ("no_credit_card" in objs or cand.get("persona_id") == "no_card_cash_buyer"):
+        idx = 0
+    else:
+        digest = hashlib.sha256(f"{cand['buyer_key']}|r{r_num}".encode("utf-8")).digest()
+        idx = digest[0] % len(pool)
+
+    raw_text = pool[idx].format(g_name=g_name, dm_link=dm_link)
+    clean_text = block2_ai.sanitize_plain_text(raw_text)
+    lint_ok, lint_issues = _lint_dm_with_bio(clean_text, required_link=dm_link)
+    if not lint_ok:
+        return {
+            "ok": False,
+            "eligible": True,
+            "lint_ok": False,
+            "error": "Compliance lint failed: " + "; ".join(lint_issues),
+            "lint_issues": lint_issues,
+        }
+
+    return {
+        "ok": True,
+        "eligible": True,
+        "buyer": cand["display_name"],
+        "buyer_key": cand["buyer_key"],
+        "page_key": pk,
+        "round": r_num,
+        "dm_link": dm_link,
+        "reply_text": clean_text,
+        "lint_ok": True,
+        "candidate": cand,
+    }
+
+
+def _detect_live_buyer_reply(
+    active: dict[str, Any],
+    known_inbounds: list[str],
+) -> tuple[bool, str]:
+    """Fail closed if live DOM shows the buyer spoke last or sent a new inbound message."""
+    if str(active.get("last_bubble_sender") or "").lower() == "buyer":
+        bmsgs = active.get("buyer_messages") or []
+        return True, str(bmsgs[-1] if bmsgs else "")
+
+    timeline = active.get("bubble_timeline") or []
+    if timeline:
+        last_b = timeline[-1]
+        if str(last_b.get("sender") or "").lower() == "buyer":
+            return True, str(last_b.get("text") or "")
+        return False, ""
+
+    known_norm = {_normalize_actor(m) for m in known_inbounds if str(m or "").strip()}
+    for bm in active.get("buyer_messages") or []:
+        bm_s = str(bm or "").strip()
+        if not bm_s:
+            continue
+        if known_norm and _normalize_actor(bm_s) not in known_norm:
+            return True, bm_s
+    return False, ""
+
+
+def _open_verified_thread_for_nudge(
+    target_buyer: str,
+    *,
+    aid: str,
+    pname: str,
+    pk: str,
+    expected_preview: str = "",
+) -> tuple[dict[str, Any], dict[str, Any], str, str]:
+    """Navigate/open target buyer thread using Brick #1 160-cap bypass and verify Header-Lock."""
+    snap = _snap_brave(ensure_open=False)
+    if (snap.get("package") or "").lower() != BRAVE_PKG:
+        snap = _snap_brave(ensure_open=True)
+    assert_brave_valid(snap)
+    verified_aid = verify_asset_id(snap, aid)
+
+    active = parse_active_thread(snap, pname)
+    try:
+        locked_buyer = verify_header_lock(active, target_buyer, expected_preview=expected_preview)
+        if active.get("reply_ref"):
+            return snap, active, verified_aid, locked_buyer
+    except CloserSafetyAbort:
+        pass
+
+    locked_buyer = ""
+    for attempt in range(2):
+        threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
+        match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
+        if match:
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
+            time.sleep(2.0)
+            snap = _snap_brave(ensure_open=False)
+            assert_brave_valid(snap)
+            verified_aid = verify_asset_id(snap, aid)
+
+        active = parse_active_thread(snap, pname)
+        if _snapshot_is_truncated_right_pane(snap, active):
+            snap = _filter_inbox_for_right_pane(snap, target_buyer=target_buyer)
+            assert_brave_valid(snap)
+            verified_aid = verify_asset_id(snap, aid)
+            active = parse_active_thread(snap, pname)
+            try:
+                verify_header_lock(active, target_buyer, expected_preview=expected_preview)
+            except CloserSafetyAbort:
+                threads2 = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
+                match2 = next((t for t in threads2 if _actor_names_match(t["buyer"], target_buyer)), None)
+                if not match2:
+                    snap = _search_inbox_for_buyer(snap, target_buyer)
+                    assert_brave_valid(snap)
+                    verified_aid = verify_asset_id(snap, aid)
+                    threads2 = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
+                    match2 = next((t for t in threads2 if _actor_names_match(t["buyer"], target_buyer)), None)
+                if match2:
+                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match2["ref"]}, timeout=8.0)
+                    time.sleep(2.0)
+                    snap = _snap_brave(ensure_open=False)
+                    assert_brave_valid(snap)
+                    verified_aid = verify_asset_id(snap, aid)
+                    active = parse_active_thread(snap, pname)
+
+        if not active.get("reply_ref") and not active.get("buyer_messages"):
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "left"}, timeout=6.0)
+            time.sleep(0.9)
+            snap = _snap_brave(ensure_open=False)
+            assert_brave_valid(snap)
+            active = parse_active_thread(snap, pname)
+
+        try:
+            locked_buyer = verify_header_lock(active, target_buyer, expected_preview=expected_preview)
+            return snap, active, verified_aid, locked_buyer
+        except CloserSafetyAbort as se:
+            if attempt == 0:
+                snap = _snap_brave(navigate_inbox=True)
+                for _ in range(5):
+                    if parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname):
+                        time.sleep(1.5)
+                        snap = _snap_brave(ensure_open=False)
+                        break
+                    time.sleep(1.2)
+                    snap = _snap_brave(ensure_open=False)
+                assert_brave_valid(snap)
+                verified_aid = verify_asset_id(snap, aid)
+            else:
+                pipeline_guardrails.record_channel_failure(
+                    "direct_dm_nudge",
+                    error_code="HEADER_LOCK_ABORT",
+                    reason=str(se)[:240],
+                    actor_name=target_buyer,
+                    page_key=pk,
+                    snapshot=snap,
+                )
+                raise
+    raise CloserSafetyAbort(f"Could not lock buyer '{target_buyer}' for nudge")
+
+
+def send_followup_nudge(
+    buyer_name: str,
+    *,
+    round_num: int = 1,
+    reply_text: str = "",
+    page_key: str = "",
+    trigger: str = "manual",
+    now: float | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Rate-isolated, live-reply-guarded, ledger-locked R1/R2 recovery nudge sender."""
+    target_buyer = (buyer_name or "").strip()
+    if not target_buyer:
+        return {"ok": False, "sent": False, "error": "Buyer name is required"}
+    r_num = int(round_num or 1)
+    if r_num not in (1, 2):
+        return {"ok": False, "sent": False, "error": f"Invalid nudge round {r_num} (expected 1 or 2)"}
+    trig = str(trigger or "manual").strip().lower()
+
+    resolved_pk = (page_key or "").strip().lower()
+    if not resolved_pk or resolved_pk == "all":
+        prof = buyer_memory.get_buyer_profile(target_buyer, db_path=db_path)
+        if prof and str(prof.get("page_key") or "").strip().lower() not in ("", "unknown"):
+            resolved_pk = str(prof["page_key"]).strip().lower()
+
+    with _page_context(resolved_pk):
+        pk = _cur_page_key()
+        aid = _cur_aid()
+        pname = _cur_page()
+        dm_link = _cur_dm_link()
+
+        mc_fn = getattr(pages_registry, "is_manychat_managed", None)
+        if trig == "auto" and callable(mc_fn) and mc_fn(pk):
+            return {
+                "ok": False,
+                "sent": False,
+                "skipped": True,
+                "page_key": pk,
+                "reason": "ManyChat managed (auto-nudge yielded to prevent duplicates)",
+            }
+
+        br_open, br_info = pipeline_guardrails.is_channel_open("direct_dm_nudge", now=now)
+        if br_open:
+            rem = int(br_info.get("remaining_sec") or 0)
+            return {
+                "ok": False,
+                "sent": False,
+                "breaker_open": True,
+                "page_key": pk,
+                "error": f"direct_dm_nudge circuit breaker open ({rem}s left): {br_info.get('last_reason', '')}",
+            }
+
+        rates = get_rate_stats("direct_dm_nudge", db_path=db_path, asset_id=aid, now=now)
+        if not rates["allowed"]:
+            return {
+                "ok": False,
+                "sent": False,
+                "rate_limited": True,
+                "page_key": pk,
+                "error": f"Nudge rate ceiling reached: {rates['reason']}",
+            }
+
+        cand, _ = _find_nudge_candidate(target_buyer, page_key=pk, now=now, db_path=db_path)
+        if cand is None or int(cand.get("round") or 0) != r_num:
+            return {
+                "ok": False,
+                "sent": False,
+                "eligible": False,
+                "page_key": pk,
+                "error": f"Buyer '{target_buyer}' is not eligible for R{r_num} nudge",
+            }
+
+        if (reply_text or "").strip():
+            clean_text = block2_ai.sanitize_plain_text(reply_text)
+            lint_ok, lint_issues = _lint_dm_with_bio(clean_text, required_link=dm_link)
+            if not lint_ok:
+                return {
+                    "ok": False,
+                    "sent": False,
+                    "error": "Compliance lint failed: " + "; ".join(lint_issues),
+                    "lint_issues": lint_issues,
+                }
+        else:
+            drafted = draft_followup_nudge(target_buyer, round_num=r_num, page_key=pk, now=now, db_path=db_path)
+            if not drafted.get("ok"):
+                return {"ok": False, "sent": False, "error": drafted.get("error") or "Draft failed"}
+            clean_text = str(drafted["reply_text"])
+
+        known_inbounds: list[str] = []
+        prof_mem = buyer_memory.get_buyer_profile(target_buyer, db_path=db_path)
+        if prof_mem:
+            known_inbounds = [
+                str(m.get("body") or "")
+                for m in (prof_mem.get("recent_messages") or [])
+                if str(m.get("direction") or "") == "inbound" and str(m.get("body") or "").strip()
+            ]
+        if cand.get("last_inbound_text"):
+            known_inbounds.append(str(cand["last_inbound_text"]))
+
+        t0 = time.monotonic()
+        steps: list[dict[str, Any]] = []
+
+        def _add_step(name: str, status: str, detail: str = "") -> None:
+            steps.append({"step": name, "status": status, "detail": str(detail)[:200], "ts": time.time()})
+
+        post_key = f"nudge:r{r_num}"
+        with _BRAVE_LOCK:
+            # Re-check rate cap inside lock
+            rates_in = get_rate_stats("direct_dm_nudge", db_path=db_path, asset_id=aid, now=now)
+            if not rates_in["allowed"]:
+                return {
+                    "ok": False,
+                    "sent": False,
+                    "rate_limited": True,
+                    "page_key": pk,
+                    "error": f"Nudge rate ceiling reached: {rates_in['reason']}",
+                }
+
+            snap, active, verified_aid, locked_buyer = _open_verified_thread_for_nudge(
+                target_buyer,
+                aid=aid,
+                pname=pname,
+                pk=pk,
+                expected_preview=str(cand.get("last_inbound_text") or ""),
+            )
+            _add_step("header_lock", "ok", f"Locked {locked_buyer}")
+
+            # CRITICAL LIVE PRE-SUBMIT CHECK: Never nudge a buyer who already replied live!
+            live_replied, live_msg = _detect_live_buyer_reply(active, known_inbounds)
+            if live_replied:
+                _add_step("live_reply_guard", "aborted", f"Buyer replied live: {live_msg[:100]}")
+                if live_msg:
+                    try:
+                        buyer_memory.ingest_buyer_touchpoint(
+                            locked_buyer,
+                            inbound_messages=[live_msg],
+                            page_key=pk,
+                            db_path=db_path,
+                        )
+                    except Exception:
+                        pass
+                return {
+                    "ok": False,
+                    "sent": False,
+                    "nudge_cancelled_replied": True,
+                    "buyer": locked_buyer,
+                    "page_key": pk,
+                    "round": r_num,
+                    "live_message": live_msg,
+                    "reason": "Buyer already replied live — cancelled nudge, route to P1!",
+                    "error": "Buyer already replied live — cancelled nudge, route to P1!",
+                }
+            _add_step("live_reply_guard", "ok", "Last bubble is page — safe to nudge")
+
+            if not active.get("reply_ref"):
+                err = "Reply input box not visible on screen — re-open buyer thread first"
+                _add_step("locate_composer", "fault", err)
+                return {"ok": False, "sent": False, "error": err}
+
+            intent = _ledger_begin_send_intent(
+                page_key=pk,
+                asset_id=verified_aid,
+                channel="direct_dm_nudge",
+                actor_name=locked_buyer,
+                post_title="",
+                post_key=post_key,
+                inbound_text=str(cand.get("last_inbound_text") or ""),
+                draft_text=clean_text,
+                score=85,
+                tier=post_key,
+                trigger=trig,
+                steps=steps,
+                db_path=db_path,
+            )
+            item_id = intent.get("item_id")
+            attempt_id = intent.get("attempt_id")
+            if not intent.get("allowed", True):
+                reason = str(intent.get("reason") or "blocked")
+                _add_step("begin_send_intent", "blocked", reason)
+                return {
+                    "ok": False,
+                    "sent": False,
+                    "blocked": True,
+                    "reason": reason,
+                    "error": f"Ledger blocked duplicate nudge ({reason})",
+                    "item_id": item_id,
+                    "attempt_id": attempt_id,
+                }
+            _add_step("begin_send_intent", "ok", f"item={item_id} attempt={attempt_id} {post_key}")
+
+            submitted = False
+            try:
+                ok, code, ms, data = _http_json(
+                    "POST",
+                    f"{PHONE_STATION_URL}/act",
+                    {"action": "type", "target": active["reply_ref"], "value": clean_text, "submit": False, "include_snapshot": False},
+                    timeout=12.0,
+                )
+                if not (ok and isinstance(data, dict) and data.get("ok")):
+                    err = f"Failed pasting nudge into Brave composer (HTTP {code}): {data}"
+                    _add_step("paste_draft", "fault", err)
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=err, mark_skipped=False,
+                        steps=steps, total_ms=round((time.monotonic() - t0) * 1000, 1), db_path=db_path,
+                    )
+                    return {"ok": False, "sent": False, "error": err, "item_id": item_id, "attempt_id": attempt_id}
+                _add_step("paste_draft", "ok", f"Pasted ({ms}ms)")
+
+                def _inspect_mid(elements: list[dict[str, Any]]) -> tuple[str | None, bool]:
+                    found_send: str | None = None
+                    filled = False
+                    first_word = clean_text.split()[0].lower() if clean_text.split() else ""
+                    draft_prefix = clean_text[:16].strip().lower()
+                    bio_slug = dm_link.lower().split("://", 1)[-1].rstrip("/") if dm_link else ""
+                    for el in elements:
+                        lbl = (el.get("label") or "").replace("\u200b", "").strip()
+                        low = lbl.lower()
+                        bounds = el.get("bounds") or []
+                        if el.get("role") == "input" and el.get("resource_id") != "url_bar":
+                            if low in ("search", "buscar", "add label", "agregar etiqueta", "add note", "agregar nota", "filter", "filtrar"):
+                                continue
+                            if any(k in low for k in ("add label", "agregar etiqueta", "add note", "agregar nota")):
+                                continue
+                            if bounds and len(bounds) >= 2 and bounds[0] >= 800 and bounds[1] < 1400:
+                                continue
+                            if not _is_placeholder_input_label(lbl):
+                                if (
+                                    (draft_prefix and draft_prefix in low)
+                                    or (first_word and first_word in low and len(lbl) >= 15)
+                                    or (bio_slug and bio_slug in low)
+                                ):
+                                    filled = True
+                        if el.get("role") == "button" and (
+                            low == "send" or low == "enviar" or low.startswith("press enter to send") or low == "send message"
+                        ):
+                            found_send = f"@{el['ref']}"
+                            filled = True
+                    return found_send, filled
+
+                time.sleep(0.7)
+                mid_snap = _snap_brave(ensure_open=False)
+                assert_brave_valid(mid_snap)
+                send_ref, composer_filled = _inspect_mid(mid_snap.get("elements") or [])
+                if not send_ref:
+                    time.sleep(1.0)
+                    mid_snap2 = _snap_brave(ensure_open=False)
+                    assert_brave_valid(mid_snap2)
+                    send_ref2, composer_filled2 = _inspect_mid(mid_snap2.get("elements") or [])
+                    send_ref = send_ref2
+                    composer_filled = composer_filled or composer_filled2
+
+                if not composer_filled or not send_ref:
+                    err = "ZERO-TRUST ABORT: Send/Enviar button did not appear after pasting nudge"
+                    _add_step("locate_send_button", "fault", err)
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=err, mark_skipped=False,
+                        steps=steps, total_ms=round((time.monotonic() - t0) * 1000, 1), db_path=db_path,
+                    )
+                    return {"ok": False, "sent": False, "error": err, "item_id": item_id, "attempt_id": attempt_id}
+                _add_step("locate_send_button", "ok", f"send_ref={send_ref}")
+
+                submitted = True
+                s_ok, s_code, _, s_data = _http_json(
+                    "POST",
+                    f"{PHONE_STATION_URL}/act",
+                    {"action": "tap", "target": send_ref, "include_snapshot": False},
+                    timeout=10.0,
+                )
+                if not (s_ok and isinstance(s_data, dict) and s_data.get("ok")):
+                    err = f"Failed tapping Send button {send_ref} (HTTP {s_code}): {s_data}"
+                    _add_step("tap_send", "fault", err)
+                    total_ms = round((time.monotonic() - t0) * 1000, 1)
+                    if s_code == 0:
+                        _ledger_finalize_unconfirmed_locked(
+                            item_id, attempt_id, outbound_text=clean_text, reason=err,
+                            steps=steps, total_ms=total_ms, db_path=db_path,
+                        )
+                        pipeline_guardrails.record_channel_failure(
+                            "direct_dm_nudge",
+                            error_code="AMBIGUOUS_TAP_SEND",
+                            reason=err,
+                            actor_name=locked_buyer,
+                            page_key=pk,
+                        )
+                        return {"ok": False, "sent": False, "unconfirmed_locked": True, "error": err, "item_id": item_id, "attempt_id": attempt_id}
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=err, mark_skipped=False,
+                        steps=steps, total_ms=total_ms, db_path=db_path,
+                    )
+                    return {"ok": False, "sent": False, "error": err, "item_id": item_id, "attempt_id": attempt_id}
+                _add_step("tap_send", "ok", f"Tapped {send_ref}")
+
+                sent_ok = False
+                v_meta: dict[str, Any] = {}
+                last_post_snap: dict[str, Any] | None = None
+                for poll_idx in range(4):
+                    time.sleep(1.2)
+                    post_snap = _snap_brave(ensure_open=False)
+                    last_post_snap = post_snap
+                    assert_brave_valid(post_snap)
+                    post_els = post_snap.get("elements") or []
+                    sent_ok, v_meta = verify_dm_post_send(post_els, clean_text, dm_link)
+                    _add_step("post_send_poll", "ok" if sent_ok else "pending", f"poll={poll_idx + 1}/4 meta={v_meta}")
+                    if sent_ok:
+                        break
+
+            except CloserSafetyAbort as se:
+                total_ms = round((time.monotonic() - t0) * 1000, 1)
+                _add_step("safety_abort", "fault", str(se))
+                if submitted:
+                    _ledger_finalize_unconfirmed_locked(
+                        item_id, attempt_id, outbound_text=clean_text, reason=str(se),
+                        steps=steps, total_ms=total_ms, db_path=db_path,
+                    )
+                    pipeline_guardrails.record_channel_failure(
+                        "direct_dm_nudge",
+                        error_code="POST_TAP_ABORT",
+                        reason=str(se)[:240],
+                        actor_name=locked_buyer,
+                        page_key=pk,
+                    )
+                else:
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=str(se), mark_skipped=False,
+                        steps=steps, total_ms=total_ms, db_path=db_path,
+                    )
+                raise
+            except Exception as exc:
+                total_ms = round((time.monotonic() - t0) * 1000, 1)
+                _add_step("unexpected_error", "fault", str(exc))
+                if submitted:
+                    _ledger_finalize_unconfirmed_locked(
+                        item_id, attempt_id, outbound_text=clean_text, reason=str(exc),
+                        steps=steps, total_ms=total_ms, db_path=db_path,
+                    )
+                    pipeline_guardrails.record_channel_failure(
+                        "direct_dm_nudge",
+                        error_code="POST_TAP_EXCEPTION",
+                        reason=str(exc)[:240],
+                        actor_name=locked_buyer,
+                        page_key=pk,
+                    )
+                    return {
+                        "ok": False,
+                        "sent": False,
+                        "unconfirmed_locked": True,
+                        "error": f"Post-submit crash locked for safety: {exc}",
+                        "item_id": item_id,
+                        "attempt_id": attempt_id,
+                    }
+                _ledger_abort_before_submit(
+                    item_id, attempt_id, reason=str(exc), mark_skipped=False,
+                    steps=steps, total_ms=total_ms, db_path=db_path,
+                )
+                return {"ok": False, "sent": False, "error": str(exc), "item_id": item_id, "attempt_id": attempt_id}
+
+            total_ms = round((time.monotonic() - t0) * 1000, 1)
+            if sent_ok:
+                ts_sent = float(now if now is not None else time.time())
+                record_send(
+                    locked_buyer,
+                    clean_text,
+                    kind="direct_dm_nudge",
+                    asset_id=verified_aid,
+                    verified=1,
+                    ts=ts_sent,
+                    db_path=db_path,
+                )
+                buyer_memory.record_nudge_sent(
+                    locked_buyer,
+                    round_num=r_num,
+                    reply_text=clean_text,
+                    page_key=pk,
+                    now=ts_sent,
+                    db_path=db_path,
+                )
+                _ledger_finalize_confirmed(
+                    item_id, attempt_id, outbound_text=clean_text, steps=steps, total_ms=total_ms, db_path=db_path
+                )
+                pipeline_guardrails.record_channel_success("direct_dm_nudge", now=now)
+                return {
+                    "ok": True,
+                    "sent": True,
+                    "page_key": pk,
+                    "round": r_num,
+                    "buyer": locked_buyer,
+                    "asset_id_verified": verified_aid,
+                    "reply_text": clean_text,
+                    "latency_ms": total_ms,
+                    "item_id": item_id,
+                    "attempt_id": attempt_id,
+                    "error": "",
+                }
+
+            lock_err = "Post-send check could not confirm nudge delivery — locked for human review"
+            _ledger_finalize_unconfirmed_locked(
+                item_id, attempt_id, outbound_text=clean_text, reason=lock_err,
+                steps=steps, total_ms=total_ms, db_path=db_path,
+            )
+            br = pipeline_guardrails.record_channel_failure(
+                "direct_dm_nudge",
+                error_code="UNCONFIRMED_NUDGE_SEND",
+                reason=lock_err,
+                actor_name=locked_buyer,
+                page_key=pk,
+                snapshot=last_post_snap,
+            )
+            return {
+                "ok": False,
+                "sent": False,
+                "unconfirmed_locked": True,
+                "breaker_tripped": bool(br.get("just_tripped")),
+                "forensics_path": br.get("forensics_path", ""),
+                "page_key": pk,
+                "round": r_num,
+                "buyer": locked_buyer,
+                "asset_id_verified": verified_aid,
+                "latency_ms": total_ms,
+                "item_id": item_id,
+                "attempt_id": attempt_id,
+                "error": lock_err,
+            }

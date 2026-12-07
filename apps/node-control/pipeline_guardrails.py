@@ -35,7 +35,7 @@ BREAKERS_PATH = DATA_DIR / "circuit_breakers.json"
 SCHEDULER_PATH = DATA_DIR / "sweep_scheduler.json"
 FORENSICS_DIR = DATA_DIR / "forensics"
 
-CHANNELS = ("direct_dm", "public_comment", "c2dm")
+CHANNELS = ("direct_dm", "public_comment", "c2dm", "direct_dm_nudge")
 DEFAULT_FAIL_THRESHOLD = 2
 DEFAULT_COOLDOWN_SEC = 1800.0
 MAX_FORENSICS_FILES = 20

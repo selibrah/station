@@ -2075,6 +2075,30 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             pk = _query_param(query, "page_key", "all")
             self._send_json(HTTPStatus.OK, {"ok": True, "funnel": buyer_memory.build_sales_funnel_summary(page_key=pk)})
             return
+        if path == "/api/v1/block3/nudges":
+            if not self._require_auth():
+                return
+            pk = (_query_param(query, "page_key", "all") or "all").strip().lower()
+            nudges = buyer_memory.list_nudge_candidates(page_key=pk)
+            nudge_aid = pages_registry.get_page(pk).get("asset_id") if pk not in ("", "all") else None
+            rates = block3_closer.get_rate_stats(
+                "direct_dm_nudge",
+                asset_id=nudge_aid,
+                all_pages=(pk in ("", "all")),
+            )
+            cfg = block3_closer.load_auto_config()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "page_key": pk,
+                    "auto_nudge_enabled": bool(cfg.get("auto_nudge_enabled", False)),
+                    "rates": {k: v for k, v in rates.items() if k != "recent_buyers_24h"},
+                    "candidates": nudges.get("candidates", []),
+                    "stats": nudges.get("stats", {}),
+                },
+            )
+            return
         if path == "/api/v1/block4/status":
             if not self._require_auth():
                 return
@@ -2647,6 +2671,76 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                     "result": res,
                     "funnel": buyer_memory.build_sales_funnel_summary(page_key=pk or "all"),
                     "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk),
+                },
+            )
+            return
+        if path == "/api/v1/block3/nudges/draft":
+            pk = str(body.get("page_key") or "").strip()
+            bname = str(body.get("buyer_name") or body.get("buyer") or "").strip()
+            try:
+                round_num = int(body.get("round") or body.get("round_num") or 1)
+            except (TypeError, ValueError):
+                round_num = 1
+            res = block3_closer.draft_followup_nudge(bname, round_num=round_num, page_key=pk)
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": bool(res.get("ok")),
+                    "result": res,
+                },
+            )
+            return
+        if path == "/api/v1/block3/nudges/send":
+            pk = str(body.get("page_key") or "").strip()
+            bname = str(body.get("buyer_name") or body.get("buyer") or "").strip()
+            reply_text = str(body.get("reply_text") or body.get("text") or "").strip()
+            try:
+                round_num = int(body.get("round") or body.get("round_num") or 1)
+            except (TypeError, ValueError):
+                round_num = 1
+            try:
+                res = block3_closer.send_followup_nudge(
+                    bname,
+                    round_num=round_num,
+                    reply_text=reply_text,
+                    page_key=pk,
+                    trigger="manual",
+                )
+                if res.get("sent"):
+                    append_event("ok", f"Block 3 SENT R{round_num} nudge to {res['buyer']} ({res['latency_ms']} ms)")
+                elif res.get("nudge_cancelled_replied"):
+                    append_event("ok", f"Block 3 cancelled R{round_num} nudge for {res['buyer']} — buyer already replied live!")
+                else:
+                    append_event("warn", f"Block 3 nudge blocked/failed: {res.get('error')}")
+            except block3_closer.CloserSafetyAbort as e:
+                append_event("fault", f"Block 3 nudge aborted by Header-Lock: {e}")
+                res = {"ok": False, "sent": False, "error": str(e)}
+            nudges = buyer_memory.list_nudge_candidates(page_key=pk or "all")
+            rates = block3_closer.get_rate_stats("direct_dm_nudge", all_pages=(pk in ("", "all")))
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": bool(res.get("ok")),
+                    "result": res,
+                    "nudges": nudges,
+                    "rates": {k: v for k, v in rates.items() if k != "recent_buyers_24h"},
+                },
+            )
+            return
+        if path == "/api/v1/block3/nudges/dismiss":
+            pk = str(body.get("page_key") or "").strip()
+            bname = str(body.get("buyer_name") or body.get("buyer") or "").strip()
+            note = str(body.get("note") or "").strip()
+            res = buyer_memory.dismiss_nudge(bname, note=note)
+            if res.get("ok"):
+                append_event("ok", f"Block 3 dismissed nudge for {bname}")
+            status_code = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST
+            self._send_json(
+                status_code,
+                {
+                    "ok": bool(res.get("ok")),
+                    "result": res,
+                    "nudges": buyer_memory.list_nudge_candidates(page_key=pk or "all"),
                 },
             )
             return

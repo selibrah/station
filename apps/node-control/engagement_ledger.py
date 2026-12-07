@@ -471,6 +471,7 @@ def _find_canonical_existing_conn(
     idem_key: str,
     inbound_hash: str,
     now: float,
+    post_key: str = "",
     window_sec: float = CANONICAL_DEDUPE_WINDOW_SEC,
 ) -> sqlite3.Row | None:
     """Find an existing canonical row by exact idem_key OR 48h (asset, channel, actor, inbound_hash)."""
@@ -480,6 +481,32 @@ def _find_canonical_existing_conn(
     ).fetchone()
     if exact is not None:
         return exact
+    if channel == "direct_dm_nudge":
+        pkey = normalize_post_key(post_key)
+        if not pkey:
+            return None
+        rows_n = conn.execute(
+            """
+            SELECT * FROM engagement_items
+            WHERE asset_id = ?
+              AND channel = 'direct_dm_nudge'
+              AND actor_norm = ?
+              AND post_key = ?
+            ORDER BY updated_ts DESC, id ASC
+            LIMIT 5
+            """,
+            (asset_id, actor_norm, pkey),
+        ).fetchall()
+        if not rows_n:
+            return None
+        return min(
+            rows_n,
+            key=lambda r: (
+                _STATUS_PRECEDENCE.get(str(r["status"] or "").lower(), 9),
+                -int(r["attempt_count"] or 0),
+                int(r["id"]),
+            ),
+        )
     if not inbound_hash:
         return None
     cutoff = now - max(0.0, float(window_sec))
@@ -617,6 +644,51 @@ def _check_blocked_conn(
         ).fetchone()
         if row3:
             return True, f"Permanent lock ({row3['status']}): {row3['reason']}", int(row3["id"])
+    elif ch == "direct_dm_nudge":
+        # Match 3b: permanent lock per (asset_id, 'direct_dm_nudge', actor_norm, post_key) e.g. 'nudge:r1'/'nudge:r2'
+        row_n = conn.execute(
+            """
+            SELECT id, status, reason FROM engagement_items
+            WHERE asset_id = ?
+              AND channel = 'direct_dm_nudge'
+              AND actor_norm = ?
+              AND status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+              AND (post_key = ? OR post_key = '' OR status = 'locked_never')
+            ORDER BY CASE status
+                WHEN 'locked_never' THEN 0
+                WHEN 'sending' THEN 1
+                WHEN 'unconfirmed_locked' THEN 2
+                ELSE 3
+            END, updated_ts DESC
+            LIMIT 1
+            """,
+            (aid, act_norm, pkey),
+        ).fetchone()
+        if row_n:
+            return True, f"Permanent lock ({row_n['status']}): {row_n['reason']}", int(row_n["id"])
+        # Cross-channel safety: block nudge if direct_dm has an in-flight or unconfirmed_locked/locked_never row
+        dm_lock = conn.execute(
+            """
+            SELECT id, status, reason FROM engagement_items
+            WHERE asset_id = ?
+              AND channel = 'direct_dm'
+              AND actor_norm = ?
+              AND status IN ('sending', 'unconfirmed_locked', 'locked_never')
+            ORDER BY CASE status
+                WHEN 'locked_never' THEN 0
+                WHEN 'sending' THEN 1
+                ELSE 2
+            END, updated_ts DESC
+            LIMIT 1
+            """,
+            (aid, act_norm),
+        ).fetchone()
+        if dm_lock:
+            return (
+                True,
+                f"Cross-channel direct_dm lock active ({dm_lock['status']}): {dm_lock['reason']}",
+                int(dm_lock["id"]),
+            )
 
     # Special c2dm guard: no 'Send message' button on same post (or same inbound within 48h) prevents infinite loops
     if ch == "c2dm":
@@ -664,6 +736,9 @@ def is_permanently_blocked(
             return blocked, reason
         finally:
             conn.close()
+
+
+is_already_replied_or_locked = is_permanently_blocked
 
 
 def begin_send_intent(
@@ -749,6 +824,7 @@ def begin_send_intent(
                     idem_key=idem,
                     inbound_hash=ihash,
                     now=now,
+                    post_key=pkey,
                 )
                 if existing is not None:
                     cur_status = str(existing["status"] or "").lower()
@@ -1184,6 +1260,7 @@ def record_attempt_only(
                     idem_key=idem,
                     inbound_hash=ihash,
                     now=now,
+                    post_key=pkey,
                 )
                 if existing is not None:
                     item_id = int(existing["id"])

@@ -269,6 +269,8 @@ def init_memory_db(db_path: Path | None = None) -> sqlite3.Connection:
                 ("link_sent_at", "REAL NOT NULL DEFAULT 0"),
                 ("first_response_sec", "REAL NOT NULL DEFAULT -1"),
                 ("nudge_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("last_nudge_at", "REAL NOT NULL DEFAULT 0"),
+                ("nudge_dismissed", "INTEGER NOT NULL DEFAULT 0"),
                 ("stage_updated_at", "REAL NOT NULL DEFAULT 0"),
                 ("stage_manual", "INTEGER NOT NULL DEFAULT 0"),
             ):
@@ -422,6 +424,8 @@ def _row_to_profile(
         "link_sent_at": link_at,
         "first_response_sec": float(row["first_response_sec"]) if ("first_response_sec" in keys and row["first_response_sec"] is not None) else -1.0,
         "nudge_count": int(row["nudge_count"] or 0) if "nudge_count" in keys else 0,
+        "last_nudge_at": float(row["last_nudge_at"] or 0.0) if "last_nudge_at" in keys else 0.0,
+        "nudge_dismissed": bool(int(row["nudge_dismissed"] or 0)) if "nudge_dismissed" in keys else False,
         "enriched_at": float(row["enriched_at"] or 0),
         "recent_messages": messages or [],
     }
@@ -1320,6 +1324,296 @@ def build_sales_funnel_summary(
             "objections_breakdown": objections_ranked[:6],
             "per_page": per_page,
             "buckets": buckets,
+        }
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Brick #5: Safe 24h / 72h Ghosted-Buyer Recovery Nudge Eligibility & State
+# ---------------------------------------------------------------------------
+
+NUDGE_R1_MIN_SILENT_SEC = 20.0 * 3600.0
+NUDGE_R2_MIN_SILENT_SEC = 72.0 * 3600.0
+NUDGE_R2_MIN_POST_R1_SEC = 48.0 * 3600.0
+NUDGE_MAX_LIFETIME = 2
+
+
+def _detect_non_us_latam_safe(text: str) -> str:
+    """Delegate to block3_closer.detect_non_us_latam lazily to avoid circular top-level imports."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    try:
+        import block3_closer as _b3
+
+        fn = getattr(_b3, "detect_non_us_latam", None)
+        if callable(fn):
+            return str(fn(raw) or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _find_buyer_row(conn: sqlite3.Connection, buyer_name_or_key: str) -> sqlite3.Row | None:
+    bkey = _key(buyer_name_or_key)
+    if not bkey:
+        return None
+    row = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (bkey,)).fetchone()
+    if row is not None:
+        return row
+    norm_target = normalize_buyer_key(buyer_name_or_key)
+    if not norm_target:
+        return None
+    for cand in conn.execute("SELECT * FROM buyer_profiles").fetchall():
+        if normalize_buyer_key(str(cand["buyer_key"] or "")) == norm_target or normalize_buyer_key(str(cand["display_name"] or "")) == norm_target:
+            return cand
+    return None
+
+
+def list_nudge_candidates(
+    page_key: str = "all",
+    *,
+    now: float | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """List eligible R1 (>=20h) and R2 (>=72h & >=48h post-R1) nudge candidates enforcing all 8 auto-cancel rules."""
+    ts_now = float(now if now is not None else time.time())
+    pk_filter = str(page_key or "all").strip().lower()
+    if pk_filter == "":
+        pk_filter = "all"
+
+    conn = init_memory_db(db_path)
+    try:
+        pmap = _personas_map(conn)
+        rows = conn.execute("SELECT * FROM buyer_profiles ORDER BY last_seen_at DESC").fetchall()
+
+        latest_in: dict[str, str] = {}
+        latest_out: dict[str, str] = {}
+        for mr in conn.execute(
+            "SELECT buyer_key, direction, body FROM buyer_messages ORDER BY ts DESC, id DESC"
+        ).fetchall():
+            bk = str(mr["buyer_key"])
+            d = str(mr["direction"] or "").lower()
+            if d == "inbound" and bk not in latest_in:
+                latest_in[bk] = str(mr["body"] or "")
+            elif d == "outbound" and bk not in latest_out:
+                latest_out[bk] = str(mr["body"] or "")
+
+        candidates: list[dict[str, Any]] = []
+        r1_eligible = 0
+        r2_eligible = 0
+        nudged_total = 0
+        replied_after_nudge = 0
+        won_after_nudge = 0
+        dismissed_cnt = 0
+
+        for r in rows:
+            prof = _row_to_profile(r, pmap, now=ts_now)
+            r_pk = str(prof["page_key"] or "").strip().lower()
+            if pk_filter != "all" and r_pk != pk_filter:
+                continue
+
+            raw_stage = str(r["funnel_stage"] or "").strip().lower()
+            eff_stage = "purchased" if raw_stage == "purchased" else ("closed" if raw_stage == "closed" else prof["funnel_stage"])
+            nudge_cnt = int(prof["nudge_count"] or 0)
+            last_nudge = float(prof.get("last_nudge_at") or 0.0)
+            last_in = float(prof["last_inbound_at"] or 0.0)
+            last_out = float(prof["last_outbound_at"] or 0.0)
+            link_at = float(prof["link_sent_at"] or 0.0)
+            is_dismissed = bool(prof.get("nudge_dismissed"))
+
+            if nudge_cnt >= 1:
+                nudged_total += 1
+                if last_in > last_nudge:
+                    replied_after_nudge += 1
+                if eff_stage == "purchased":
+                    won_after_nudge += 1
+            if is_dismissed:
+                dismissed_cnt += 1
+
+            # --- 8 strict auto-cancel / safety exclusions ---
+            # 1. Exclude legacy 0-inbound rows
+            if int(prof["total_inbound"] or 0) <= 0:
+                continue
+            # 2. Empty or unknown page_key
+            if not r_pk or r_pk == "unknown":
+                continue
+            # 3. Terminal purchased / closed stage
+            if eff_stage in ("purchased", "closed"):
+                continue
+            # 4. Human takeover mute active
+            if float(prof["human_muted_until"] or 0.0) > ts_now:
+                continue
+            # 5. Any VIP / bulk / complaint / medical alert
+            if str(prof["vip_alert"] or "").strip():
+                continue
+            # 6. Operator dismissed nudge
+            if is_dismissed:
+                continue
+            # 7. Hard lifetime max 2 nudges
+            if nudge_cnt >= NUDGE_MAX_LIFETIME:
+                continue
+            # 8a. Buyer already replied back OR no link sent
+            if last_in > last_out + 10.0:
+                continue
+            if link_at <= 0.0:
+                continue
+            # 8b. Explicit non-US LatAm last inbound message
+            last_in_text = latest_in.get(prof["buyer_key"], "")
+            if last_in_text and _detect_non_us_latam_safe(last_in_text):
+                continue
+
+            # --- Cadence rules ---
+            ref_ts = max(last_out, link_at)
+            silent_sec = ts_now - ref_ts
+            round_num = 0
+            if nudge_cnt == 0:
+                if silent_sec >= NUDGE_R1_MIN_SILENT_SEC:
+                    round_num = 1
+            elif nudge_cnt == 1:
+                if silent_sec >= NUDGE_R2_MIN_SILENT_SEC and (ts_now - last_nudge) >= NUDGE_R2_MIN_POST_R1_SEC:
+                    round_num = 2
+
+            if round_num not in (1, 2):
+                continue
+
+            if round_num == 1:
+                r1_eligible += 1
+            else:
+                r2_eligible += 1
+
+            candidates.append(
+                {
+                    "buyer_key": prof["buyer_key"],
+                    "display_name": prof["display_name"],
+                    "first_name": prof["first_name"],
+                    "page_key": r_pk,
+                    "persona_id": prof["persona_id"],
+                    "persona_badge": prof["persona_badge"],
+                    "city_state": prof["city_state"],
+                    "funnel_stage": eff_stage,
+                    "objections": prof["objections"],
+                    "total_inbound": prof["total_inbound"],
+                    "total_outbound": prof["total_outbound"],
+                    "nudge_count": nudge_cnt,
+                    "round": round_num,
+                    "last_outbound_at": last_out,
+                    "link_sent_at": link_at,
+                    "last_nudge_at": last_nudge,
+                    "hours_silent": round(max(0.0, silent_sec / 3600.0), 1),
+                    "hours_since_r1": round(max(0.0, (ts_now - last_nudge) / 3600.0), 1) if last_nudge > 0 else None,
+                    "last_inbound_text": last_in_text,
+                    "last_outbound_text": latest_out.get(prof["buyer_key"], ""),
+                }
+            )
+
+        candidates.sort(key=lambda c: (int(c["round"]), -float(c["hours_silent"]), str(c["buyer_key"])))
+        return {
+            "ok": True,
+            "scope_page_key": pk_filter,
+            "candidates": candidates,
+            "stats": {
+                "eligible": len(candidates),
+                "r1_eligible": r1_eligible,
+                "r2_eligible": r2_eligible,
+                "nudged_total": nudged_total,
+                "replied_after_nudge": replied_after_nudge,
+                "won_after_nudge": won_after_nudge,
+                "dismissed": dismissed_cnt,
+            },
+        }
+    finally:
+        conn.close()
+
+
+def record_nudge_sent(
+    buyer_name: str,
+    *,
+    round_num: int,
+    reply_text: str,
+    page_key: str = "",
+    now: float | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Persist a confirmed R1/R2 nudge send on buyer_profiles and buyer_messages."""
+    ts_now = float(now if now is not None else time.time())
+    r_num = int(round_num or 1)
+    clean_body = str(reply_text or "").strip()[:600]
+    conn = init_memory_db(db_path)
+    try:
+        row = _find_buyer_row(conn, buyer_name)
+        if row is None:
+            return {"ok": False, "error": f"Buyer '{buyer_name}' not found"}
+        bkey = str(row["buyer_key"])
+        next_nudge = int(row["nudge_count"] or 0) + 1
+        next_out = int(row["total_outbound"] or 0) + 1
+        cur_pk = str(row["page_key"] or "").strip().lower()
+        req_pk = str(page_key or "").strip().lower()
+        next_pk = cur_pk if (cur_pk and cur_pk != "unknown") else (req_pk or cur_pk)
+        next_last_seen = max(float(row["last_seen_at"] or 0.0), ts_now)
+
+        if clean_body:
+            conn.execute(
+                "INSERT OR IGNORE INTO buyer_messages(buyer_key, direction, body, ts) VALUES (?, 'outbound', ?, ?)",
+                (bkey, clean_body, ts_now),
+            )
+        conn.execute(
+            """
+            UPDATE buyer_profiles
+            SET page_key = ?,
+                nudge_count = ?,
+                last_nudge_at = ?,
+                last_outbound_at = ?,
+                last_seen_at = ?,
+                total_outbound = ?,
+                stage_updated_at = ?
+            WHERE buyer_key = ?
+            """,
+            (next_pk, next_nudge, ts_now, ts_now, next_last_seen, next_out, ts_now, bkey),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (bkey,)).fetchone()
+        return {
+            "ok": True,
+            "buyer_key": bkey,
+            "round": r_num,
+            "nudge_count": next_nudge,
+            "last_nudge_at": ts_now,
+            "profile": _row_to_profile(updated, _personas_map(conn), now=ts_now),
+        }
+    finally:
+        conn.close()
+
+
+def dismiss_nudge(
+    buyer_name: str,
+    *,
+    note: str = "",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Permanently exclude a buyer from future nudge candidates (nudge_dismissed=1)."""
+    conn = init_memory_db(db_path)
+    try:
+        row = _find_buyer_row(conn, buyer_name)
+        if row is None:
+            return {"ok": False, "error": f"Buyer '{buyer_name}' not found"}
+        bkey = str(row["buyer_key"])
+        notes = _parse_json_list(row["notes_json"])
+        if str(note or "").strip():
+            notes.append(f"[nudge_dismissed] {str(note).strip()[:120]}")
+            notes = notes[-8:]
+        conn.execute(
+            "UPDATE buyer_profiles SET nudge_dismissed = 1, notes_json = ? WHERE buyer_key = ?",
+            (json.dumps(notes), bkey),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (bkey,)).fetchone()
+        return {
+            "ok": True,
+            "buyer_key": bkey,
+            "nudge_dismissed": True,
+            "profile": _row_to_profile(updated, _personas_map(conn)),
         }
     finally:
         conn.close()
