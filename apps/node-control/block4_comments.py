@@ -1595,20 +1595,62 @@ def _refresh_reply_bounds_in_snap(snap: dict[str, Any], author: str, fallback_bo
     return fallback_bounds
 
 
-def _input_has_pasted_text(snap: dict[str, Any], reply_input: str, clean: str) -> bool:
+def _input_has_pasted_text(
+    snap: dict[str, Any],
+    reply_input: str,
+    clean: str,
+    reply_bounds: list[int] | None = None,
+    *,
+    exclude_text: str = "",
+) -> bool:
     probe12 = clean[:12].strip().lower()
     first_tok = clean.split()[0].lower() if clean.split() else ""
+    excl = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(exclude_text or "")).strip().lower()
+    ry = reply_bounds[1] if (reply_bounds is not None and len(reply_bounds) >= 2) else None
     for e in (snap.get("elements") or []):
-        if e.get("role") != "input" or e.get("resource_id") == "url_bar":
+        if e.get("resource_id") == "url_bar":
             continue
+        role = e.get("role")
         b = e.get("bounds") or [0, 0, 0, 0]
-        if f"@{e.get('ref')}" == reply_input or b[0] >= 500:
-            lbl = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(e.get("label") or e.get("text") or "")).strip().lower()
-            if not lbl:
+        lbl = re.sub(
+            r"[\u200b-\u200f\u2060\ufeff]",
+            "",
+            str(e.get("label") or e.get("text") or e.get("value") or ""),
+        ).strip().lower()
+        if not lbl:
+            continue
+        if role == "input":
+            if f"@{e.get('ref')}" == reply_input or b[0] >= 500:
+                if (probe12 and probe12 in lbl) or (first_tok and len(first_tok) >= 3 and first_tok in lbl):
+                    return True
+        elif role in ("text", "generic"):
+            if len(b) < 2 or b[0] < 440:
+                continue
+            if ry is not None and not (-60 <= (b[1] - ry) <= 260):
+                continue
+            if excl and (lbl == excl or (len(lbl) >= 4 and lbl in excl) or (len(excl) >= 10 and excl in lbl)):
                 continue
             if (probe12 and probe12 in lbl) or (first_tok and len(first_tok) >= 3 and first_tok in lbl):
                 return True
     return False
+
+
+def _find_inline_submit_btn(elements: list[dict[str, Any]], reply_bounds: list[int] | None = None) -> str | None:
+    ry = reply_bounds[1] if (reply_bounds is not None and len(reply_bounds) >= 2) else None
+    for e in elements:
+        if e.get("role") != "button":
+            continue
+        if e.get("enabled") is False or e.get("disabled") is True:
+            continue
+        b = e.get("bounds") or [0, 0, 0, 0]
+        if len(b) < 2 or b[0] < 440:
+            continue
+        if (e.get("label") or "").strip().lower() not in ("comment", "send", "post", "comentar", "enviar", "publicar"):
+            continue
+        if ry is not None and not (-40 <= (b[1] - ry) <= 240):
+            continue
+        return f"@{e['ref']}"
+    return None
 
 
 def send_public_comment_reply(
@@ -1757,8 +1799,9 @@ def send_public_comment_reply(
                 {"action": "type", "target": reply_input, "value": " " + clean, "submit": False, "include_snapshot": False},
                 timeout=12.0,
             )
-            _add_step(steps, "paste_reply", bool(p_ok and isinstance(p_data, dict) and p_data.get("ok")), t0, f"HTTP {p_code}")
-            if not (p_ok and isinstance(p_data, dict) and p_data.get("ok")):
+            paste_ok = bool(p_ok and isinstance(p_data, dict) and p_data.get("ok"))
+            _add_step(steps, "paste_reply", paste_ok, t0, f"HTTP {p_code}")
+            if not paste_ok:
                 ms = round((time.monotonic() - t0) * 1000, 1)
                 _ledger_abort(item_id, attempt_id, reason=f"Paste failed HTTP {p_code}", mark_skipped=False, steps=steps, total_ms=ms, db_path=db_path)
                 return {"ok": False, "sent": False, "author": author, "latency_ms": ms, "error": f"Failed typing public comment (HTTP {p_code})"}
@@ -1774,20 +1817,24 @@ def send_public_comment_reply(
                 _ledger_abort(item_id, attempt_id, reason=f"Pre-submit check failed: {str(exc)[:140]}", mark_skipped=False, steps=steps, total_ms=ms, db_path=db_path)
                 raise
             mid_els = mid_snap.get("elements") or []
-            has_text = _input_has_pasted_text(mid_snap, reply_input, clean)
-            submit_btn = next(
-                (
-                    f"@{e['ref']}"
-                    for e in mid_els
-                    if e.get("role") == "button"
-                    and (e.get("bounds") or [0])[0] >= 440
-                    and (e.get("label") or "").strip().lower() in ("comment", "send", "post", "comentar", "enviar", "publicar")
-                    and (not reply_bounds2 or -40 <= ((e.get("bounds") or [0, 0])[1] - reply_bounds2[1]) <= 240)
-                ),
-                None,
+            inp_mid = next((e for e in mid_els if f"@{e.get('ref')}" == reply_input), None)
+            anchor_bounds = reply_bounds2 or (inp_mid or {}).get("bounds")
+            has_text = _input_has_pasted_text(
+                mid_snap,
+                reply_input,
+                clean,
+                reply_bounds=anchor_bounds,
+                exclude_text=inb_final,
             )
-            _add_step(steps, "confirm_input_text", bool(has_text), t0, f"submit_btn={submit_btn or 'none'}")
-            if not has_text:
+            submit_btn = _find_inline_submit_btn(mid_els, anchor_bounds)
+            contenteditable_fallback = bool(not has_text and paste_ok and submit_btn)
+            if has_text:
+                _add_step(steps, "confirm_input_text", True, t0, f"submit_btn={submit_btn or 'none'}")
+            elif contenteditable_fallback:
+                _add_step(steps, "confirm_input_text", True, t0, f"submit_btn={submit_btn} contenteditable_fallback=True")
+                steps[-1]["contenteditable_fallback"] = True
+            else:
+                _add_step(steps, "confirm_input_text", False, t0, f"submit_btn={submit_btn or 'none'}")
                 ms = round((time.monotonic() - t0) * 1000, 1)
                 _ledger_abort(item_id, attempt_id, reason="Input did not receive text (placeholder only)", mark_skipped=False, steps=steps, total_ms=ms, db_path=db_path)
                 return {"ok": False, "sent": False, "author": author, "latency_ms": ms, "error": "Input did not receive text before submit — aborted cleanly"}
@@ -1837,13 +1884,20 @@ def send_public_comment_reply(
                         for e in els_after
                         if e.get("role") == "input" and e.get("resource_id") != "url_bar" and (e.get("bounds") or [0])[0] >= 440
                     )
-                    input_cleared_or_gone = (
-                        not any_right_inp_has_text
-                        and (
-                            same_inp is None
-                            or probe12 not in re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(same_inp.get("label") or same_inp.get("text") or "")).lower()
+                    if contenteditable_fallback:
+                        submit_btn_after = _find_inline_submit_btn(els_after, anchor_bounds)
+                        input_cleared_or_gone = bool(
+                            not any_right_inp_has_text
+                            and (same_inp is None or submit_btn_after is None)
                         )
-                    )
+                    else:
+                        input_cleared_or_gone = (
+                            not any_right_inp_has_text
+                            and (
+                                same_inp is None
+                                or probe12 not in re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(same_inp.get("label") or same_inp.get("text") or "")).lower()
+                            )
+                        )
                     if probe_visible or input_cleared_or_gone:
                         posted = True
                         _add_step(steps, "verify_post_send", True, t0, f"poll={poll_i+1} dom={probe_visible} cleared={input_cleared_or_gone}")
@@ -2236,13 +2290,13 @@ def build_block4_humanized(rates: dict[str, Any], posts: list[dict[str, Any]], c
     c_c2dm = {
         "chip": "Safe cap" if c2["allowed"] else "Cap hit",
         "level": "ok" if c2["allowed"] else "warn",
-        "headline": f"Sent {c2['hr_count']} / {c2['max_hr']} C2DMs this hour ({c2['day_count']} / {c2['max_day']} today).",
-        "detail": "Strict 6/hr ceiling + 10-18s human jitter keeps Comment-to-DM outreach 100% anti-ban safe.",
+        "headline": f"Sent {c2['day_count']} / {c2['max_day']} C2DMs today ({c2['hr_count']}/{c2['max_hr']} this hr).",
+        "detail": "Strict hourly ceiling + 10-18s human jitter keeps Comment-to-DM outreach 100% anti-ban safe.",
     }
     c_pub = {
         "chip": "0-Link Guard ON",
         "level": "ok" if pb["allowed"] else "warn",
-        "headline": f"Posted {pb['hr_count']} / {pb['max_hr']} public replies this hour ({pb['day_count']} / {pb['max_day']} today).",
+        "headline": f"Posted {pb['day_count']} / {pb['max_day']} public replies today ({pb['hr_count']}/{pb['max_hr']} this hr).",
         "detail": "Hard linter blocks ALL URLs in public comments so Reels reach stays maxed and commission stays 150%.",
     }
     if auto.get("running_sweep"):
@@ -2305,6 +2359,7 @@ def collect_block4_status(page_key: str = "") -> dict[str, Any]:
             "page_name": _cur_page(),
             "timestamp": time.time(),
             "paused": auto["paused"],
+            "comments_paused": bool(pages_registry.is_page_block_paused(pk, "comments")) if hasattr(pages_registry, "is_page_block_paused") else _is_page_comments_paused(pk),
             "auto_comments": auto,
             "rates": {k: v for k, v in rates.items() if not k.endswith("_24h")},
             "last_scan_ts": last_scan_ts,

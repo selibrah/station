@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shlex
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -36,6 +37,13 @@ LOCAL_ASSET_ID = os.environ.get("ROOTATION_ASSET_ID", "1538603465993151")
 LOCAL_BIO_LINK = os.environ.get("ROOTATION_BIO_LINK", "https://linktw.in/lpsneg")
 LOCAL_TS_IP = os.environ.get("NODE_CONTROL_TS_IP") or node_platform.detect_tailscale_ip() or "100.93.247.46"
 LOCAL_PORT = int(os.environ.get("NODE_CONTROL_PORT", "19840"))
+FALLBACK_APP_VERSION = "3.1.0-ux-sync-perfection"
+
+
+def _get_app_version() -> str:
+    srv = sys.modules.get("server")
+    ver = getattr(srv, "APP_VERSION", "") if srv is not None else ""
+    return str(ver or FALLBACK_APP_VERSION)
 
 DEVICE_LABELS = {
     "android": "Android Phone",
@@ -114,7 +122,7 @@ def _default_nodes() -> list[dict[str, Any]]:
             "ssh_host": "jazolino-s20fe" if node_platform.IS_ANDROID else "",
             "is_local": True,
             "status": "online",
-            "version": "2.7.2-zero-click-lens-views",
+            "version": _get_app_version(),
             "blocks_count": 13,
             "latency_ms": 0.0,
             "last_checked": 0.0,
@@ -428,7 +436,7 @@ def build_block11_humanized(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         "verdict": verdict,
         "explain": explain,
         "cards": {"fleet": c_fleet, "isolation": c_iso, "provisioner": c_prov, "scale": c_scale},
-        "footer": f"Online {len(online)} (Phones:{ph_cnt} · PCs:{pc_cnt}) · Offline {len(offline)} · Slots {len(slots)} · OS v2.7.2",
+        "footer": f"Online {len(online)} (Phones:{ph_cnt} · PCs:{pc_cnt}) · Offline {len(offline)} · Slots {len(slots)} · OS v{_get_app_version()}",
     }
 
 
@@ -452,7 +460,7 @@ def collect_block11_status(*, fleet_file: Path | None = None) -> dict[str, Any]:
         if n.get("is_local"):
             n["status"] = "online"
             n["device_type"] = LOCAL_DEVICE_TYPE
-            n["version"] = "2.7.2-zero-click-lens-views"
+            n["version"] = _get_app_version()
             n["blocks_count"] = 13
             if hosted_summary:
                 n["hosted_pages"] = hosted_summary

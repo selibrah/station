@@ -27,6 +27,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+try:
+    import pages_registry
+except Exception:  # pragma: no cover
+    pages_registry = None  # type: ignore[assignment]
+
 ROOTATION_DIR = Path(os.environ.get("ROOTATION_DIR", str(Path.home() / "rootation")))
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
 LENS_LINKS_FILE = ROOTATION_DIR / "lens_links.json"
@@ -622,15 +627,55 @@ def build_link_registry(
     # 150% Commission Bonus Uplift vs 100% baseline
     bio150_share_pct = round(100.0 * bio150_sales / total_sales, 1) if total_sales > 0 else 100.0
 
-    # Check live Block 3 & Block 4 outbound compliance against Primary 150% Bio Link
+    # Check live Block 3 & Block 4 outbound compliance against 150% Bio Link across ALL active pages
+    active_pages = pages_registry.get_active_pages() if pages_registry is not None else []
+    page_audits: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for pg in active_pages:
+        pk = str(pg.get("page_key") or "")
+        pname = str(pg.get("page_name") or pk)
+        p_bio = str(pg.get("bio_link") or "").strip()
+        p_dm = str(pg.get("dm_link") or "").strip()
+        bio_norm = p_bio.rstrip("/").lower()
+        dm_norm = p_dm.rstrip("/").lower()
+        tier_locked = bool(bio_norm and dm_norm == bio_norm)
+        h_bio = health_map.get(p_bio) or {}
+        bio_health_ok = h_bio.get("ok") if h_bio else None
+        if not tier_locked:
+            warnings.append(
+                f"{pname}: dm_link ({p_dm or 'unset'}) != bio_link ({p_bio or 'unset'}) — 33% commission leak"
+            )
+        if bio_health_ok is False:
+            warnings.append(f"{pname}: bio_link ({p_bio}) failed live health check")
+        page_audits.append({
+            "page_key": pk,
+            "page_name": pname,
+            "bio_link": p_bio,
+            "dm_link": p_dm,
+            "uses_150_bio_tier": tier_locked,
+            "health_ok": bio_health_ok,
+        })
+
+    primary_bio_match = PRIMARY_BIO_URL.rstrip("/").lower() == (
+        primary_row["shorturl"].rstrip("/").lower()
+        if primary_row and primary_row["shorturl"]
+        else PRIMARY_BIO_URL.rstrip("/").lower()
+    )
+    fleet_tier_ok = all(pa["uses_150_bio_tier"] for pa in page_audits) if page_audits else True
+    fleet_health_ok = not any(pa["health_ok"] is False for pa in page_audits)
+
     routing_audit = {
         "active_dm_c2dm_url": PRIMARY_BIO_URL,
-        "uses_150_bio_tier": PRIMARY_BIO_URL.rstrip("/").lower() == (primary_row["shorturl"].rstrip("/").lower() if primary_row and primary_row["shorturl"] else PRIMARY_BIO_URL.rstrip("/").lower()),
+        "uses_150_bio_tier": bool(primary_bio_match and fleet_tier_ok),
+        "fleet_150_bio_locked": fleet_tier_ok,
+        "fleet_health_ok": fleet_health_ok,
         "public_comments_zero_links": True,
         "bio_link": primary_row["shorturl"] if primary_row else PRIMARY_BIO_URL,
         "dm_link": dm_row["shorturl"] if dm_row else "",
         "creative_id": primary_row["creative_id"] if primary_row else "",
         "asin": primary_row["asin"] if primary_row else DEFAULT_ASIN,
+        "pages_audited": page_audits,
+        "warnings": warnings,
     }
 
     return {
@@ -672,6 +717,20 @@ def build_block5_humanized(reg: dict[str, Any]) -> dict[str, Any]:
     health = reg["health"]
     us_pct = geo.get("us_pct_external")
 
+    pages_audited = audit.get("pages_audited") or []
+    audit_warnings = audit.get("warnings") or []
+    active_names = ", ".join(
+        str(pa.get("page_name") or pa.get("page_key") or "")
+        for pa in pages_audited
+        if pa.get("page_name") or pa.get("page_key")
+    )
+    fleet_links = ", ".join(
+        f"{pa.get('page_key')}: {pa.get('bio_link')}"
+        for pa in pages_audited
+        if pa.get("bio_link")
+    )
+    tier_ok = bool(audit["uses_150_bio_tier"] and not audit_warnings)
+
     c_rev = {
         "chip": f"${tot['sales_usd']:,.2f}",
         "level": "ok" if tot["sales_usd"] > 0 else "warn",
@@ -679,10 +738,14 @@ def build_block5_humanized(reg: dict[str, Any]) -> dict[str, Any]:
         "detail": f"Amazon Lens window: {reg['lens_window']} · {tot['lens_clicks']} attributed Lens clicks.",
     }
     c_150 = {
-        "chip": "150% Locked" if audit["uses_150_bio_tier"] else "Check link",
-        "level": "ok" if audit["uses_150_bio_tier"] else "warn",
-        "headline": f"{tot['bio150_share_pct']}% of sales routed through the 150% Bio commission tier.",
-        "detail": f"Active Sofía link: {audit['active_dm_c2dm_url']} (ASIN {audit['asin']} · 0 links in public comments).",
+        "chip": "150% Locked" if tier_ok else "Check link",
+        "level": "ok" if tier_ok else "warn",
+        "headline": (
+            f"Fleet 150% audit warning: {audit_warnings[0]}"
+            if audit_warnings
+            else f"{tot['bio150_share_pct']}% of sales routed through the 150% Bio commission tier across {len(pages_audited) or 1} active page(s)."
+        ),
+        "detail": f"Fleet 150% Bio links: {fleet_links or audit['active_dm_c2dm_url']} (ASIN {audit['asin']} · 0 links in public comments).",
     }
     c_geo = {
         "chip": f"{us_pct}% US" if us_pct is not None else "Sync API",
@@ -691,7 +754,7 @@ def build_block5_humanized(reg: dict[str, Any]) -> dict[str, Any]:
         "detail": f"Plan: {acc.get('plan', 'Paid')} ({'Unlimited clicks' if acc.get('unlimited') else 'Capped'}) · Synced: {reg['linktwin_synced_at']}.",
     }
     if health["total"] > 0:
-        h_ok = health["healthy"] == health["total"]
+        h_ok = health["healthy"] == health["total"] and audit.get("fleet_health_ok", True) is not False
         c_hlth = {
             "chip": f"{health['healthy']}/{health['total']} OK" if h_ok else "Link issue",
             "level": "ok" if h_ok else "fault",
@@ -706,18 +769,22 @@ def build_block5_humanized(reg: dict[str, Any]) -> dict[str, Any]:
             "detail": f"Tracks {tot['links_count']} Amazon Lens links + 1-tap 150% Bio sub-slug minting.",
         }
 
-    if health["total"] > 0 and health["healthy"] < health["total"]:
+    if (health["total"] > 0 and health["healthy"] < health["total"]) or audit.get("fleet_health_ok") is False:
         level, badge = "fault", "Broken deep-link detected"
         verdict = "One or more LinkTw.in deep-links failed live verification!"
         explain = "Inspect the Links Registry in Full Control before sending more traffic."
+    elif audit_warnings:
+        level, badge = "warn", "150% routing warning"
+        verdict = audit_warnings[0]
+        explain = "Align every active page's dm_link with its 150% bio_link and verify live 200 OK health."
     elif not reg["api_key_ready"]:
         level, badge = "warn", "LinkTw.in API key missing"
         verdict = f"${tot['sales_usd']:,.2f} Lens sales loaded — connect LinkTw.in API key for live phone clicks."
         explain = "Once provisioned, your S20 FE syncs live US clicks and mints 150% sub-slugs standalone."
     else:
         level, badge = "ok", "150% Bio Routing Active"
-        verdict = f"${tot['sales_usd']:,.2f} tracked · {us_pct if us_pct is not None else '—'}% US traffic · 150% Bio link active."
-        explain = f"Sofía DMs & C2DMs route cleanly through {audit['active_dm_c2dm_url']} with 0 links in public comments."
+        verdict = f"${tot['sales_usd']:,.2f} tracked · {us_pct if us_pct is not None else '—'}% US traffic · 150% Bio locked across {len(pages_audited) or 1} active page(s)."
+        explain = f"Fleet DMs & C2DMs ({active_names or 'all active pages'}) route cleanly through each page's 150% Bio link with 0 links in public comments."
 
     return {
         "level": level,

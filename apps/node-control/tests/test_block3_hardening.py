@@ -291,7 +291,7 @@ class TestBlock3Hardening(unittest.TestCase):
                 "page_name": "Doña Lupita Sin Filtro",
                 "asset_id": "1538148346050856",
                 "bio_link": "https://linktwin.co/zrpgtq",
-                "dm_link": "https://linktwin.co/dfmzia",
+                "dm_link": "https://linktwin.co/zrpgtq",
                 "enabled": True,
                 "mode": "crazy_lab",
                 "dm_paused": True,
@@ -301,7 +301,7 @@ class TestBlock3Hardening(unittest.TestCase):
 
         block3_closer._get_closer_cache("sofia")["leads"] = [{"buyer": "Ana Sofia", "needs_reply": True, "tier": "hot", "score": 90}]
         block3_closer._get_closer_cache("carlos")["leads"] = [{"buyer": "Luis Carlos", "needs_reply": True, "tier": "hot", "score": 88}]
-        block3_closer._get_closer_cache("lupita")["active_draft"] = {"header_lock_buyer": "Rosa Lupita", "draft_text": "Hola https://linktwin.co/dfmzia"}
+        block3_closer._get_closer_cache("lupita")["active_draft"] = {"header_lock_buyer": "Rosa Lupita", "draft_text": "Hola https://linktwin.co/zrpgtq"}
 
         st_sofia = block3_closer.collect_block3_status(page_key="sofia")
         st_carlos = block3_closer.collect_block3_status(page_key="carlos")
@@ -309,13 +309,14 @@ class TestBlock3Hardening(unittest.TestCase):
 
         self.assertEqual([l["buyer"] for l in st_sofia["leads"]], ["Ana Sofia"])
         self.assertEqual([l["buyer"] for l in st_carlos["leads"]], ["Luis Carlos"])
-        self.assertEqual(st_lupita["dm_link"], "https://linktwin.co/dfmzia")
+        self.assertEqual(st_lupita["dm_link"], "https://linktwin.co/zrpgtq")
         self.assertEqual(st_lupita["active_draft"]["header_lock_buyer"], "Rosa Lupita")
         self.assertIsNone(st_sofia["active_draft"])
         self.assertTrue(st_lupita["dm_paused"])
 
         # Per-page dm_paused skips sweep cleanly
-        with mock.patch.object(block3_closer, "_is_phone_busy_with_chrome_or_locked", return_value=(False, "")):
+        with mock.patch.object(block3_closer, "is_us_sleep_window", return_value=False), \
+             mock.patch.object(block3_closer, "_is_phone_busy_with_chrome_or_locked", return_value=(False, "")):
             sw = block3_closer.run_auto_closer_sweep(force=False, page_key="lupita")
         self.assertTrue(sw["skipped"])
         self.assertIn("paused", sw["reason"].lower())

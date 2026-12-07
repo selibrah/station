@@ -434,7 +434,7 @@ class TestEngagementLedgerAndRegistry(unittest.TestCase):
         self.assertEqual(by_pk["sofia"]["dm_link"], "https://linktw.in/lpsneg")
         self.assertEqual(by_pk["carlos"]["dm_link"], "https://linktwin.co/slgfhg")
         self.assertEqual(by_pk["lupita"]["bio_link"], "https://linktwin.co/zrpgtq")
-        self.assertEqual(by_pk["lupita"]["dm_link"], "https://linktwin.co/dfmzia")
+        self.assertEqual(by_pk["lupita"]["dm_link"], "https://linktwin.co/zrpgtq")
         self.assertFalse(by_pk["sofia"]["dm_paused"])
         self.assertFalse(by_pk["sofia"]["comments_paused"])
 

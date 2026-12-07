@@ -2028,7 +2028,7 @@ def build_block3_humanized(
     c_pace = {
         "chip": "Safe pace" if rates["allowed"] else "Cap reached",
         "level": "ok" if rates["allowed"] else "warn",
-        "headline": f"Sent {rates['hr_count']} / {rates['max_hr']} DMs this hour ({rates['day_count']} / {rates['max_day']} today).",
+        "headline": f"Sent {rates['day_count']} / {rates['max_day']} DMs today ({rates['hr_count']}/{rates['max_hr']} this hr).",
         "detail": f"Strict hourly and daily ceilings protect {pname}'s Page from Meta spam limits.",
     }
 
@@ -2067,7 +2067,7 @@ def build_block3_humanized(
     if not rates["allowed"]:
         level, badge = "warn", "Hourly/daily cap reached"
         verdict = "DM pace ceiling reached — resting safely until the next window."
-        explain = f"{pname} already sent {rates['hr_count']}/{rates['max_hr']} this hour ({rates['day_count']}/{rates['max_day']} today). Anti-ban limits are doing their job."
+        explain = f"{pname} already sent {rates['day_count']}/{rates['max_day']} today ({rates['hr_count']}/{rates['max_hr']} this hr). Anti-ban limits are doing their job."
         cta, cta_action = "Scan Inbox (read-only)", "scan_inbox"
     elif hot:
         level, badge = "warn", f"{len(hot)} hot buyers ready"

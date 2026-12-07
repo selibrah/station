@@ -395,19 +395,29 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
         cr_allowed = (ap_u["credits_24h"] + 24) <= ap_max_cr
 
     rate_gauges = [
-        {"name": "Direct Messenger DMs (hr)", "used": b3_fleet["hr_count"], "max": dm_sim_max, "value": f"{b3_fleet['hr_count']}/{dm_sim_max}/hr SIM · {b3_fleet['day_count']} fleet ({b3_rate['day_count']}/{b3_rate['max_day']} pg)", "allowed": bool(b3_fleet["allowed"] and b3_rate["allowed"])},
-        {"name": "Cold Comment-to-DM / C2DM (hr)", "used": c2_f["hr_count"], "max": c2_sim_max, "value": f"{c2_f['hr_count']}/{c2_sim_max}/hr SIM · {c2_f['day_count']} fleet ({c2['day_count']}/{c2['max_day']} pg)", "allowed": bool(c2_f["allowed"] and c2["allowed"])},
-        {"name": "Public 0-Link Comments (hr)", "used": pb_f["hr_count"], "max": pb_sim_max, "value": f"{pb_f['hr_count']}/{pb_sim_max}/hr SIM · {pb_f['day_count']} fleet ({pb['day_count']}/{pb['max_day']} pg)", "allowed": bool(pb_f["allowed"] and pb["allowed"])},
+        {"name": "Direct Messenger DMs (hr)", "used": b3_fleet["hr_count"], "max": dm_sim_max, "value": f"{b3_fleet['day_count']} today · {b3_fleet['hr_count']}/{dm_sim_max}/hr SIM", "allowed": bool(b3_fleet["allowed"])},
+        {"name": "Cold Comment-to-DM / C2DM (hr)", "used": c2_f["hr_count"], "max": c2_sim_max, "value": f"{c2_f['day_count']} today · {c2_f['hr_count']}/{c2_sim_max}/hr SIM", "allowed": bool(c2_f["allowed"])},
+        {"name": "Public 0-Link Comments (hr)", "used": pb_f["hr_count"], "max": pb_sim_max, "value": f"{pb_f['day_count']} today · {pb_f['hr_count']}/{pb_sim_max}/hr SIM", "allowed": bool(pb_f["allowed"])},
         {"name": "Reels Published (day)", "used": b7_rate["day_count"], "max": fleet_reels_max, "value": f"{b7_rate['day_count']}/{fleet_reels_max} Reels fleet", "allowed": b7_rate["allowed"]},
         {"name": "Autopilot Flow Credits (day)", "used": ap_u["credits_24h"], "max": ap_max_cr, "value": cr_value, "allowed": cr_allowed},
     ]
+
+    meta_cache = _read_json(block8_insights.META_CACHE_FILE, {})
+    meta_by_page = meta_cache.get("by_page") if isinstance(meta_cache.get("by_page"), dict) else {}
+    last_sync = _read_json(block8_insights.LAST_SYNC_FILE, {})
+    lens_accounts = last_sync.get("lens_accounts") if isinstance(last_sync.get("lens_accounts"), dict) else {}
 
     schedule_items = block7_publisher.load_schedule()
     per_page_quotas: list[dict[str, Any]] = []
     for pg in pages_registry.load_pages():
         pk = str(pg.get("page_key") or "sofia").strip().lower()
         aid = str(pg.get("asset_id") or "").strip()
-        eff = pages_registry.get_effective_page_limits(pk)
+        pm = meta_by_page.get(pk) or ({} if meta_by_page else (meta_cache if pk == "sofia" else {}))
+        la = lens_accounts.get(pk) if isinstance(lens_accounts.get(pk), dict) else {}
+        p_meta_views = int(pm.get("views") or 0)
+        p_lens_views = int(la.get("views_30d") or 0)
+        p_views = p_lens_views if (p_meta_views == 0 and p_lens_views > 0) else p_meta_views
+        eff = pages_registry.get_effective_page_limits(pk, views_total=p_views)
         pg_b7 = (b7_rate.get("by_page") or {}).get(pk) or {}
         reels_24h = int(pg_b7.get("day_count") or 0)
         sched_cnt = sum(
@@ -501,7 +511,7 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
     c_caps = {
         "chip": "All within cap" if all(g["allowed"] for g in rate_gauges) else "Cap resting",
         "level": "ok" if all(g["allowed"] for g in rate_gauges) else "warn",
-        "headline": f"DM {b3_fleet['hr_count']}/{dm_sim_max} SIM · C2DM {c2_f['hr_count']}/{c2_sim_max} SIM · Pub {pb_f['hr_count']}/{pb_sim_max} SIM · Reels {b7_rate['day_count']}/{fleet_reels_max}.",
+        "headline": f"24h Today: {b3_fleet['day_count']} DMs ({b3_fleet['hr_count']}/{dm_sim_max}/hr) · {c2_f['day_count']} C2DM ({c2_f['hr_count']}/{c2_sim_max}/hr) · {pb_f['day_count']} Pub ({pb_f['hr_count']}/{pb_sim_max}/hr) · {b7_rate['day_count']}/{fleet_reels_max} Reels.",
         "detail": "Per-page ROI limits + Shared-SIM SQLite ceilings prevent bursts across all active pages.",
     }
     c_hw = {

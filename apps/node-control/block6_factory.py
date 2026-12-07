@@ -92,6 +92,9 @@ AUTO_HIGHLIGHT_RE = re.compile(
 )
 
 _PROBE_CACHE: dict[str, dict[str, Any]] = {}
+_B6_CACHE_LOCK = threading.Lock()
+_B6_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+B6_CACHE_TTL_SEC = 5.0
 _JOB_LOCK = threading.Lock()
 _BUILD_JOB: dict[str, Any] = {
     "running": False,
@@ -111,6 +114,12 @@ _BUILD_JOB: dict[str, Any] = {
     "antidup_seed": "",
     "comment_bubble": None,
 }
+
+
+def invalidate_block6_cache() -> None:
+    with _B6_CACHE_LOCK:
+        _B6_CACHE["ts"] = 0.0
+        _B6_CACHE["data"] = None
 
 
 def check_toolchain() -> dict[str, Any]:
@@ -491,6 +500,7 @@ def archive_ready_reel(filename: str, reason: str = "") -> dict[str, Any]:
     tmp = log_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(entries[:200], indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(log_path)
+    invalidate_block6_cache()
     return {
         "ok": True,
         "archived": True,
@@ -656,6 +666,7 @@ def prune_storage_hygiene(
             _prune_file(p, download_age_days * 86400.0, check_ready=True)
 
     free_gb_after = round(shutil.disk_usage(probe_dir).free / (1024 ** 3), 2)
+    invalidate_block6_cache()
     return {
         "ok": True,
         "skipped": False,
@@ -1075,6 +1086,7 @@ def start_build_reel_job(
             "antidup_seed": "",
             "comment_bubble": comment_bubble,
         })
+    invalidate_block6_cache()
 
     def worker() -> None:
         def log(lvl: str, msg: str) -> None:
@@ -1246,6 +1258,7 @@ def start_build_reel_job(
                     "comment_bubble": cb_meta,
                 })
                 log("ok", f"Block 6 built 9:16 Reel {out_filename} ({final_info['duration_sec']}s, {final_info['size_mb']} MB, {qa['label']})")
+                invalidate_block6_cache()
         except Exception as e:
             _BUILD_JOB.update({
                 "running": False,
@@ -1254,6 +1267,7 @@ def start_build_reel_job(
                 "finished_at": time.time(),
                 "error": str(e)[:260],
             })
+            invalidate_block6_cache()
             log("fault", f"Block 6 build failed: {str(e)[:160]}")
 
     t = threading.Thread(target=worker, daemon=True, name="block6-video-factory")
@@ -1316,11 +1330,28 @@ def build_block6_humanized(tc: dict[str, Any], sources: dict[str, Any], reels: l
 
 
 def collect_block6_status() -> dict[str, Any]:
+    job = dict(_BUILD_JOB)
+    if not job.get("running"):
+        now_m = time.monotonic()
+        with _B6_CACHE_LOCK:
+            cached = _B6_CACHE.get("data")
+            if cached is not None and (now_m - float(_B6_CACHE.get("ts") or 0.0)) < B6_CACHE_TTL_SEC:
+                return dict(cached)
+    else:
+        invalidate_block6_cache()
+
     _load_studio_modules()
     tc = check_toolchain()
     sources = list_source_clips()
     reels = list_ready_reels()
     job = dict(_BUILD_JOB)
+    ready_by_page: dict[str, int] = {"sofia": 0, "carlos": 0, "lupita": 0}
+    unscheduled_ready_count = 0
+    for r in reels:
+        if str(r.get("status_badge") or "").upper() == "READY":
+            unscheduled_ready_count += 1
+            rpk = str(r.get("page_key") or "sofia").strip().lower()
+            ready_by_page[rpk] = ready_by_page.get(rpk, 0) + 1
     cloner_job = None
     get_cloner_fn = getattr(lipsync_cloner, "get_cloner_job", None) if lipsync_cloner is not None else None
     if callable(get_cloner_fn):
@@ -1328,13 +1359,15 @@ def collect_block6_status() -> dict[str, Any]:
             cloner_job = get_cloner_fn()
         except Exception:
             cloner_job = None
-    return {
+    res = {
         "ok": True,
         "block": 6,
         "timestamp": time.time(),
         "toolchain": tc,
         "sources": sources,
         "reels": reels,
+        "unscheduled_ready_count": unscheduled_ready_count,
+        "ready_by_page": ready_by_page,
         "archived_reels": list_archived_reels(15),
         "build_job": job,
         "broadcast_ready": bool(
@@ -1344,3 +1377,8 @@ def collect_block6_status() -> dict[str, Any]:
         "cloner_job": cloner_job,
         "humanized": build_block6_humanized(tc, sources, reels, job),
     }
+    if not job.get("running"):
+        with _B6_CACHE_LOCK:
+            _B6_CACHE["ts"] = time.monotonic()
+            _B6_CACHE["data"] = res
+    return dict(res)

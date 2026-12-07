@@ -329,6 +329,7 @@ class TestV281Fixes(unittest.TestCase):
         # Negative case: systemui + snapshot package != BRAVE_PKG remains warn/unfocused
         server._SYSTEMUI_SNAP_CACHE["ts"] = 0.0
         server._SYSTEMUI_SNAP_CACHE["pkg"] = ""
+        server.invalidate_runtime_cache()
 
         def fake_http_launcher(method, url, body=None, timeout=4.0):
             if url.endswith("/snapshot"):

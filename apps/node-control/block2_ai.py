@@ -905,42 +905,92 @@ def _ensure_flow_editor_ready(
     act_fn: Any = None,
     ledger_path: Path | str | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
-    """Verify Flow editor is ready (`Settings trigger`); auto-recover from 404 or project list."""
+    """Verify Flow editor is ready (`Settings trigger`/`Settings`/`Ajustes`); wait for hydration & recover cleanly."""
     snap = snap_fn or _phone_snap
     act = act_fn or _phone_act
     lp = Path(ledger_path) if ledger_path is not None else LEDGER_PATH
 
+    def _find_settings_ref(elements: list[dict[str, Any]]) -> str | None:
+        exact = next(("@" + str(e["ref"]) for e in elements if e.get("label") == "Settings trigger"), None)
+        if exact:
+            return exact
+        for e in elements:
+            lbl = str(e.get("label") or "").strip().lower()
+            if e.get("role") == "button" and lbl in ("settings", "ajustes", "settings trigger"):
+                return "@" + str(e["ref"])
+        return None
+
+    def _dismiss_banner(elements: list[dict[str, Any]]) -> bool:
+        for e in elements:
+            if e.get("role") != "button":
+                continue
+            lbl = str(e.get("label") or "").strip().lower()
+            if lbl in ("got it", "continue", "dismiss", "accept", "accept all", "entendido", "continuar", "aceptar"):
+                act({"action": "tap", "target": "@" + str(e["ref"])})
+                return True
+        return False
+
+    def _extract_url_low(elements: list[dict[str, Any]]) -> str:
+        return next(
+            (
+                str(e.get("label") or e.get("text") or e.get("value") or "").strip().lower()
+                for e in elements
+                if e.get("resource_id") == "url_bar"
+            ),
+            "",
+        )
+
+    def _needs_recovery(elements: list[dict[str, Any]], url_low: str) -> bool:
+        labels_low = " ".join(str(e.get("label") or "").lower() for e in elements)
+        return (
+            "project not found" in labels_low
+            or "back to projects" in labels_low
+            or "open project" in labels_low
+            or "flow.google.com/404" in url_low
+            or ("flow.google.com" in url_low and "/project/" not in url_low)
+        )
+
     s = snap()
     els = s.get("elements") or []
-    st_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Settings trigger"), None)
+    if _dismiss_banner(els):
+        time.sleep(1.0)
+        s = snap()
+        els = s.get("elements") or []
+    st_ref = _find_settings_ref(els)
     if st_ref:
         return st_ref, s
 
-    labels_low = " ".join(str(e.get("label") or "").lower() for e in els)
-    url_bar_val = next(
-        (
-            str(e.get("label") or e.get("text") or e.get("value") or "").strip()
-            for e in els
-            if e.get("resource_id") == "url_bar"
-        ),
-        "",
-    )
-    url_low = url_bar_val.lower()
-    needs_recovery = (
-        "project not found" in labels_low
-        or "back to projects" in labels_low
-        or "open project" in labels_low
-        or "flow.google.com/404" in url_low
-        or ("flow.google.com" in url_low and "/project/" not in url_low)
-    )
+    url_low = _extract_url_low(els)
+    needs_recovery = _needs_recovery(els, url_low)
     if not needs_recovery:
-        return None, s
+        # Chrome may still be hydrating flow.google.com/project/...; wait up to 2 x 3.0s
+        for _ in range(2):
+            time.sleep(3.0)
+            s = snap()
+            els = s.get("elements") or []
+            if _dismiss_banner(els):
+                time.sleep(1.0)
+                s = snap()
+                els = s.get("elements") or []
+            st_ref = _find_settings_ref(els)
+            if st_ref:
+                return st_ref, s
+            url_low = _extract_url_low(els)
+            needs_recovery = _needs_recovery(els, url_low)
+            if needs_recovery:
+                break
+        if not needs_recovery:
+            return None, s
 
     act({"action": "open_app", "package": CHROME_PKG, "url": "https://flow.google.com/"})
     time.sleep(4.5)
     s = snap()
     els = s.get("elements") or []
-    st_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Settings trigger"), None)
+    if _dismiss_banner(els):
+        time.sleep(1.0)
+        s = snap()
+        els = s.get("elements") or []
+    st_ref = _find_settings_ref(els)
     if not st_ref:
         open_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Open project"), None)
         if not open_ref:
@@ -954,7 +1004,11 @@ def _ensure_flow_editor_ready(
         time.sleep(4.5)
         s = snap()
         els = s.get("elements") or []
-        st_ref = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Settings trigger"), None)
+        if _dismiss_banner(els):
+            time.sleep(1.0)
+            s = snap()
+            els = s.get("elements") or []
+        st_ref = _find_settings_ref(els)
 
     if not st_ref:
         return None, s
@@ -1042,7 +1096,10 @@ def _flow_generate_worker(
 
         _set_flow_job(stage="Setting Video · Ingredients · 9:16 · 720p · x1 (24 credits)...")
         s_pre = _phone_snap()
-        st_ref = next(("@" + str(e["ref"]) for e in (s_pre.get("elements") or []) if e.get("label") == "Settings trigger"), st_ref)
+        st_ref = next(
+            ("@" + str(e["ref"]) for e in (s_pre.get("elements") or []) if e.get("label") == "Settings trigger" or (e.get("role") == "button" and str(e.get("label") or "").strip().lower() in ("settings", "ajustes"))),
+            st_ref,
+        )
         _phone_act({"action": "tap", "target": st_ref})
         time.sleep(0.9)
         s_set = _phone_snap()
@@ -1052,7 +1109,10 @@ def _flow_generate_worker(
             if ref:
                 _phone_act({"action": "tap", "target": ref})
                 time.sleep(0.35)
-        st_close = next(("@" + str(e["ref"]) for e in set_els if e.get("label") == "Settings trigger"), st_ref)
+        st_close = next(
+            ("@" + str(e["ref"]) for e in set_els if e.get("label") == "Settings trigger" or (e.get("role") == "button" and str(e.get("label") or "").strip().lower() in ("settings", "ajustes"))),
+            st_ref,
+        )
         _phone_act({"action": "tap", "target": st_close})
         time.sleep(0.8)
 

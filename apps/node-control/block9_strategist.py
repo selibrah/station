@@ -12,6 +12,7 @@ Runs 100% standalone on the Galaxy S20 FE. Combines:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -469,16 +470,51 @@ def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = No
     return brief
 
 
+def _page_views_total(page_key: str) -> int:
+    pk = (page_key or "sofia").strip().lower()
+    try:
+        meta_cache = _read_json(block8_insights.META_CACHE_FILE, {})
+        meta_by_page = meta_cache.get("by_page") if isinstance(meta_cache.get("by_page"), dict) else {}
+        pm = meta_by_page.get(pk) or ({} if meta_by_page else (meta_cache if pk == "sofia" else {}))
+        p_meta_views = int(pm.get("views") or 0)
+        if p_meta_views > 0:
+            return p_meta_views
+        last_sync = _read_json(block8_insights.LAST_SYNC_FILE, {})
+        lens_accounts = last_sync.get("lens_accounts") if isinstance(last_sync.get("lens_accounts"), dict) else {}
+        la = lens_accounts.get(pk) if isinstance(lens_accounts.get(pk), dict) else {}
+        return int(la.get("views_30d") or 0)
+    except Exception:
+        return 0
+
+
+def _pick_callout_badge(brief: dict[str, Any], pk: str) -> str:
+    txt = " ".join([
+        str(brief.get("title") or ""),
+        str(brief.get("arm_a_hook") or ""),
+        str(brief.get("isolated_variable") or ""),
+        str(brief.get("bottleneck") or ""),
+    ]).lower()
+    if any(k in txt for k in ("costco", "precio", "caro", "100", "pastilla")):
+        return "$100 Costco ❌ → 2 Gomitas ✅"
+    if any(k in txt for k in ("9pm", "9 pm", "noche", "antojo", "pan dulce", "cena")):
+        return "Antojo 9 PM ❌ → 0g Azúcar ✅"
+    if any(k in txt for k in ("azúcar", "azucar", "canela", "ceylan", "berberina")):
+        return "0g Azúcar · Berberina + Canela ✅"
+    if any(k in txt for k in ("amazon", "envío", "envio", "walmart")):
+        return "2 Gomitas · Amazon EE. UU. ✅"
+    return "0g Azúcar · Berberina + Canela ✅"
+
+
 def _get_effective_page_limits(page_key: str) -> dict[str, Any]:
     pk = (page_key or "sofia").strip().lower()
     fn = getattr(pages_registry, "get_effective_page_limits", None)
     if callable(fn):
         try:
-            res = fn(pk)
+            res = fn(pk, views_total=_page_views_total(pk))
             if isinstance(res, dict) and "daily_reel_cap" in res:
                 return res
-        except Exception:
-            pass
+        except Exception as e:
+            logging.warning("block9 _get_effective_page_limits(%s) error: %s", pk, e)
     pg = pages_registry.get_page(pk)
     default_cap = 4 if pk == "sofia" else (3 if pk == "carlos" else 2)
     return {
@@ -692,8 +728,8 @@ def _count_page_published_24h(now_ts: float | None = None) -> dict[str, int]:
                     counts[pk] = counts.get(pk, 0) + 1
         finally:
             conn.close()
-    except Exception:
-        pass
+    except Exception as e:
+        logging.warning("block9 _count_page_published_24h failed: %s", e)
     return counts
 
 
@@ -709,8 +745,8 @@ def _count_page_scheduled_next_24h(now_ts: float | None = None) -> dict[str, int
                 pk = str(it.get("page_key") or "").strip().lower() or pages_registry.infer_page_key_from_filename(str(it.get("filename") or ""))
                 if pk:
                     counts[pk] = counts.get(pk, 0) + 1
-    except Exception:
-        pass
+    except Exception as e:
+        logging.warning("block9 _count_page_scheduled_next_24h failed: %s", e)
     return counts
 
 
@@ -719,20 +755,32 @@ def _next_autopilot_page(page_key: str = "") -> dict[str, Any]:
         return pages_registry.get_page(page_key)
     active_pages = pages_registry.get_active_pages()
     now_ts = time.time()
+    usage = get_autopilot_today_usage(now=now_ts)
+    by_page_usage = usage.get("by_page") or {}
     pub_24h = _count_page_published_24h(now_ts)
     sched_24h = _count_page_scheduled_next_24h(now_ts)
-    ranked: list[tuple[tuple[int, int, int, int], dict[str, Any]]] = []
+    uncapped_ranked: list[tuple[tuple[int, int, int, int], dict[str, Any]]] = []
+    capped_ranked: list[tuple[tuple[int, int, int, int], dict[str, Any]]] = []
     for idx, pg in enumerate(active_pages):
         pk = str(pg.get("page_key") or "sofia").strip().lower()
         eff_cap = int(_get_effective_page_limits(pk).get("daily_reel_cap") or pg.get("daily_reel_cap") or 2)
+        built_24h = int((by_page_usage.get(pk) or {}).get("reels_24h") or 0)
         sc = int(sched_24h.get(pk, 0))
         pb = int(pub_24h.get(pk, 0))
-        gap = eff_cap - (pb + sc)
+        gap = eff_cap - max(built_24h, pb + sc)
         # Largest remaining gap first; break ties by pages with 0 scheduled Reels first so Lupita/Carlos never starve
         sort_key = (-gap, 0 if sc == 0 else 1, sc, idx)
-        ranked.append((sort_key, pg))
-    ranked.sort(key=lambda pair: pair[0])
-    return ranked[0][1] if ranked else pages_registry.get_page("sofia")
+        if built_24h >= eff_cap:
+            capped_ranked.append((sort_key, pg))
+        else:
+            uncapped_ranked.append((sort_key, pg))
+    if uncapped_ranked:
+        uncapped_ranked.sort(key=lambda pair: pair[0])
+        return uncapped_ranked[0][1]
+    if capped_ranked:
+        capped_ranked.sort(key=lambda pair: pair[0])
+        return capped_ranked[0][1]
+    return pages_registry.get_page("sofia")
 
 
 def _next_slot_for_page(page_key: str) -> dict[str, Any] | None:
@@ -926,23 +974,38 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             cap_res = block7_publisher.draft_reel_caption_ai(ready_pick["name"], angle="Smart Ready-First", page_key=pk)
             caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else f"Descubre la rutina diaria con Rootation. Mira el enlace en mi bio #ad #Bienestar #Berberina"
             sched_label = "ready_to_post/ (Ready Only)"
+            sched_err = ""
             if cfg["auto_publish_mode"] == "schedule_prime" and open_slot:
                 sch = block7_publisher.enqueue_scheduled_reel(ready_pick["name"], caption, open_slot["ts"], page_key=pk)
                 if sch.get("ok"):
                     sched_label = open_slot["label"]
                     _AP_STATE["last_scheduled_for"] = sched_label
+                else:
+                    sched_err = str(sch.get("error") or "Schedule enqueue failed")[:180]
             _AP_STATE["last_output_file"] = ready_pick["name"]
-            emit(
-                "ok",
-                "completed",
-                f"Smart Ready-First COMPLETE ({pg_name}, 0 cr): Scheduled {ready_pick['name']} -> {sched_label}",
-                credits_used=0,
-                reel_built=True,
-                file_name=ready_pick["name"],
-                scheduled_for=sched_label,
-                page_key=pk,
-            )
-            return {"ok": True, "mode": "smart_ready_first", "credits_used": 0, "page_key": pk, "file": ready_pick["name"], "scheduled_for": sched_label}
+            if sched_err:
+                emit(
+                    "warn",
+                    "schedule_failed",
+                    f"Smart Ready-First ({pg_name}): {ready_pick['name']} ready, schedule failed: {sched_err}",
+                    credits_used=0,
+                    reel_built=True,
+                    file_name=ready_pick["name"],
+                    scheduled_for=sched_label,
+                    page_key=pk,
+                )
+            else:
+                emit(
+                    "ok",
+                    "completed",
+                    f"Smart Ready-First COMPLETE ({pg_name}, 0 cr): Scheduled {ready_pick['name']} -> {sched_label}",
+                    credits_used=0,
+                    reel_built=True,
+                    file_name=ready_pick["name"],
+                    scheduled_for=sched_label,
+                    page_key=pk,
+                )
+            return {"ok": not bool(sched_err), "mode": "smart_ready_first", "credits_used": 0, "page_key": pk, "file": ready_pick["name"], "scheduled_for": sched_label, **({"error": sched_err} if sched_err else {})}
 
         if not dry_run:
             ok_cap, cap_reason = can_run_autopilot_now(cfg, usage, ledger, page_key=pk, page_effective_cap=pg_limits["daily_reel_cap"])
@@ -1086,7 +1149,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             broadcast_mode=True,
             comment_author=c_author,
             comment_question=c_question,
-            callout_badge="2 Gomitas · 0g Azúcar · Amazon EE. UU.",
+            callout_badge=_pick_callout_badge(brief, pk),
             enable_karaoke=True,
             enable_face_safe=True,
             enable_dynamic_zoom=True,
@@ -1130,23 +1193,37 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
 
         # Stage 5: Schedule for next staggered US Prime Time (or leave ready_only)
         sched_label = "ready_to_post/ (Ready Only)"
+        sched_err = ""
         if cfg["auto_publish_mode"] == "schedule_prime" and open_slot:
             sch = block7_publisher.enqueue_scheduled_reel(final_file, caption, open_slot["ts"], page_key=pk)
             if sch.get("ok"):
                 sched_label = open_slot["label"]
                 _AP_STATE["last_scheduled_for"] = sched_label
+            else:
+                sched_err = str(sch.get("error") or "Schedule enqueue failed")[:180]
 
-        emit(
-            "ok",
-            "completed",
-            f"Autopilot COMPLETE ({pg_name}, Best-of-{len(candidates)}): {final_file} ({winner['score']}/100 QA) -> {sched_label}",
-            reel_built=True,
-            file_name=final_file,
-            scheduled_for=sched_label,
-            page_key=pk,
-        )
+        if sched_err:
+            emit(
+                "warn",
+                "schedule_failed",
+                f"Autopilot built {final_file} ({pg_name}), but schedule failed: {sched_err}",
+                reel_built=True,
+                file_name=final_file,
+                scheduled_for=sched_label,
+                page_key=pk,
+            )
+        else:
+            emit(
+                "ok",
+                "completed",
+                f"Autopilot COMPLETE ({pg_name}, Best-of-{len(candidates)}): {final_file} ({winner['score']}/100 QA) -> {sched_label}",
+                reel_built=True,
+                file_name=final_file,
+                scheduled_for=sched_label,
+                page_key=pk,
+            )
         return {
-            "ok": True,
+            "ok": not bool(sched_err),
             "mode": "tournament",
             "page_key": pk,
             "file": final_file,
@@ -1155,6 +1232,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             "winner_score": winner["score"],
             "takes_count": len(candidates),
             "credits_used": credits_spent_cycle,
+            **({"error": sched_err} if sched_err else {}),
         }
     except Exception as e:
         msg = str(e)[:220]

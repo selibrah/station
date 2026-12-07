@@ -1071,25 +1071,31 @@ def record_scan_items(
 
 
 def sweep_stale_sending_on_boot(
-    max_age_sec: float = 120.0,
+    max_age_sec: float = 0.0,
     db_path: Path | None = None,
 ) -> int:
     """Convert any stale 'sending' rows into fail-closed 'unconfirmed_locked'."""
     now = time.time()
-    cutoff = now - max(0.0, float(max_age_sec))
+    age = float(max_age_sec)
     rsn = "Interrupted mid-send before confirmation — locked fail-closed"
     with _LEDGER_LOCK:
         conn = init_ledger_db(db_path)
         try:
             with _immediate_tx(conn):
-                stale_rows = conn.execute(
-                    """
-                    SELECT id FROM engagement_items
-                    WHERE status = 'sending'
-                      AND COALESCE(NULLIF(last_attempt_ts, 0), updated_ts) <= ?
-                    """,
-                    (cutoff,),
-                ).fetchall()
+                if age <= 0.0:
+                    stale_rows = conn.execute(
+                        "SELECT id FROM engagement_items WHERE status = 'sending'"
+                    ).fetchall()
+                else:
+                    cutoff = now - age
+                    stale_rows = conn.execute(
+                        """
+                        SELECT id FROM engagement_items
+                        WHERE status = 'sending'
+                          AND COALESCE(NULLIF(last_attempt_ts, 0), updated_ts) <= ?
+                        """,
+                        (cutoff,),
+                    ).fetchall()
                 if not stale_rows:
                     return 0
                 stale_ids = [int(r["id"]) for r in stale_rows]

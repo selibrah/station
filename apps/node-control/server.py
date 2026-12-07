@@ -62,7 +62,7 @@ try:
 except ImportError:
     lipsync_cloner = None  # type: ignore[assignment]
 
-APP_VERSION = "3.0.0-broadcast-studio"
+APP_VERSION = "3.1.0-ux-sync-perfection"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -107,6 +107,9 @@ BOOT_DESCRIPTIONS = {
 }
 
 _STATE_LOCK = threading.Lock()
+_RUNTIME_CACHE_LOCK = threading.Lock()
+_RUNTIME_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+RUNTIME_CACHE_TTL_SEC = 5.0
 _TRANSLATE_LOCK = threading.Lock()
 TRANSLATE_CACHE_MAX = 400
 _BATTERY_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
@@ -196,15 +199,27 @@ def _hash_passphrase(passphrase: str, salt_hex: str) -> str:
     return dk.hex()
 
 
+def invalidate_runtime_cache() -> None:
+    with _RUNTIME_CACHE_LOCK:
+        _RUNTIME_CACHE["ts"] = 0.0
+        _RUNTIME_CACHE["data"] = None
+
+
 def ensure_auth_config() -> dict[str, str]:
     """Initialize or load PBKDF2 passphrase hash + HMAC session secret (chmod 600)."""
     ensure_data_dir()
     env_pass = os.environ.get("NODE_CONTROL_PASS", "").strip()
-    if AUTH_FILE.exists() and not env_pass:
+    if AUTH_FILE.exists():
         try:
             raw = json.loads(AUTH_FILE.read_text(encoding="utf-8"))
-            if all(k in raw for k in ("salt", "pass_hash", "hmac_secret")):
-                return raw
+            if (
+                isinstance(raw, dict)
+                and all(isinstance(raw.get(k), str) and raw.get(k) for k in ("salt", "pass_hash", "hmac_secret"))
+            ):
+                if not env_pass:
+                    return raw
+                if hmac.compare_digest(_hash_passphrase(env_pass, raw["salt"]), raw["pass_hash"]):
+                    return raw
         except Exception:
             pass
 
@@ -297,6 +312,7 @@ def save_guards(guards: dict[str, bool]) -> dict[str, bool]:
     tmp = CONFIG_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     tmp.replace(CONFIG_FILE)
+    invalidate_runtime_cache()
     return clean
 
 
@@ -322,6 +338,7 @@ def append_event(level: str, message: str) -> dict[str, Any]:
         block12_chronicle.record_legacy_event(ev["level"], ev["message"])
     except Exception:
         pass
+    invalidate_runtime_cache()
     return ev
 
 
@@ -346,6 +363,7 @@ def clear_events() -> None:
     ensure_data_dir()
     with _STATE_LOCK:
         EVENTS_FILE.write_text("", encoding="utf-8")
+    invalidate_runtime_cache()
     append_event("ok", "Runtime event log cleared")
 
 
@@ -1010,8 +1028,16 @@ def build_humanized_summary(
     }
 
 
-def collect_runtime_snapshot(force_sensors: bool = False) -> dict[str, Any]:
-    battery = read_battery(force=force_sensors)
+def collect_runtime_snapshot(force: bool = False, force_sensors: bool = False) -> dict[str, Any]:
+    bypass = bool(force or force_sensors)
+    if not bypass:
+        now_m = time.monotonic()
+        with _RUNTIME_CACHE_LOCK:
+            cached = _RUNTIME_CACHE.get("data")
+            if cached is not None and (now_m - float(_RUNTIME_CACHE.get("ts") or 0.0)) < RUNTIME_CACHE_TTL_SEC:
+                return dict(cached)
+
+    battery = read_battery(force=bypass)
     ram = read_memory_info()
     uptime_sec, load_1m = read_uptime_and_load()
     services, meta = probe_all_services()
@@ -1020,7 +1046,7 @@ def collect_runtime_snapshot(force_sensors: bool = False) -> dict[str, Any]:
     humanized = build_humanized_summary(battery, ram, uptime_sec, services, boot_scripts, meta)
 
     ps_info = meta["ps_info"]
-    return {
+    snap = {
         "ok": True,
         "version": APP_VERSION,
         "timestamp": time.time(),
@@ -1068,6 +1094,10 @@ def collect_runtime_snapshot(force_sensors: bool = False) -> dict[str, Any]:
         "humanized": humanized,
         "events": read_events(50),
     }
+    with _RUNTIME_CACHE_LOCK:
+        _RUNTIME_CACHE["ts"] = time.monotonic()
+        _RUNTIME_CACHE["data"] = snap
+    return dict(snap)
 
 
 def action_focus_brave() -> dict[str, Any]:
@@ -1420,6 +1450,22 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self._send_file(STATIC_DIR / "index.html")
             return
+        if path == "/favicon.ico":
+            svg = (
+                b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+                b'<rect width="32" height="32" rx="8" fill="#0B1120"/>'
+                b'<circle cx="16" cy="16" r="9" fill="none" stroke="#22D3EE" stroke-width="3"/>'
+                b'<circle cx="16" cy="16" r="3.5" fill="#22D3EE"/>'
+                b'</svg>'
+            )
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(svg)))
+            self.end_headers()
+            self.wfile.write(svg)
+            return
         if path.startswith("/static/"):
             rel = path[len("/static/"):]
             static_root = STATIC_DIR.resolve()
@@ -1452,8 +1498,8 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/runtime":
             if not self._require_auth():
                 return
-            force = "force=1" in query
-            self._send_json(HTTPStatus.OK, collect_runtime_snapshot(force_sensors=force))
+            force = "force=1" in query or "force=true" in query
+            self._send_json(HTTPStatus.OK, collect_runtime_snapshot(force=force))
             return
         if path == "/api/v1/block2/status":
             if not self._require_auth():
@@ -1724,6 +1770,8 @@ class NodeControlHandler(BaseHTTPRequestHandler):
 
         if not self._require_auth():
             return
+        if path != "/api/v1/translate":
+            invalidate_runtime_cache()
 
         if path == "/api/v1/actions/focus-brave":
             res = action_focus_brave()
@@ -1735,7 +1783,8 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/actions/snapshot-preview":
             res = action_snapshot_preview()
-            self._send_json(HTTPStatus.OK, {"result": res, "runtime": collect_runtime_snapshot(force_sensors=False)})
+            invalidate_runtime_cache()
+            self._send_json(HTTPStatus.OK, {"result": res, "runtime": collect_runtime_snapshot(force=False)})
             return
         if path == "/api/v1/actions/verify-boot":
             scripts = inspect_boot_scripts()
@@ -2518,6 +2567,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         path, _ = self._norm_path()
         if not self._require_auth():
             return
+        invalidate_runtime_cache()
         if path == "/api/v1/guards":
             body = self._read_json_body()
             current = load_guards()
@@ -2577,6 +2627,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         path, _ = self._norm_path()
         if not self._require_auth():
             return
+        invalidate_runtime_cache()
         if path == "/api/v1/events":
             clear_events()
             self._send_json(HTTPStatus.OK, {"ok": True, "events": read_events(50)})
@@ -2593,16 +2644,22 @@ def main() -> None:
         apply_wake_lock(True)
     try:
         block12_chronicle.ensure_initial_backfill()
-    except Exception:
-        pass
+    except Exception as e:
+        append_event("fault", f"Boot chronicle backfill failed: {str(e)[:160]}")
     try:
         _sweep_boot = getattr(engagement_ledger, "sweep_stale_sending_on_boot", None) if engagement_ledger is not None else None
         if callable(_sweep_boot):
-            swept = _sweep_boot()
+            swept = _sweep_boot(max_age_sec=0.0)
             if swept:
                 append_event("warn", f"Boot sweep locked {swept} stale mid-send item(s) as unconfirmed_locked")
-    except Exception:
-        pass
+    except Exception as e:
+        append_event("fault", f"Boot engagement sweep failed: {str(e)[:160]}")
+    try:
+        recovered = block7_publisher.recover_stale_publishing(max_age_sec=0.0)
+        if recovered:
+            append_event("warn", f"Boot recovery reset {recovered} stale publishing Reel(s) to scheduled")
+    except Exception as e:
+        append_event("fault", f"Boot publisher recovery failed: {str(e)[:160]}")
     append_event("ok", f"Station Node Control {APP_VERSION} started on :{PORT} (24/7 standalone mode)")
 
     if os.environ.get("NODE_CONTROL_DISABLE_WATCHDOG") != "1":

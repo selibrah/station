@@ -243,7 +243,7 @@
               </label>
             </div>
 
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:10px">
               <div>
                 <label class="field-label" for="b0-tun-mode">Tunnel Mode</label>
                 <select id="b0-tun-mode" class="field-select" style="width:100%">
@@ -281,7 +281,7 @@
 
             <div>
               <div class="field-label" style="margin-bottom:6px">Phone 4G Setup Guide (Android Hotspot / Proxy)</div>
-              <div id="b0-phone-guides" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px"></div>
+              <div id="b0-phone-guides" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:10px"></div>
             </div>
           </div>
         </section>
@@ -432,6 +432,8 @@
           </div>
         </section>
 
+        <div id="b1-fleet-strip" class="fleet-snapshot-strip"></div>
+
         <details class="block-explainer">
           <summary>What does this screen do? · Plain guide</summary>
           <div class="block-explainer-body">
@@ -541,7 +543,7 @@
 
             <div class="hero-actions">
               <button type="button" class="btn btn-primary" id="btn-focus-brave">Wake &amp; focus Brave</button>
-              <button type="button" class="btn" id="btn-open-inbox">Open Sofía Inbox</button>
+              <button type="button" class="btn" id="btn-open-inbox">Open Active Inbox</button>
               <button type="button" class="btn" id="btn-snapshot">Snapshot check</button>
               <button type="button" class="btn" id="btn-auto-heal">Run Auto-Heal</button>
               <button type="button" class="btn" id="btn-test-boot">Verify boot scripts</button>
@@ -923,6 +925,7 @@
                     <h2 id="b2-linter-heading">Flow Pre-Flight Prompt Linter (0 credits)</h2>
                     <span class="panel-sub">Checks 19-word pacing, anti-AI-sheen &amp; safe zone before spending 24 cr</span>
                   </div>
+                  <span id="b2-product-lock-badge" class="state-chip">—</span>
                 </div>
                 <div class="tool-body">
                   <div class="field-row" style="gap:10px;flex-wrap:wrap">
@@ -1251,7 +1254,7 @@
           <section class="panel">
             <div class="panel-head">
               <div>
-                <h2>24/7 Safe Auto-Closer &amp; Controls (Sofía Bienestar)</h2>
+                <h2 id="b3-auto-heading">24/7 Autonomous DM Closer (Multi-Page Fleet)</h2>
                 <span class="panel-sub" id="b3-auto-status-line">Zero Meta API · Real Android Brave · Verified Send Delivery</span>
               </div>
               <label class="inline-switch">
@@ -1655,7 +1658,7 @@
                 <span class="state-chip" id="b4-pk-c2dm-chip">...</span>
               </div>
               <p class="peek-card-human" id="b4-pk-c2dm-human">Checking hourly C2DM count...</p>
-              <p class="peek-card-why" id="b4-pk-c2dm-why">Hard SQLite ceiling of 6/hr and 60/day protects Sofía's page.</p>
+              <p class="peek-card-why" id="b4-pk-c2dm-why">Strict per-page &amp; shared-SIM limits protect every Page from Meta spam flags.</p>
             </article>
 
             <article class="peek-card">
@@ -1806,7 +1809,7 @@
               </div>
               <div class="vital-reading" id="b4-v-guard-val">0 URLs</div>
               <div class="meter-track"><div class="meter-fill" id="b4-v-guard-bar" style="width: 100%"></div></div>
-              <div class="vital-sub" id="b4-v-guard-sub">Modal recipient lock + asset_id=1538603465993151</div>
+              <div class="vital-sub" id="b4-v-guard-sub">Verified Meta Page Lock</div>
             </article>
           </section>
 
@@ -2032,7 +2035,7 @@
                 <span class="state-chip" id="b5-pk-tier150-chip">...</span>
               </div>
               <p class="peek-card-human" id="b5-pk-tier150-human">Auditing Sofía's active link...</p>
-              <p class="peek-card-why" id="b5-pk-tier150-why">Ensures DMs &amp; C2DMs route via the 150% Bio link while comments stay 0-link.</p>
+              <p class="peek-card-why" id="b5-pk-tier150-why">Every active Page routes buyers through isolated 150% Bio-tier Amazon links.</p>
             </article>
 
             <article class="peek-card">
@@ -2124,7 +2127,7 @@
                 </div>
                 <label class="field-label" for="b5-mint-label">Campaign / Reel label (for your own tracking)</label>
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <input id="b5-mint-label" type="text" class="auth-input" style="flex:1;min-width:180px;font-family:var(--font-sans)" placeholder="e.g. reel-cena-azucar-01">
+                  <input id="b5-mint-label" type="text" class="auth-input" style="flex:1;min-width:min(180px,100%);font-family:var(--font-sans)" placeholder="e.g. reel-cena-azucar-01">
                   <button type="button" class="btn btn-primary" id="b5-btn-mint">Mint 150% Sub-Slug</button>
                 </div>
                 <div id="b5-subslugs-list" class="dna-obj-list"></div>
@@ -2184,6 +2187,7 @@
 
       <!-- BLOCK 6 CONTAINER: ON-PHONE 9:16 REELS VIDEO FACTORY & CAPTIONS -->
       <div id="block-6-view" hidden>
+        <div id="b6-persona-counts" class="persona-count-strip"></div>
         <!-- BLOCK 6: EASY PEEK -->
         <div id="panel-b6-peek" class="peek-wrap">
           <section class="peek-hero" id="b6-peek-hero">
@@ -2339,7 +2343,7 @@
                 <select id="b6-hook-select" class="field-select" style="width:100%"></select>
 
                 <div class="field-row" style="flex-wrap:wrap">
-                  <div style="flex:1;min-width:190px">
+                  <div style="flex:1;min-width:min(190px,100%)">
                     <label class="field-label" for="b6-broll-select">2. Optional 4K Jar B-roll Showcase</label>
                     <select id="b6-broll-select" class="field-select" style="width:100%"></select>
                   </div>
@@ -2391,11 +2395,11 @@
                     </label>
                   </div>
                   <div class="field-row" style="flex-wrap:wrap">
-                    <div style="flex:1;min-width:150px">
+                    <div style="flex:1;min-width:min(150px,100%)">
                       <label class="field-label" for="b6-opt-bubble-author">Comment-Bubble Author</label>
                       <input id="b6-opt-bubble-author" type="text" class="auth-input" style="font-family:var(--font-sans)" placeholder="e.g. María G.">
                     </div>
-                    <div style="flex:2;min-width:210px">
+                    <div style="flex:2;min-width:min(210px,100%)">
                       <label class="field-label" for="b6-opt-bubble-q">Comment-Bubble Question</label>
                       <div class="b6-bubble-q-row">
                         <input id="b6-opt-bubble-q" type="text" class="auth-input" style="font-family:var(--font-sans);flex:1" placeholder="e.g. ¿En Costco cuestan $100?">
@@ -2619,6 +2623,7 @@
 
         <!-- BLOCK 7: FULL CONTROL & QUICK FIX -->
         <div id="panel-b7-control" class="control-wrap" hidden>
+          <div id="b7-page-caps-strip" class="persona-count-strip"></div>
           <!-- 4 Calibrated Vitals -->
           <section class="vitals-grid" aria-label="Reels Publisher vitals">
             <article class="vital-box">
@@ -2656,7 +2661,7 @@
                 <span class="vital-name">Page-Lock &amp; Compliance</span>
                 <span class="state-chip ok">Locked</span>
               </div>
-              <div class="vital-reading" style="font-size:18px" id="b7-v-page-val">Sofía Bienestar</div>
+              <div class="vital-reading" style="font-size:18px" id="b7-v-page-val">Active Page Lock</div>
               <div class="meter-track"><div class="meter-fill" style="width: 100%"></div></div>
               <div class="vital-sub">#ad + 0-Link caption + AI Label ON</div>
             </article>
@@ -2703,7 +2708,7 @@
                 <div style="border-top:1px solid var(--border-hairline);padding-top:12px;margin-top:4px;display:flex;flex-direction:column;gap:8px">
                   <label class="field-label" for="b7-slot-select" style="margin:0">3. Or Schedule for US Prime Time (Auto-Publishes Hands-Free)</label>
                   <div style="display:flex;gap:8px;flex-wrap:wrap">
-                    <select id="b7-slot-select" class="field-select" style="flex:1;min-width:200px"></select>
+                    <select id="b7-slot-select" class="field-select" style="flex:1;min-width:min(200px,100%)"></select>
                     <button type="button" class="btn btn-primary btn-sm" id="b7-btn-schedule">Schedule Reel</button>
                   </div>
                 </div>
@@ -2832,6 +2837,7 @@
               <button type="button" class="btn btn-sm" id="b8-peek-open-matrix">Full Matrix</button>
             </div>
             <div class="tool-body">
+              <div id="b8-peek-scope-bar" class="attr-scope-tabs" role="tablist"></div>
               <div class="attr-share-stack" id="b8-peek-share-bars"></div>
               <div class="attr-peek-pills" id="b8-peek-account-pills"></div>
             </div>
@@ -3428,6 +3434,20 @@
               </table>
             </div>
           </section>
+
+          <!-- Best-of-3 Tournament QA Log -->
+          <section class="panel" aria-labelledby="b9-tournament-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b9-tournament-heading">Best-of-3 Tournament QA Log</h2>
+                <span class="panel-sub">Visual/audio tournament picks and Sentinel pass/fail notes</span>
+              </div>
+              <span class="state-chip bestof3">Best-of-3</span>
+            </div>
+            <div class="tool-body">
+              <div id="b9-tournament-list" class="log-list"></div>
+            </div>
+          </section>
         </div>
       </div><!-- /block-9-view -->
 
@@ -3565,6 +3585,10 @@
               <span class="state-chip ok" id="b10-audit-chip">—</span>
             </div>
             <div class="tool-body">
+              <div class="storage-prune-bar">
+                <span id="b10-storage-line">Checking storage...</span>
+                <button type="button" class="btn btn-sm" id="b10-btn-prune-storage">Prune Stale Storage</button>
+              </div>
               <div class="dna-obj-list" id="b10-audit-checks"></div>
             </div>
           </section>
@@ -3632,8 +3656,8 @@
 
             <article class="peek-card">
               <div class="peek-card-top">
-                <span class="peek-card-title">11-Block Standalone OS</span>
-                <span class="state-chip ok" id="b11-pk-scale-chip">11 / 11 Complete</span>
+                <span class="peek-card-title">13-Block Standalone OS</span>
+                <span class="state-chip ok" id="b11-pk-scale-chip">13 / 13 Complete</span>
               </div>
               <p class="peek-card-human" id="b11-pk-scale-human">All 11 Rootation Phone Node Control blocks are LIVE &amp; verified!</p>
               <p class="peek-card-why" id="b11-pk-scale-why">Scale to Phone #2 (Carlos), Phone #3 (Maya), or Phone #4 (Mateo) anytime.</p>
@@ -3875,6 +3899,7 @@
                 <span class="panel-sub" id="b12-story-sub">Clean summary of important events, actions, revenue jumps &amp; self-heals</span>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm" id="b12-peek-action-only">Action Needed Only</button>
                 <button type="button" class="btn btn-sm" id="b12-story-win-24h">Today (24h)</button>
                 <button type="button" class="btn btn-sm btn-primary" id="b12-story-win-7d">This Week (7d)</button>
               </div>
@@ -3955,7 +3980,7 @@
                   <option value="warn+">Warnings &amp; Errors Only</option>
                 </select>
               </div>
-              <div style="flex:1;min-width:160px">
+              <div style="flex:1;min-width:min(160px,100%)">
                 <label class="field-label" for="b12-f-search">Search</label>
                 <input id="b12-f-search" type="search" class="auth-input" style="font-family:var(--font-sans);margin:0" placeholder="Buyer, error code, service...">
               </div>

@@ -221,7 +221,7 @@ def _load_published_rows() -> list[dict[str, Any]]:
         try:
             rows = conn.execute(
                 "SELECT ts, asset_id, page_name, filename, caption, mode, ai_label_set "
-                "FROM published_reels ORDER BY ts DESC LIMIT 200"
+                "FROM published_reels ORDER BY ts DESC"
             ).fetchall()
         finally:
             conn.close()
@@ -249,13 +249,24 @@ def _build_profile_health(
     bio_link: str,
     bio_slug: str,
     bio_clicks: int,
+    bio_health_ok: bool | None = None,
+    bio_health_error: str = "",
     persona_path: Path | None,
     cta_master_path: Path | None,
     jar_path: Path | None,
 ) -> dict[str, Any]:
     id_ok = bool(_ID_RE.fullmatch(asset_id) or _ID_RE.fullmatch(page_id))
     id_display = page_id or asset_id
-    bio_ok = bool(bio_link.startswith(("http://", "https://")) and bio_slug)
+    bio_url_ok = bool(bio_link.startswith(("http://", "https://")) and bio_slug)
+    bio_ok = bool(bio_url_ok and (bio_health_ok is not False))
+    if not bio_url_ok:
+        bio_detail = "150% Bio Link not set"
+    elif bio_health_ok is False:
+        bio_detail = f"{bio_link} FAILED live health ({bio_health_error or 'unreachable'})"
+    elif bio_health_ok is True:
+        bio_detail = f"{bio_link} · {bio_clicks} clicks · Live OK"
+    else:
+        bio_detail = f"{bio_link} · {bio_clicks} clicks"
 
     checks = [
         {
@@ -266,7 +277,7 @@ def _build_profile_health(
         {
             "name": "150% Bio Link",
             "ok": bio_ok,
-            "detail": f"{bio_link} · {bio_clicks} clicks" if bio_ok else "150% Bio Link not set",
+            "detail": bio_detail,
         },
         {
             "name": "Persona Ref",
@@ -326,6 +337,10 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
     last_sync = block5_links._read_json(block5_links.LAST_SYNC_FILE, {})
     lens_earnings = last_sync.get("lens_earnings") if isinstance(last_sync.get("lens_earnings"), dict) else {}
     lens_accounts = last_sync.get("lens_accounts") if isinstance(last_sync.get("lens_accounts"), dict) else {}
+    ownership_raw = block5_links._read_json(block5_links.OWNERSHIP_FILE, {})
+    own_links = (ownership_raw.get("links") if isinstance(ownership_raw, dict) else None) or {}
+    health_cache = block5_links._read_json(block5_links.HEALTH_CACHE_FILE, {})
+    health_map = (health_cache.get("results") if isinstance(health_cache, dict) else None) or {}
 
     dm_cache: dict[str, dict[str, Any]] = {}
     c2dm_cache: dict[str, dict[str, Any]] = {}
@@ -390,7 +405,7 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
         for lname, earn in lens_earnings.items():
             if not isinstance(earn, dict):
                 continue
-            if block5_links.infer_page_key(str(lname)) == pk:
+            if block5_links.infer_page_key(str(lname), ownership_links=own_links) == pk:
                 lens_sales += float(earn.get("sales_usd") or 0.0)
                 lens_orders += int(earn.get("purchases") or 0)
                 lens_atc += int(earn.get("added_to_cart") or 0)
@@ -443,12 +458,17 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
         total_pub_today += pub_day
         total_scheduled += len(profile_scheduled)
 
+        h_bio = health_map.get(bio_link) if isinstance(health_map.get(bio_link), dict) else {}
+        bio_health_ok = h_bio.get("ok") if h_bio else None
+        bio_health_err = str(h_bio.get("error") or "")[:80] if h_bio else ""
         health = _build_profile_health(
             asset_id=asset_id,
             page_id=page_id,
             bio_link=bio_link,
             bio_slug=bio_slug,
             bio_clicks=bio_clicks,
+            bio_health_ok=bio_health_ok,
+            bio_health_error=bio_health_err,
             persona_path=persona_path,
             cta_master_path=cta_master_path,
             jar_path=jar_path,
@@ -509,7 +529,7 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
                 "public_day": public_day,
                 "public_max_day": int(pub_cm_stats.get("max_day") or 120),
                 "pub_hr": pub_hr,
-                "pub_max_hr": daily_reel_cap,
+                "pub_max_hr": min(2, daily_reel_cap) if daily_reel_cap > 0 else 1,
                 "pub_day": pub_day,
                 "pub_max_day": daily_reel_cap,
                 "bio_clicks": bio_clicks,

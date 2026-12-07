@@ -94,7 +94,7 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "asset_id": "",
         "page_id": "",
         "bio_link": "https://linktwin.co/zrpgtq",
-        "dm_link": "https://linktwin.co/dfmzia",
+        "dm_link": "https://linktwin.co/zrpgtq",
         "dm_paused": False,
         "comments_paused": False,
         "language": "es-US",
@@ -204,6 +204,9 @@ def _backfill_page_v28(pg: dict[str, Any]) -> bool:
             or fallback.get("bio_link")
             or ""
         )
+        changed = True
+    elif pk == "lupita" and str(pg.get("dm_link") or "").strip().rstrip("/").lower() == "https://linktwin.co/dfmzia":
+        pg["dm_link"] = "https://linktwin.co/zrpgtq"
         changed = True
     return changed
 

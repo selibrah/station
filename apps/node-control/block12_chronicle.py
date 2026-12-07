@@ -19,6 +19,7 @@ WAL-mode SQLite Black Box (~/station-node-control/data/flight_recorder.db, 90-da
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -39,6 +40,27 @@ AUTOPILOT_FILE = DATA_DIR / "block9_autopilot.json"
 RETENTION_DAYS = 90
 _DB_LOCK = threading.Lock()
 _BACKFILLED = False
+_B12_CACHE_LOCK = threading.Lock()
+_B12_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+B12_CACHE_TTL_SEC = 10.0
+
+
+def invalidate_block12_cache() -> None:
+    with _B12_CACHE_LOCK:
+        _B12_CACHE.clear()
+
+
+def _latest_event_id(db_path: Path | None = None) -> int:
+    try:
+        with _DB_LOCK:
+            conn = init_db(db_path)
+            try:
+                row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM chronicle_events").fetchone()
+                return int(row[0] or 0) if row else 0
+            finally:
+                conn.close()
+    except Exception:
+        return 0
 
 VALID_CATEGORIES = ("action", "state_change", "error", "heal", "revenue", "config", "audit", "note")
 VALID_SEVERITIES = ("info", "ok", "warn", "error", "critical")
@@ -235,6 +257,7 @@ def record(
                         (now, day, new_occ, clean_summary or clean_title, ctx_str, sev, sev, existing["id"]),
                     )
                     conn.commit()
+                    invalidate_block12_cache()
                     return {"ok": True, "id": existing["id"], "coalesced": True, "occurrences": new_occ}
 
             cur = conn.execute(
@@ -249,6 +272,7 @@ def record(
             if int(cur.lastrowid or 0) % 50 == 0:
                 _prune_old(conn, now)
             conn.commit()
+            invalidate_block12_cache()
             return {"ok": True, "id": cur.lastrowid, "coalesced": False, "occurrences": 1}
         finally:
             conn.close()
@@ -618,8 +642,8 @@ def sync_economic_and_delivery_deltas(
                         added["deliveries"] += 1
                     if max_id > last_send_id:
                         _set_baseline(conn, "last_brave_send_id", max_id, now)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logging.warning("block12 sync_external_signals brave_sends failed: %s", e)
 
             # 2. Amazon Lens revenue / order delta
             if lsf.exists():
@@ -661,8 +685,8 @@ def sync_economic_and_delivery_deltas(
                         })
                         added["revenue"] += 1
                     _set_baseline(conn, "lens_revenue", cur_rev, now)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logging.warning("block12 sync_external_signals lens_revenue failed: %s", e)
 
             # 3. Google Flow credit balance delta
             if flf.exists():
@@ -686,8 +710,8 @@ def sync_economic_and_delivery_deltas(
                             })
                             added["credits"] += 1
                         _set_baseline(conn, "flow_credits", bal_i, now)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logging.warning("block12 sync_external_signals flow_credits failed: %s", e)
 
             conn.commit()
         finally:
@@ -753,6 +777,7 @@ def resolve_event(event_id: int, note: str = "Marked resolved by owner", *, db_p
                 (_sanitize_text(note, 140), int(event_id)),
             )
             conn.commit()
+            invalidate_block12_cache()
             return {"ok": cur.rowcount > 0, "id": int(event_id)}
         finally:
             conn.close()
@@ -1080,13 +1105,21 @@ def collect_block12_status(
 ) -> dict[str, Any]:
     if db_path is None:
         ensure_initial_backfill()
+    win_label, _ = _window_to_seconds(window)
+    latest_id = _latest_event_id(db_path)
+    cache_key = (latest_id, win_label, str(category or "all"), block, str(severity or "all"), str(search or ""), str(db_path or ""))
+    now_m = time.monotonic()
+    with _B12_CACHE_LOCK:
+        entry = _B12_CACHE.get(cache_key)
+        if entry is not None and (now_m - entry[0]) < B12_CACHE_TTL_SEC:
+            return dict(entry[1])
+
     pack_24h = build_ai_context_pack(window="24h", db_path=db_path)
     pack_7d = build_ai_context_pack(window="7d", db_path=db_path)
-    win_label, _ = _window_to_seconds(window)
     active_pack = pack_24h if win_label == "24h" else (pack_7d if win_label == "7d" else build_ai_context_pack(window=win_label, db_path=db_path))
     events = query_events(window=win_label, category=category, block=block, severity=severity, search=search, limit=120, db_path=db_path)
 
-    return {
+    res = {
         "ok": True,
         "block": 12,
         "timestamp": time.time(),
@@ -1103,3 +1136,8 @@ def collect_block12_status(
         },
         "humanized": build_block12_humanized(pack_24h, pack_7d),
     }
+    with _B12_CACHE_LOCK:
+        if len(_B12_CACHE) > 64:
+            _B12_CACHE.clear()
+        _B12_CACHE[cache_key] = (time.monotonic(), res)
+    return dict(res)

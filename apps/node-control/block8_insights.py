@@ -50,12 +50,21 @@ DEFAULT_CFG = {
 }
 
 _SYNC_LOCK = threading.Lock()
+_B8_CACHE_LOCK = threading.Lock()
+_B8_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+B8_CACHE_TTL_SEC = 8.0
 _SYNC_STATE: dict[str, Any] = {
     "running": False,
     "last_sync_ts": 0.0,
     "last_error": "",
     "syncs_total": 0,
 }
+
+
+def invalidate_block8_cache() -> None:
+    with _B8_CACHE_LOCK:
+        _B8_CACHE["ts"] = 0.0
+        _B8_CACHE["data"] = None
 
 
 def _http_json(method: str, url: str, body: dict[str, Any] | None = None, timeout: float = 15.0) -> tuple[bool, int, Any]:
@@ -463,6 +472,7 @@ def push_lens_earnings_update(
         cur_acc.update(lens_accounts)
         d["lens_accounts"] = cur_acc
     _write_json(p, d)
+    invalidate_block8_cache()
     summary = collect_block8_status(sync_file=p)
     record_telemetry_snapshot(summary)
     return {"ok": True, "synced_at": d["synced_at"], "totals": summary["funnel"]}
@@ -489,27 +499,81 @@ def sync_all_telemetry(*, include_meta: bool = True, include_linktwin: bool = Tr
             else:
                 meta_res = sync_meta_insights_in_brave()
 
+        sync_ok = bool(lt_res.get("ok") or meta_res.get("ok"))
+        invalidate_block8_cache()
         summary = collect_block8_status()
         record_telemetry_snapshot(summary)
-        _SYNC_STATE["last_sync_ts"] = time.time()
-        _SYNC_STATE["syncs_total"] += 1
         ms = round((time.monotonic() - t0) * 1000, 1)
 
+        if sync_ok:
+            _SYNC_STATE["last_sync_ts"] = time.time()
+            _SYNC_STATE["syncs_total"] += 1
+            if callable(on_event):
+                try:
+                    f = summary["funnel"]
+                    m = summary["meta"]
+                    on_event("ok", f"Block 8 telemetry synced ({ms}ms): {m.get('views_raw', '0')} views, {f['linktwin_clicks']} clicks, ${f['sales_usd']:.2f} ({f['orders']} orders)")
+                except Exception:
+                    pass
+            return {"ok": True, "latency_ms": ms, "meta": meta_res, "linktwin": lt_res}
+
+        err_parts: list[str] = []
+        if include_linktwin and not lt_res.get("ok"):
+            err_parts.append(f"LinkTw.in: {lt_res.get('error') or 'failed'}")
+        if include_meta and not meta_res.get("ok"):
+            err_parts.append(f"Meta: {meta_res.get('error') or 'failed'}")
+        err_msg = "; ".join(err_parts) or "All telemetry sources failed"
+        _SYNC_STATE["last_error"] = err_msg[:180]
         if callable(on_event):
             try:
-                f = summary["funnel"]
-                m = summary["meta"]
-                on_event("ok", f"Block 8 telemetry synced ({ms}ms): {m.get('views_raw', '0')} views, {f['linktwin_clicks']} clicks, ${f['sales_usd']:.2f} ({f['orders']} orders)")
+                on_event("fault", f"Block 8 telemetry sync failed ({ms}ms): {err_msg[:160]}")
             except Exception:
                 pass
-
-        return {"ok": True, "latency_ms": ms, "meta": meta_res, "linktwin": lt_res}
+        return {"ok": False, "error": err_msg[:180], "latency_ms": ms, "meta": meta_res, "linktwin": lt_res}
     except Exception as e:
         _SYNC_STATE["last_error"] = str(e)[:180]
+        if callable(on_event):
+            try:
+                on_event("fault", f"Block 8 telemetry sync fault: {str(e)[:160]}")
+            except Exception:
+                pass
         return {"ok": False, "error": str(e)[:180]}
     finally:
         _SYNC_STATE["running"] = False
         _SYNC_LOCK.release()
+
+
+def _check_revenue_watchdog(on_event: Any = None) -> None:
+    if not callable(on_event):
+        return
+    try:
+        stale_hours: float | None = None
+        if LAST_SYNC_FILE.exists():
+            d = _read_json(LAST_SYNC_FILE, {})
+            synced_at = str(d.get("synced_at") or "").strip() if isinstance(d, dict) else ""
+            sync_ts = 0.0
+            if synced_at:
+                try:
+                    dt = datetime.datetime.fromisoformat(synced_at.replace("Z", "+00:00"))
+                    sync_ts = dt.timestamp()
+                except Exception:
+                    sync_ts = 0.0
+            if sync_ts <= 0.0:
+                sync_ts = LAST_SYNC_FILE.stat().st_mtime
+            stale_hours = (time.time() - sync_ts) / 3600.0
+        else:
+            stale_hours = 999.0
+        if stale_hours is not None and stale_hours > 24.0:
+            on_event("warn", f"Block 8 watchdog: last_sync.json is {stale_hours:.1f}h stale (>24h)")
+    except Exception:
+        pass
+    try:
+        b5 = block5_links.build_link_registry()
+        us_pct = (b5.get("geo") or {}).get("us_pct_external")
+        if us_pct is not None and float(us_pct) < 70.0:
+            on_event("warn", f"Block 8 watchdog: US external traffic dropped to {float(us_pct):.1f}% (<70%)")
+    except Exception:
+        pass
 
 
 def auto_telemetry_daemon_loop(on_event: Any = None) -> None:
@@ -523,6 +587,7 @@ def auto_telemetry_daemon_loop(on_event: Any = None) -> None:
             if cfg.get("auto_sync_enabled"):
                 if not block3_closer.get_auto_status().get("running_sweep") and not block4_comments.get_auto_status().get("running_sweep"):
                     sync_all_telemetry(include_meta=True, include_linktwin=True, on_event=on_event)
+            _check_revenue_watchdog(on_event=on_event)
         except Exception as e:
             if callable(on_event):
                 try:
@@ -533,18 +598,26 @@ def auto_telemetry_daemon_loop(on_event: Any = None) -> None:
         time.sleep(max(60.0, sleep_sec))
 
 
-def compute_funnel_metrics(meta: dict[str, Any], b5: dict[str, Any]) -> dict[str, Any]:
+def compute_funnel_metrics(
+    meta: dict[str, Any],
+    b5: dict[str, Any],
+    attribution_totals: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     tot = b5.get("totals") or {}
     geo = b5.get("geo") or {}
+    attr_tot = attribution_totals if isinstance(attribution_totals, dict) else {}
     views = int(meta.get("views") or 0)
+    attr_views = int(attr_tot.get("views") or 0)
+    if attr_views > views:
+        views = attr_views
     viewers = int(meta.get("viewers") or 0)
     views_3s = int(meta.get("views_3s") or 0)
     visits = int(meta.get("visits") or 0)
-    lt_clicks = int(tot.get("linktwin_period_clicks") or 0)
-    lens_clicks = int(tot.get("lens_clicks") or 0)
-    atc = int(tot.get("added_to_cart") or 0)
-    orders = int(tot.get("purchases") or 0)
-    sales = round(float(tot.get("sales_usd") or 0.0), 2)
+    lt_clicks = int(attr_tot.get("linktwin_clicks") if attr_tot.get("linktwin_clicks") is not None else (tot.get("linktwin_period_clicks") or 0))
+    lens_clicks = int(attr_tot.get("lens_clicks") if attr_tot.get("lens_clicks") is not None else (tot.get("lens_clicks") or 0))
+    atc = int(attr_tot.get("atc") if attr_tot.get("atc") is not None else (tot.get("added_to_cart") or 0))
+    orders = int(attr_tot.get("orders") if attr_tot.get("orders") is not None else (tot.get("purchases") or 0))
+    sales = round(float(attr_tot.get("sales_usd") if attr_tot.get("sales_usd") is not None else (tot.get("sales_usd") or 0.0)), 2)
 
     hold_3s = round(100.0 * views_3s / views, 1) if views > 0 and views_3s > 0 else meta.get("hold_3s_pct")
     visit_rate = round(100.0 * visits / viewers, 2) if viewers > 0 and visits > 0 else None
@@ -862,10 +935,17 @@ def build_per_account_attribution(
 
 
 def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Path | None = None, db_path: Path | None = None) -> dict[str, Any]:
+    use_cache = (meta_cache_file is None and sync_file is None and db_path is None)
+    if use_cache:
+        now_m = time.monotonic()
+        with _B8_CACHE_LOCK:
+            cached = _B8_CACHE.get("data")
+            if cached is not None and (now_m - float(_B8_CACHE.get("ts") or 0.0)) < B8_CACHE_TTL_SEC:
+                return dict(cached)
+
     meta = _read_json(meta_cache_file or META_CACHE_FILE, {})
     last_sync = _read_json(sync_file or LAST_SYNC_FILE, {})
     b5 = block5_links.build_link_registry(sync_file=sync_file)
-    funnel = compute_funnel_metrics(meta, b5)
 
     # Operations counts across ALL active pages (Sofía + Carlos + Doña Lupita)
     dm_rates = block3_closer.get_rate_stats("direct_dm", db_path=db_path, all_pages=True)
@@ -891,6 +971,7 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         db_path=db_path,
         ready_reels=ready_reels,
     )
+    funnel = compute_funnel_metrics(meta, b5, attribution_totals=attribution_shares.get("totals"))
 
     # Top Reels performance from last_sync.json meta_content_rows (enriched with page_key & engagement %)
     raw_rows = last_sync.get("meta_content_rows") or []
@@ -928,7 +1009,7 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
     cfg = load_config()
     history = get_telemetry_history(12, db_path=db_path)
     humanized = build_block8_humanized(meta, funnel, ops, top_reels, cfg)
-    return {
+    res = {
         "ok": True,
         "block": 8,
         "timestamp": time.time(),
@@ -943,3 +1024,8 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         "history": history,
         "humanized": humanized,
     }
+    if use_cache:
+        with _B8_CACHE_LOCK:
+            _B8_CACHE["ts"] = time.monotonic()
+            _B8_CACHE["data"] = res
+    return dict(res)

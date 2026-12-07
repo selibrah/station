@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import os
 import re
 import shutil
@@ -59,6 +60,30 @@ DEFAULT_CFG: dict[str, Any] = {
     "max_per_day": 0,  # 0 = dynamic sum of active pages' daily_reel_cap (capped at 14)
     "require_ai_label": True,
 }
+ROOTATION_DIR = Path(os.environ.get("ROOTATION_DIR", str(Path.home() / "rootation")))
+
+
+def _page_views_total(page_key: str) -> int:
+    pk = (page_key or "sofia").strip().lower()
+    try:
+        meta_path = DATA_DIR / "block8_meta_cache.json"
+        meta_cache = json.loads(meta_path.read_text(encoding="utf-8", errors="replace")) if meta_path.exists() else {}
+        if not isinstance(meta_cache, dict):
+            meta_cache = {}
+        meta_by_page = meta_cache.get("by_page") if isinstance(meta_cache.get("by_page"), dict) else {}
+        pm = meta_by_page.get(pk) or ({} if meta_by_page else (meta_cache if pk == "sofia" else {}))
+        p_meta_views = int(pm.get("views") or 0)
+        if p_meta_views > 0:
+            return p_meta_views
+        sync_path = ROOTATION_DIR / "monitor" / "last_sync.json"
+        last_sync = json.loads(sync_path.read_text(encoding="utf-8", errors="replace")) if sync_path.exists() else {}
+        if not isinstance(last_sync, dict):
+            last_sync = {}
+        lens_accounts = last_sync.get("lens_accounts") if isinstance(last_sync.get("lens_accounts"), dict) else {}
+        la = lens_accounts.get(pk) if isinstance(lens_accounts.get(pk), dict) else {}
+        return int(la.get("views_30d") or 0)
+    except Exception:
+        return 0
 
 _PUB_LOCK = threading.Lock()
 _SCHED_LOCK = threading.RLock()
@@ -186,8 +211,8 @@ def get_publish_rates(
         pk_item = str(pg.get("page_key") or "sofia").strip().lower()
         aid_item = str(pg.get("asset_id") or "").strip()
         pname_item = str(pg.get("page_name") or pk_item).strip()
-        pg_lim = (sim_limits.get("per_page") or {}).get(pk_item) or pages_registry.get_effective_page_limits(
-            pk_item, pages_file=pages_file
+        pg_lim = pages_registry.get_effective_page_limits(
+            pk_item, views_total=_page_views_total(pk_item), pages_file=pages_file
         )
         pg_day = by_asset_cnt.get(aid_item, 0) if aid_item else by_name_cnt.get(pname_item.lower(), 0)
         if pg_day == 0 and pname_item:
@@ -205,7 +230,7 @@ def get_publish_rates(
 
     cfg = load_config()
     cfg_cap = int(cfg.get("max_per_day", 0))
-    fleet_max_day = int(sim_limits["fleet_max_reels_day"])
+    fleet_max_day = sum(int(v.get("max_day") or 0) for v in by_page.values()) if by_page else int(sim_limits["fleet_max_reels_day"])
     cap = fleet_max_day if cfg_cap <= 0 else min(MAX_REELS_PER_DAY, cfg_cap)
     fleet_allowed = day_cnt < cap
 
@@ -220,12 +245,21 @@ def get_publish_rates(
     if req_pk and req_pk in by_page:
         allowed = fleet_allowed and bool(by_page[req_pk]["allowed"])
     elif req_pk:
-        pg_lim = pages_registry.get_effective_page_limits(req_pk, pages_file=pages_file)
+        pg_lim = pages_registry.get_effective_page_limits(
+            req_pk, views_total=_page_views_total(req_pk), pages_file=pages_file
+        )
         pg_name_low = str(pg_lim.get("page_name") or "").strip().lower()
         pg_day = by_name_cnt.get(pg_name_low, 0)
         allowed = fleet_allowed and (pg_day < int(pg_lim.get("daily_reel_cap") or 2))
     elif req_aid:
-        pg_lim = pages_registry.get_effective_page_limits_by_asset(req_aid, pages_file=pages_file)
+        matched_pk = ""
+        for pg_row in active_pages:
+            if str(pg_row.get("asset_id") or "").strip() == req_aid:
+                matched_pk = str(pg_row.get("page_key") or "").strip().lower()
+                break
+        pg_lim = pages_registry.get_effective_page_limits_by_asset(
+            req_aid, views_total=_page_views_total(matched_pk) if matched_pk else 0, pages_file=pages_file
+        )
         pg_day = by_asset_cnt.get(req_aid, 0)
         allowed = fleet_allowed and (pg_day < int(pg_lim.get("daily_reel_cap") or 2))
 
@@ -260,14 +294,22 @@ def _clamp_max_per_day(raw_val: Any) -> int:
 def load_config(cfg_file: Path | None = None) -> dict[str, Any]:
     cfg = dict(DEFAULT_CFG)
     p = cfg_file or PUBLISHER_CFG_FILE
+    corrupt = False
     try:
         if p.exists():
             raw = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                cfg.update(raw)
-    except Exception:
-        pass
-    cfg["scheduler_paused"] = bool(cfg.get("scheduler_paused", False))
+            if not isinstance(raw, dict):
+                raise ValueError("block7_config must be a JSON object")
+            cfg.update(raw)
+    except Exception as e:
+        corrupt = True
+        logging.warning("block7 load_config corrupt JSON (%s): %s", p, e)
+        try:
+            if p.exists():
+                p.replace(p.with_name(f"{p.name}.corrupt.{int(time.time())}"))
+        except OSError:
+            pass
+    cfg["scheduler_paused"] = True if corrupt else bool(cfg.get("scheduler_paused", False))
     cfg["max_per_day"] = _clamp_max_per_day(cfg.get("max_per_day", 0))
     cfg["require_ai_label"] = bool(cfg.get("require_ai_label", True))
     return cfg
@@ -390,7 +432,7 @@ def draft_reel_caption_ai(filename: str, angle: str = "", page_key: str = "") ->
         "STRICT RULES:\n"
         "1. NEVER include ANY URL, link, or domain (ZERO links in Facebook Reel captions!).\n"
         "2. NEVER use medical words (medicina, medicamento, cura, diabetes, insulina, presión).\n"
-        "3. Mention the daily sugar-free berberine + Ceylon cinnamon gummies routine (2 with dinner, Amazon EE. UU.) and invite viewers to check the link in your bio OR comment 'PRECIO' for info.\n"
+        "3. Mention the daily sugar-free berberine + Ceylon cinnamon gummies routine (2 with dinner, Amazon EE. UU.) and invite viewers to tap the blue link in your bio/profile ('toca el enlace azul en mi bio / perfil') — NEVER ask viewers to comment 'PRECIO' or DM.\n"
         "4. MUST end with `#ad` and 2-3 clean Spanish wellness hashtags.\n"
         "5. Output ONLY the exact caption text (no quotes, no intro)."
     )
@@ -443,10 +485,21 @@ def load_schedule(sched_file: Path | None = None) -> list[dict[str, Any]]:
         try:
             if p.exists():
                 raw = json.loads(p.read_text(encoding="utf-8"))
-                if isinstance(raw, list):
-                    return raw
-        except Exception:
-            pass
+                if not isinstance(raw, list):
+                    raise ValueError("block7_schedule must be a JSON list")
+                return raw
+        except Exception as e:
+            logging.warning("block7 load_schedule corrupt JSON (%s): %s", p, e)
+            try:
+                if p.exists():
+                    p.replace(p.with_name(f"{p.name}.corrupt.{int(time.time())}"))
+            except OSError:
+                pass
+            try:
+                cfg_target = (p.parent / PUBLISHER_CFG_FILE.name) if sched_file is not None else PUBLISHER_CFG_FILE
+                save_config({"scheduler_paused": True}, cfg_file=cfg_target)
+            except Exception:
+                pass
         return []
 
 
@@ -457,6 +510,9 @@ def save_schedule(items: list[dict[str, Any]], sched_file: Path | None = None) -
         tmp = p.with_suffix(".tmp")
         tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(p)
+    _inv_b6 = getattr(block6_factory, "invalidate_block6_cache", None)
+    if callable(_inv_b6):
+        _inv_b6()
 
 
 def next_staggered_prime_slot_for_page(
@@ -472,8 +528,9 @@ def next_staggered_prime_slot_for_page(
     """Pick the next prime slot for `page_key` staggered >= `stagger_sec` from ALL pages' active schedules."""
     t = time.time() if now_ts is None else float(now_ts)
     pk = (page_key or "sofia").strip().lower()
+    eff_views = int(views_total) if views_total else _page_views_total(pk)
     lim = pages_registry.get_effective_page_limits(
-        pk, views_total=views_total, now_ts=t, pages_file=pages_file
+        pk, views_total=eff_views, now_ts=t, pages_file=pages_file
     )
     raw_slots = lim.get("prime_slots_utc") or [[17, 0, "12:00 PM EST"], [0, 30, "7:30 PM EST"]]
     daily_cap = max(1, int(lim.get("daily_reel_cap") or 2))
@@ -1242,6 +1299,12 @@ def auto_publisher_daemon_loop(on_event: Any = None) -> None:
     time.sleep(45.0)
     while True:
         try:
+            recovered = recover_stale_publishing(600.0)
+            if recovered and callable(on_event):
+                try:
+                    on_event("warn", f"Block 7 publisher recovered {recovered} stale publishing Reel(s)")
+                except Exception:
+                    pass
             cfg = load_config()
             if not cfg["scheduler_paused"] and not _PUB_JOB["running"]:
                 due_item: dict[str, Any] | None = None
@@ -1282,13 +1345,24 @@ def auto_publisher_daemon_loop(on_event: Any = None) -> None:
                                     x["error"] = res.get("error") or "Could not start"
                                     x.pop("publishing_started_at", None)
                             save_schedule(items2)
-        except Exception:
-            pass
+        except Exception as e:
+            logging.warning("block7 auto_publisher_daemon_loop error: %s", e)
+            if callable(on_event):
+                try:
+                    on_event("fault", f"Block 7 publisher daemon fault: {str(e)[:160]}")
+                except Exception:
+                    pass
         time.sleep(60.0)
 
 
 def build_block7_humanized(rates: dict[str, Any], schedule: list[dict[str, Any]], reels_cnt: int, cfg: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
     queued = [x for x in schedule if x.get("status") == "scheduled"]
+    by_page = rates.get("by_page") or {}
+    page_summary = ", ".join(
+        f"{str(info.get('page_name') or pk).split()[0]} {int(info.get('day_count') or 0)}/{int(info.get('max_day') or 0)}"
+        for pk, info in by_page.items()
+    )
+    page_names = ", ".join(str(info.get("page_name") or pk) for pk, info in by_page.items()) or DEFAULT_PAGE_NAME
     c_queue = {
         "chip": f"{len(queued)} scheduled",
         "level": "ok",
@@ -1299,12 +1373,12 @@ def build_block7_humanized(rates: dict[str, Any], schedule: list[dict[str, Any]]
         "chip": "Safe cap" if rates["allowed"] else "Daily limit",
         "level": "ok" if rates["allowed"] else "warn",
         "headline": f"Published {rates['day_count']} / {rates['max_day']} Reels today ({rates['total_published']} total via Phone Node).",
-        "detail": "Hard 3/day cap keeps Sofía Bienestar's Reels reach organic & spam-free.",
+        "detail": f"Per-page Auto-Ramp caps keep organic reach clean ({page_summary or DEFAULT_PAGE_NAME}).",
     }
     c_guard = {
         "chip": "150% + #ad",
         "level": "ok",
-        "headline": "Page-Lock (Sofía Bienestar) + #ad + 0-Link Caption Linter active.",
+        "headline": f"Page-Lock ({page_names}) + #ad + 0-Link Caption Linter active.",
         "detail": "Never posts clickable links in Facebook captions and blocks medical claims before upload.",
     }
     if job.get("running"):
@@ -1330,7 +1404,7 @@ def build_block7_humanized(rates: dict[str, Any], schedule: list[dict[str, Any]]
         "verdict": verdict,
         "explain": explain,
         "cards": {"queue": c_queue, "cap": c_cap, "guard": c_guard, "scheduler": c_sch},
-        "footer": f"Today {rates['day_count']}/{rates['max_day']} · Scheduled {len(queued)} · Page-Lock: {DEFAULT_PAGE_NAME}",
+        "footer": f"Today {rates['day_count']}/{rates['max_day']} · Scheduled {len(queued)} · Fleet: {page_summary or DEFAULT_PAGE_NAME}",
     }
 
 
@@ -1340,6 +1414,7 @@ def collect_block7_status() -> dict[str, Any]:
     cfg = load_config()
     reels = block6_factory.list_ready_reels()
     job = dict(_PUB_JOB)
+    unscheduled_ready_count = sum(1 for r in reels if str(r.get("status_badge") or "").upper() == "READY")
     return {
         "ok": True,
         "block": 7,
@@ -1350,7 +1425,19 @@ def collect_block7_status() -> dict[str, Any]:
         "rates": rates,
         "schedule": schedule,
         "prime_slots": next_us_prime_slots(),
-        "ready_reels": [{"name": r["name"], "duration_sec": r["duration_sec"], "size_mb": r["size_mb"], "passed": bool((r.get("qa") or {}).get("passed"))} for r in reels],
+        "unscheduled_ready_count": unscheduled_ready_count,
+        "ready_reels": [
+            {
+                "name": r["name"],
+                "duration_sec": r["duration_sec"],
+                "size_mb": r["size_mb"],
+                "passed": bool((r.get("qa") or {}).get("passed")),
+                "status_badge": r.get("status_badge") or "READY",
+                "page_key": r.get("page_key") or pages_registry.infer_page_key_from_filename(str(r.get("name") or "")),
+                "scheduled_for": r.get("scheduled_for") or "",
+            }
+            for r in reels
+        ],
         "publish_job": job,
         "humanized": build_block7_humanized(rates, schedule, len(reels), cfg, job),
     }
