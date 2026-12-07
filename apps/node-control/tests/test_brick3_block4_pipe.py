@@ -517,6 +517,29 @@ class TestBrick3Block4Pipe(unittest.TestCase):
         self.assertFalse(res.get("stale_right_pane"))
         self.assertEqual([c["author"] for c in res.get("comments", [])], ["Rosa Paulino"])
 
+    def test_08_zoomed_in_comment_pane_x276_x325_parses_comments_and_reply_input(self) -> None:
+        # Exact zoomed-in S20 FE geometry from fail_public_comment_1796669082634.json (Mely De Cruz at x=276, Reply at x=325, input at x=323)
+        zoomed_snap = {
+            "ok": True,
+            "package": block4_comments.BRAVE_PKG,
+            "elements": [
+                {"ref": "e70", "role": "button", "label": "Mely De Cruz", "bounds": [276, 556, 400, 585]},
+                {"ref": "e71", "role": "button", "label": "6d", "bounds": [414, 562, 437, 579]},
+                {"ref": "e72", "role": "text", "label": "Good afternoon, how much do you want the gomitae?", "bounds": [276, 583, 843, 647]},
+                {"ref": "e76", "role": "button", "label": "Reply", "bounds": [325, 666, 375, 690]},
+                {"ref": "e77", "role": "button", "label": "Send message", "bounds": [410, 666, 536, 690]},
+                {"ref": "e89", "role": "input", "label": "Reply as Sofía Bienestar", "bounds": [323, 810, 635, 845]},
+                {"ref": "e95", "role": "input", "label": "Comment as Sofía Bienestar", "bounds": [43, 2148, 860, 2148]},
+            ],
+        }
+        comments = block4_comments.parse_post_comments(zoomed_snap, db_path=self.db_path)
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0]["author"], "Mely De Cruz")
+        self.assertEqual(comments[0]["reply_ref"], "@e76")
+        self.assertEqual(comments[0]["c2dm_ref"], "@e77")
+        inp = block4_comments.find_inline_reply_input(zoomed_snap, "Mely De Cruz", reply_bounds=[325, 666, 375, 690])
+        self.assertEqual(inp, "@e89")
+
 
 if __name__ == "__main__":
     unittest.main()

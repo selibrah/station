@@ -1328,6 +1328,24 @@ _COMMENT_IGNORE_BADGE_RE = re.compile(
 )
 
 
+def _comment_pane_min_x(els: list[dict[str, Any]]) -> int:
+    """Dynamic left boundary for Facebook comments pane (430 in split-pane desktop mode, 180 when zoomed into comments)."""
+    has_left_posts = any(
+        e.get("role") == "image"
+        and e.get("label") == "Facebook"
+        and (e.get("bounds") or [999])[0] < 200
+        and len(e.get("bounds") or []) >= 4
+        and (e.get("bounds") or [0, 0, 0, 0])[2] > 0
+        for e in els
+    ) and any(
+        e.get("role") == "button"
+        and (e.get("label") or "").startswith("Move to Done")
+        and 350 <= (e.get("bounds") or [0])[0] <= 460
+        for e in els
+    )
+    return 430 if has_left_posts else 180
+
+
 def parse_post_comments(
     snap: dict[str, Any],
     recent_c2dm_24h: set[str] | None = None,
@@ -1339,18 +1357,19 @@ def parse_post_comments(
 ) -> list[dict[str, Any]]:
     """Parse individual buyer comments + exact Reply & Send message refs in the right comment pane."""
     els = snap.get("elements") or []
+    pane_min_x = _comment_pane_min_x(els)
     c2dm_set = {_normalize_actor(x) for x in (recent_c2dm_24h or set()) if x}
     pub_set = {_normalize_actor(x) for x in (recent_pub_24h or set()) if x}
     own_pages = _all_own_page_names_norm()
     aid = str(asset_id or _cur_aid())
 
-    # Locate each comment block anchored around its "Reply"/"Responder" action button (x >= 440)
+    # Locate each comment block anchored around its "Reply"/"Responder" action button (x >= pane_min_x)
     raw_blocks: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
     for i, el in enumerate(els):
         b = el.get("bounds") or [0, 0, 0, 0]
         el_lbl_low = (el.get("label") or "").strip().lower()
-        if el.get("role") == "button" and el_lbl_low in ("reply", "responder") and b[0] >= 440:
+        if el.get("role") == "button" and el_lbl_low in ("reply", "responder") and b[0] >= pane_min_x:
             # Find sibling Send message / Enviar mensaje button right after Reply
             send_msg_ref = ""
             end_idx = i
@@ -1369,7 +1388,7 @@ def parse_post_comments(
                 prev = els[k]
                 pb = prev.get("bounds") or [0, 0, 0, 0]
                 plbl = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", (prev.get("label") or "")).strip()
-                if pb[0] < 440 or not plbl:
+                if pb[0] < pane_min_x or not plbl:
                     continue
                 plbl_low = plbl.lower()
                 # Stop if we walked back into the previous comment's action bar
@@ -1429,7 +1448,7 @@ def parse_post_comments(
                         break
                 for el_after in els[blk["end_idx"] + 1 : next_non_own_start]:
                     ab = el_after.get("bounds") or [0, 0, 0, 0]
-                    if ab[0] < 440:
+                    if ab[0] < pane_min_x:
                         continue
                     lbl_norm = _normalize_actor(el_after.get("label") or "")
                     if not lbl_norm:
@@ -2067,18 +2086,22 @@ def find_inline_reply_input(snap: dict[str, Any], author: str, reply_bounds: lis
             return True
         return False
 
-    # 1. Exact match: indented input (x >= 500) explicitly referencing the target commenter's name
+    pane_min_x = _comment_pane_min_x(els)
+    min_inp_x = 500 if pane_min_x >= 430 else 250
+
+    # 1. Exact match: indented input explicitly referencing the target commenter's name
     for e in els:
         if e.get("role") != "input" or e.get("resource_id") == "url_bar":
             continue
         b = e.get("bounds") or [0, 0, 0, 0]
         lbl_norm = _normalize_actor(e.get("label") or "")
-        if b[0] >= 500 and _mentions_target(lbl_norm):
+        if b[0] >= min_inp_x and _mentions_target(lbl_norm):
             return f"@{e['ref']}"
 
-    # 2. Geometric fallback: indented input (x >= 520) directly below the freshly-located Reply button
+    # 2. Geometric fallback: indented input directly below the freshly-located Reply button
     #    NEVER match top-level "Write a comment" / "Comment as <Page>" boxes; only allow "Reply as <Page>"
     #    when it sits immediately below the freshly-located post-tap Reply button.
+    geom_min_x = 520 if pane_min_x >= 430 else 250
     if ry > 0:
         for e in els:
             if e.get("role") != "input" or e.get("resource_id") == "url_bar":
@@ -2087,7 +2110,7 @@ def find_inline_reply_input(snap: dict[str, Any], author: str, reply_bounds: lis
             lbl_low = (e.get("label") or "").strip().lower()
             if any(m in lbl_low for m in _TOP_LEVEL_COMMENT_MARKERS) and not _mentions_target(_normalize_actor(lbl_low)):
                 continue
-            if b[0] >= 520 and 0 <= (b[1] - ry) <= 180:
+            if b[0] >= geom_min_x and 0 <= (b[1] - ry) <= 180:
                 return f"@{e['ref']}"
     return None
 
@@ -2095,6 +2118,7 @@ def find_inline_reply_input(snap: dict[str, Any], author: str, reply_bounds: lis
 def _refresh_reply_bounds_in_snap(snap: dict[str, Any], author: str, fallback_bounds: list[int] | None) -> list[int] | None:
     """Re-find the target commenter's Reply button (or author element) in snap2 so scrolled coordinates stay exact."""
     els = snap.get("elements") or []
+    pane_min_x = _comment_pane_min_x(els)
     a_norm = _normalize_actor(author)
     comments2 = parse_post_comments(snap)
     target2 = next((c for c in comments2 if _normalize_actor(c["author"]) == a_norm), None)
@@ -2105,7 +2129,7 @@ def _refresh_reply_bounds_in_snap(snap: dict[str, Any], author: str, fallback_bo
     # If Reply button disappeared once inline box opened, locate commenter's author button in snap2
     for e in els:
         b = e.get("bounds") or [0, 0, 0, 0]
-        if e.get("role") == "button" and b[0] >= 440 and _normalize_actor(e.get("label") or "") == a_norm:
+        if e.get("role") == "button" and b[0] >= pane_min_x and _normalize_actor(e.get("label") or "") == a_norm:
             return list(b)
     return fallback_bounds
 
