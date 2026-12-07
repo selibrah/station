@@ -2513,6 +2513,24 @@ def send_public_comment_reply(
                     "error": "Input did not receive text before submit — aborted cleanly",
                 }
 
+            # Step 2.5: If the pasted input is clipped off-screen at the top edge (y<=245 or height==0, e.g. Brave keyboard/scroll
+            # pushed it behind url_bar), scroll up ONCE before submitting so dispatchTap doesn't hit url_bar (y=235) and
+            # any inline Comment/Send button comes into view!
+            inp_cur = next((e for e in mid_els if f"@{e.get('ref')}" == active_reply_input), None)
+            inp_b = (inp_cur or {}).get("bounds") or []
+            if not submit_btn and len(inp_b) >= 4 and (inp_b[3] <= inp_b[1] or inp_b[1] <= 245):
+                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "scroll", "direction": "up", "include_snapshot": False}, timeout=8.0)
+                time.sleep(0.9)
+                scrolled_snap = _snap_comments_page(navigate=False)
+                if isinstance(scrolled_snap, dict) and scrolled_snap.get("ok"):
+                    mid_snap = scrolled_snap
+                    mid_els = mid_snap.get("elements") or []
+                    active_reply_input = _find_active_pasted_input(mid_snap, active_reply_input, clean, reply_bounds=anchor_bounds)
+                    inp_cur2 = next((e for e in mid_els if f"@{e.get('ref')}" == active_reply_input), None)
+                    anchor_bounds = (inp_cur2 or {}).get("bounds") or anchor_bounds
+                    submit_btn = _find_inline_submit_btn(mid_els, anchor_bounds)
+                    _add_step(steps, "scroll_clipped_input_into_view", True, t0, f"target={active_reply_input} submit_btn={submit_btn or 'none'}")
+
             # Step 3: Submit EXACTLY ONCE (tap explicit submit button OR send single Enter submit if none exists)
             if submit_btn:
                 s_ok, s_code, _, s_data = _http_json(

@@ -540,6 +540,76 @@ class TestBrick3Block4Pipe(unittest.TestCase):
         inp = block4_comments.find_inline_reply_input(zoomed_snap, "Mely De Cruz", reply_bounds=[325, 666, 375, 690])
         self.assertEqual(inp, "@e89")
 
+    def test_09_clipped_y235_reply_input_scrolls_into_view_before_submit(self) -> None:
+        reply_txt = "¡Hola! Son 2 gomitas sin azúcar con la cena en Amazon EE. UU., te mandé los detalles por Messenger."
+        snap1 = {
+            "ok": True,
+            "package": block4_comments.BRAVE_PKG,
+            "elements": [
+                {"ref": "e1", "role": "input", "resource_id": "url_bar", "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&selected_item_id=1234567890", "bounds": [42, 88, 844, 235]},
+                {"ref": "e67", "role": "button", "label": "Jsalomonespino Espino", "bounds": [488, 600, 705, 630]},
+                {"ref": "e69", "role": "text", "label": "Price, how can I buy it?", "bounds": [488, 632, 754, 660]},
+                {"ref": "e58", "role": "button", "label": "Reply", "bounds": [548, 665, 598, 690]},
+            ],
+        }
+        snap2_box = {
+            "ok": True,
+            "package": block4_comments.BRAVE_PKG,
+            "elements": snap1["elements"] + [
+                {"ref": "e73", "role": "input", "label": "Reply as Sofía Bienestar", "bounds": [546, 700, 960, 750]},
+            ],
+        }
+        # Mid snap clipped at y=235 (exact fail_public_comment_1796670266649.json failure mode!)
+        mid_clipped = {
+            "ok": True,
+            "package": block4_comments.BRAVE_PKG,
+            "elements": [
+                {"ref": "e1", "role": "input", "resource_id": "url_bar", "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&selected_item_id=1234567890", "bounds": [42, 88, 844, 235]},
+                {"ref": "e73", "role": "input", "label": f"Jsalomonespin {reply_txt[:45]}", "bounds": [546, 235, 1080, 235]},
+            ],
+        }
+        # After scroll up, e73 is visible at y=720 AND Comment submit button @e74 appears!
+        mid_scrolled = {
+            "ok": True,
+            "package": block4_comments.BRAVE_PKG,
+            "elements": [
+                {"ref": "e1", "role": "input", "resource_id": "url_bar", "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&selected_item_id=1234567890", "bounds": [42, 88, 844, 235]},
+                {"ref": "e73", "role": "input", "label": f"Jsalomonespin {reply_txt[:45]}", "bounds": [546, 720, 960, 780]},
+                {"ref": "e74", "role": "button", "label": "Comment", "bounds": [970, 730, 1040, 775]},
+            ],
+        }
+        post_ok = {
+            "ok": True,
+            "package": block4_comments.BRAVE_PKG,
+            "elements": [
+                {"ref": "e1", "role": "input", "resource_id": "url_bar", "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&selected_item_id=1234567890", "bounds": [42, 88, 844, 235]},
+                {"ref": "e75", "role": "text", "label": reply_txt, "bounds": [546, 720, 960, 780]},
+            ],
+        }
+        actions: list[dict] = []
+
+        def fake_http(method: str, url: str, payload: dict | None = None, **kwargs):
+            if payload:
+                actions.append(dict(payload))
+            return True, 200, 10.0, {"ok": True}
+
+        target_obj = {"author": "Jsalomonespino Espino", "text": "Price, how can I buy it?", "reply_ref": "@e58", "score": 88, "tier": "hot", "already_replied": False}
+        with mock.patch.object(block4_comments, "_ensure_commenter_visible", return_value=(snap1, "1538603465993151", target_obj)), \
+             mock.patch.object(block4_comments, "_http_json", side_effect=fake_http), \
+             mock.patch.object(block4_comments, "_snap_comments_page", side_effect=[snap2_box, mid_clipped, mid_scrolled, post_ok]), \
+             mock.patch.object(block4_comments.time, "sleep"):
+            res = block4_comments.send_public_comment_reply(
+                "Jsalomonespino Espino",
+                reply_txt,
+                page_key="sofia",
+                inbound_text="Price, how can I buy it?",
+                post_title="Lo único que sí mantuve",
+                db_path=self.db_path,
+            )
+        self.assertTrue(res["sent"], res)
+        self.assertTrue(any(a.get("action") == "scroll" and a.get("direction") == "up" for a in actions), f"Expected scroll up recovery: {actions}")
+        self.assertTrue(any(a.get("action") == "tap" and a.get("target") == "@e74" for a in actions), f"Expected tap on revealed @e74 Comment btn: {actions}")
+
 
 if __name__ == "__main__":
     unittest.main()
