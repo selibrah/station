@@ -1904,7 +1904,7 @@ def draft_deterministic_fallback(
         "non_us_latam": {
             "sofia": [
                 f"{hi}, qué alegría saludarte. Por ahora las gomitas Rootation Berberine Gummies solo se consiguen en Amazon dentro de EE. UU.; si tienes familia en EE. UU., con gusto te paso el enlace.",
-                f"{hi}, gracias por escribirme, amiga. Ahorita mismo solo están disponibles en Amazon dentro de Estados Unidos, pero si tienes familia en EE. UU., con gusto te paso el enlace.",
+                f"{hi}, gracias por escribirme. Ahorita mismo solo están disponibles en Amazon dentro de Estados Unidos, pero si tienes familia en EE. UU., con gusto te paso el enlace.",
                 f"{hi}, un abrazo. De momento este suplemento solo se vende en Amazon EE. UU. y no hacemos envíos directos fuera del país; si tienes familia en EE. UU., con gusto te paso el enlace.",
             ],
             "carlos": [
@@ -1920,7 +1920,7 @@ def draft_deterministic_fallback(
         },
         "no_card_cash": {
             "sofia": [
-                f"{hi}, amiga, solo se venden en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte). Si no usas tarjeta, puedes pagar en efectivo comprando una Amazon Gift Card en Walmart, CVS o Walgreens: {link}",
+                f"{hi}, solo se venden en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte). Si no usas tarjeta, puedes pagar en efectivo comprando una Amazon Gift Card en Walmart, CVS o Walgreens: {link}",
                 f"{hi}, qué gusto ayudarte. Se piden únicamente en Amazon EE. UU. (frasco de 60 gomitas sin azúcar, 2 al día con tu comida principal). Con efectivo basta comprar una tarjeta regalo de Amazon en Walmart o 7-Eleven: {link}",
                 f"{hi}, claro que sí se puede sin tarjeta: compra una Amazon Gift Card en efectivo en Walmart, Walgreens o CVS, cárgala a tu cuenta de Amazon y pide tu frasco de 60 gomitas (2 al día con la comida fuerte): {link}",
             ],
@@ -1930,14 +1930,14 @@ def draft_deterministic_fallback(
                 f"{hi}, te paso el tip directo: con efectivo compras una Amazon Gift Card en Walmart o CVS y ordenas en Amazon EE. UU. el frasco de 60 gomitas (2 al día con la comida fuerte): {link}",
             ],
             "lupita": [
-                f"{hi}, mija, sin tarjeta también se puede. Ve a Walmart, CVS o Walgreens, compras una tarjeta de regalo de Amazon en efectivo y ahí pides tu frasco de 60 gomitas sin azúcar (2 al día con la comida fuerte): {link}",
+                f"{hi}, corazón, sin tarjeta también se puede. Ve a Walmart, CVS o Walgreens, compras una tarjeta de regalo de Amazon en efectivo y ahí pides tu frasco de 60 gomitas sin azúcar (2 al día con la comida fuerte): {link}",
                 f"{hi}, corazón, en Amazon EE. UU. es donde se consiguen (60 gomitas sin azúcar de berberina y canela, 2 al día con la comida fuerte). Si manejas efectivo, agarras una Amazon Gift Card en Walmart o 7-Eleven y listo: {link}",
                 f"{hi}, claro que sí: solo están en Amazon EE. UU., pero con una Amazon Gift Card comprada en efectivo en Walmart o Walgreens las pides facilito (2 gomitas al día con la comida): {link}",
             ],
         },
         "dosage_how": {
             "sofia": [
-                f"{hi}, amiga, son 2 gomitas al día con tu comida principal; cada frasco trae 60 gomitas sin azúcar de berberina con canela (1 mes) para apoyar tu rutina diaria. Solo están en Amazon EE. UU.: {link}",
+                f"{hi}, qué gusto ayudarte. Son 2 gomitas al día con tu comida principal; cada frasco trae 60 gomitas sin azúcar de berberina con canela (1 mes) para apoyar tu rutina diaria. Solo están en Amazon EE. UU.: {link}",
                 f"{hi}, se toman 2 gomitas al día junto con la comida fuerte. El frasco trae 60 gomitas sin azúcar de berberina con canela y se pide únicamente en Amazon EE. UU.: {link}",
                 f"{hi}, es súper práctico: 2 gomitas diarias con tu comida principal (frasco de 60 gomitas sin azúcar con berberina y canela, rinde 1 mes). Se venden solo en Amazon EE. UU.: {link}",
             ],
@@ -1954,7 +1954,7 @@ def draft_deterministic_fallback(
         },
         "usa_hot": {
             "sofia": [
-                f"{hi}, amiga, qué bueno que estás acá. Se piden directo en Amazon EE. UU. como Rootation Berberine Gummies (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte): {link}",
+                f"{hi}, qué bueno que estás acá. Se piden directo en Amazon EE. UU. como Rootation Berberine Gummies (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte): {link}",
                 f"{hi}, aquí tienes el enlace oficial de Amazon EE. UU. para las 60 gomitas sin azúcar de berberina con canela (2 al día con tu comida principal): {link}",
                 f"{hi}, claro que sí, están disponibles solo en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte). Aquí puedes verlas: {link}",
             ],
@@ -1971,7 +1971,7 @@ def draft_deterministic_fallback(
         },
         "price_info": {
             "sofia": [
-                f"{hi}, amiga, el frasco de 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte, rinde 1 mes) ronda entre $32 y $40 en Amazon EE. UU., según oferta del día. Aquí lo ves: {link}",
+                f"{hi}, el frasco de 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte, rinde 1 mes) ronda entre $32 y $40 en Amazon EE. UU., según oferta del día. Aquí lo ves: {link}",
                 f"{hi}, con gusto te cuento: son 60 gomitas sin azúcar de berberina con canela (2 diarias con la comida principal) y se venden solo en Amazon EE. UU. (~$32-$40): {link}",
                 f"{hi}, gracias por preguntar. Vienen 60 gomitas sin azúcar de berberina y canela (2 al día con la comida fuerte) y solo se consiguen en Amazon EE. UU. Aquí puedes ver el precio actual: {link}",
             ],
