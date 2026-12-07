@@ -2858,6 +2858,113 @@
     ta.focus();
   }
 
+  function openB3NudgeReviewModal(draft) {
+    if (!draft || !draft.ok) return;
+    let dlg = document.getElementById('b3-nudge-modal');
+    if (!dlg) {
+      dlg = safeEl('dialog', {
+        id: 'b3-nudge-modal',
+        className: 'modal-dialog',
+        closedby: 'any',
+        'aria-labelledby': 'b3-nudge-modal-title',
+      });
+      document.body.appendChild(dlg);
+    }
+
+    const buyerName = String(draft.buyer || '');
+    const pageKey = String(draft.page_key || 'sofia');
+    const roundNum = Number(draft.round || 1);
+    const dmLink = String(draft.dm_link || '');
+    const hoursSilent = draft.candidate?.hours_silent;
+
+    const textarea = safeEl('textarea', {
+      id: 'b3-nudge-modal-text',
+      className: 'field-textarea',
+      rows: '4',
+    });
+    textarea.value = String(draft.reply_text || '');
+
+    const charCounter = safeEl('span', {
+      className: 'b3-char-counter mono',
+      textContent: `${textarea.value.length} chars`,
+    });
+    textarea.addEventListener('input', () => {
+      charCounter.textContent = `${textarea.value.length} chars`;
+    });
+
+    const cancelBtn = safeEl('button', { type: 'button', className: 'btn btn-sm', textContent: 'Cancel' });
+    cancelBtn.addEventListener('click', () => dlg.close());
+
+    const sendBtn = safeEl('button', { type: 'button', className: 'btn btn-sm btn-primary', textContent: 'Send Nudge' });
+    sendBtn.addEventListener('click', async () => {
+      const replyText = String(textarea.value || '').trim();
+      if (!replyText) {
+        notify('Nudge text cannot be empty');
+        return;
+      }
+      await withBtnLock(sendBtn, async () => {
+        try {
+          const res = await api('POST', 'api/v1/block3/nudges/send', {
+            buyer_name: buyerName,
+            round: roundNum,
+            reply_text: replyText,
+            page_key: pageKey,
+          });
+          if (res?.result?.sent) {
+            notify(`Sent R${roundNum} nudge to ${res.result.buyer || buyerName}`);
+            dlg.close();
+            if (latestBlock3) {
+              if (res.nudges) latestBlock3.nudges = { ...(latestBlock3.nudges || {}), ...res.nudges, rates: res.rates || latestBlock3.nudges?.rates };
+              renderBlock3(latestBlock3);
+            }
+            refreshBlock3(true);
+          } else if (res?.result?.nudge_cancelled_replied) {
+            notify(`Cancelled nudge for ${buyerName} — buyer already replied live!`);
+            dlg.close();
+            refreshBlock3(true);
+          } else {
+            notify(res?.result?.error || 'Could not send nudge');
+          }
+        } catch (err) {
+          if (err.message !== 'AUTH_REQUIRED') notify(`Nudge send failed: ${err.message}`);
+        }
+      });
+    });
+
+    const body = safeEl(
+      'div',
+      { className: 'dialog-body b3-nudge-modal-body' },
+      safeEl(
+        'div',
+        { className: 'vd-head' },
+        safeEl('h2', { id: 'b3-nudge-modal-title', textContent: `Review R${roundNum} Recovery Nudge` }),
+        safeEl('button', { type: 'button', className: 'btn btn-ghost btn-sm', 'aria-label': 'Close nudge review', textContent: '✕' })
+      ),
+      safeEl(
+        'div',
+        { className: 'b3-nudge-modal-meta' },
+        safeEl('strong', { textContent: buyerName }),
+        safeEl('span', { className: 'state-chip', textContent: pageKey }),
+        safeEl('span', { className: 'state-chip ok', textContent: `R${roundNum}` }),
+        hoursSilent != null ? safeEl('span', { className: 'state-chip warn', textContent: `${hoursSilent}h silent` }) : null
+      ),
+      dmLink ? safeEl('div', { className: 'b3-nudge-modal-link mono', textContent: `Link: ${dmLink}` }) : null,
+      safeEl(
+        'div',
+        { className: 'b3-nudge-modal-label-row' },
+        safeEl('label', { className: 'field-label', for: 'b3-nudge-modal-text', textContent: 'Spanish Recovery Nudge (Editable)' }),
+        charCounter
+      ),
+      textarea
+    );
+    const closeX = body.querySelector('.vd-head button');
+    if (closeX) closeX.addEventListener('click', () => dlg.close());
+
+    const actions = safeEl('div', { className: 'dialog-actions' }, cancelBtn, sendBtn);
+    dlg.replaceChildren(body, actions);
+    if (!dlg.open) dlg.showModal();
+  }
+
   function renderBlock3(b3) {
     latestBlock3 = b3;
     const h = b3.humanized;
@@ -3082,8 +3189,9 @@
     const renderFunnelInto = (container, funnel, pageScope) => {
       if (!container) return;
       if (!funnel || !funnel.counts) {
-        container.innerHTML = '';
-        container.appendChild(safeEl('div', { className: 'eng-empty', textContent: 'No DM funnel data yet — run Scan Brave Inbox to populate.' }));
+        container.replaceChildren(
+          safeEl('div', { className: 'eng-empty', textContent: 'No DM funnel data yet — run Scan Brave Inbox to populate.' })
+        );
         return;
       }
       const c = funnel.counts;
@@ -3091,6 +3199,17 @@
       const sla = funnel.sla || {};
       const buckets = funnel.buckets || {};
       const topObj = Array.isArray(funnel.objections_breakdown) && funnel.objections_breakdown.length ? funnel.objections_breakdown[0] : null;
+      const breakersMap = b3.breakers?.channels || {};
+      const cockpitPages = Array.isArray(b3.cockpit?.pages) ? b3.cockpit.pages : [];
+      const nudgesObj = b3.nudges || {};
+      const nudgeStats = nudgesObj.stats || {};
+      const nudgeRates = nudgesObj.rates || {};
+      const nudgeCandidates = Array.isArray(nudgesObj.candidates) ? nudgesObj.candidates : [];
+      const nudgeByKey = new Map();
+      for (const nc of nudgeCandidates) {
+        if (nc?.buyer_key) nudgeByKey.set(String(nc.buyer_key).toLowerCase(), nc);
+        if (nc?.display_name) nudgeByKey.set(String(nc.display_name).trim().toLowerCase(), nc);
+      }
 
       if (!b3FunnelActiveBucket) {
         b3FunnelActiveBucket = c.stalled_24h > 0 ? 'stalled_24h' : (c.waiting_hot > 0 ? 'waiting_hot' : 'link_sent');
@@ -3146,6 +3265,34 @@
         renderBlock3Funnel(b3);
       });
 
+      const breakerDefs = [
+        ['direct_dm', 'DM'],
+        ['public_comment', 'Comments'],
+        ['c2dm', 'C2DM'],
+        ['direct_dm_nudge', 'Nudge'],
+      ];
+      const breakerPills = safeEl(
+        'div',
+        { className: 'b3-breaker-pills', role: 'group', 'aria-label': '4-channel live circuit breakers' },
+        ...breakerDefs.map(([chKey, label]) => {
+          const br = breakersMap[chKey] || {};
+          const isOpen = Boolean(br.open);
+          const fails = Number(br.consecutive_failures || 0);
+          const remSec = Math.max(0, Math.ceil(Number(br.remaining_sec || 0)));
+          const tone = isOpen ? 'is-fault' : (fails > 0 ? 'is-warn' : 'is-ok');
+          const text = isOpen ? `${label} ${remSec}s` : (fails > 0 ? `${label} (${fails})` : label);
+          const title = isOpen
+            ? `${label} breaker OPEN (${remSec}s left): ${br.last_reason || 'cooldown active'}`
+            : (fails > 0 ? `${label}: ${fails} recent failure(s)` : `${label}: Closed (0 failures)`);
+          return safeEl(
+            'span',
+            { className: `b3-breaker-pill ${tone}`, title },
+            safeEl('span', { className: 'b3-breaker-dot', 'aria-hidden': 'true' }),
+            safeEl('span', { textContent: text })
+          );
+        })
+      );
+
       const head = safeEl(
         'div',
         { className: 'panel-head b3-funnel-head' },
@@ -3161,6 +3308,7 @@
         safeEl(
           'div',
           { className: 'b3-funnel-head-actions' },
+          breakerPills,
           safeEl('span', {
             className: `state-chip ${c.stalled_24h > 0 ? 'warn' : 'ok'}`,
             textContent: c.stalled_24h > 0 ? `${c.stalled_24h} need follow-up` : 'Funnel clear',
@@ -3231,6 +3379,85 @@
       );
       container.appendChild(pageStrip);
 
+      // Strip 2: Per-Page LinkTw.in Attribution & 1-Click ManyChat Toggle
+      const fallbackPages = pageMeta.map((pm) => {
+        const stats = perPage[pm.key] || {};
+        return {
+          page_key: pm.key,
+          page_name: pm.label,
+          manychat_managed: false,
+          linktwin_clicks: 0,
+          dm_links_sent: Number(stats.link_sent || 0) + Number(stats.stalled_24h || 0) + Number(stats.purchased || 0),
+          click_to_dm_pct: 0,
+        };
+      });
+      const attrPages = cockpitPages.length ? cockpitPages : fallbackPages;
+      const cockpitStrip = safeEl(
+        'div',
+        { className: 'b3-cockpit-strip', role: 'group', 'aria-label': 'LinkTw.in attribution and ManyChat controls' },
+        ...attrPages.map((pg) => {
+          const pk = String(pg.page_key || '').toLowerCase();
+          const shortName = pk === 'sofia' ? 'Sofía' : (pk === 'carlos' ? 'Carlos' : (pk === 'lupita' ? 'Doña Lupita' : (pg.page_name || pk)));
+          const ltClicks = Number(pg.linktwin_clicks || 0);
+          const dmLinks = Number(pg.dm_links_sent || 0);
+          const isMc = Boolean(pg.manychat_managed);
+          const toggleBtn = safeEl('button', {
+            type: 'button',
+            className: `b3-mc-toggle ${isMc ? 'is-manychat' : 'is-brave'}`.trim(),
+            'aria-pressed': String(isMc),
+            title: isMc ? 'ManyChat handles this page — Brave yields. Click to return to Brave Auto.' : 'Brave Auto active. Click to yield this page to ManyChat.',
+            textContent: isMc ? 'ManyChat ON' : 'Brave Auto',
+          });
+          toggleBtn.addEventListener('click', async () => {
+            await withBtnLock(toggleBtn, async () => {
+              try {
+                const nextMc = !isMc;
+                const res = await api('POST', 'api/v1/pages/update', {
+                  page_key: pk,
+                  manychat_managed: nextMc,
+                });
+                if (res && res.result?.ok !== false) {
+                  notify(`${shortName}: ${nextMc ? 'ManyChat ON (Brave yielded)' : 'Brave Auto ON'}`);
+                  if (res.block3) {
+                    const curScope = getEngPageKey('b3');
+                    if ((res.block3.scope_page_key || res.block3.page_key) === curScope) {
+                      renderBlock3(res.block3);
+                    } else if (latestBlock3) {
+                      if (res.block3.cockpit) latestBlock3.cockpit = res.block3.cockpit;
+                      if (res.block3.breakers) latestBlock3.breakers = res.block3.breakers;
+                      renderBlock3(latestBlock3);
+                    }
+                  } else {
+                    refreshBlock3(true);
+                  }
+                } else {
+                  notify(res?.result?.error || 'Could not toggle ManyChat mode');
+                }
+              } catch (err) {
+                if (err.message !== 'AUTH_REQUIRED') notify(`ManyChat toggle failed: ${err.message}`);
+              }
+            });
+          });
+          return safeEl(
+            'div',
+            { className: `b3-cockpit-card${isMc ? ' is-manychat' : ''}` },
+            safeEl(
+              'div',
+              { className: 'b3-cockpit-card-info' },
+              safeEl('span', { className: `eng-dot eng-dot--${pk}`, 'aria-hidden': 'true' }),
+              safeEl('span', { className: 'b3-cockpit-name', textContent: shortName }),
+              safeEl('span', {
+                className: 'b3-cockpit-metric mono',
+                title: `${pg.click_to_dm_pct ?? 0}% click/DM ratio`,
+                textContent: `🔗 ${ltClicks} LT clicks · ${dmLinks} DMs`,
+              })
+            ),
+            toggleBtn
+          );
+        })
+      );
+      container.appendChild(cockpitStrip);
+
       const pulse = safeEl(
         'div',
         { className: 'b3-funnel-pulse' },
@@ -3243,6 +3470,35 @@
           : null
       );
       container.appendChild(pulse);
+
+      // Strip 3: Safe Recovery Nudge KPI Bar
+      const autoNudgeOn = Boolean(nudgesObj.auto_nudge_enabled);
+      const r1Elig = Number(nudgeStats.r1_eligible || 0);
+      const r2Elig = Number(nudgeStats.r2_eligible || 0);
+      const nudgedTot = Number(nudgeStats.nudged_total || 0);
+      const repliedAfter = Number(nudgeStats.replied_after_nudge || 0);
+      const wonAfter = Number(nudgeStats.won_after_nudge || 0);
+      const nHr = Number(nudgeRates.hr_count || 0);
+      const nMaxHr = Number(nudgeRates.max_hr || 4);
+      const nDay = Number(nudgeRates.day_count || 0);
+      const nMaxDay = Number(nudgeRates.max_day || 15);
+      const nudgeKpiBar = safeEl(
+        'div',
+        { className: 'b3-nudge-kpi-bar', role: 'region', 'aria-label': 'Recovery nudge controls and metrics' },
+        safeEl('span', {
+          className: `state-chip ${autoNudgeOn ? 'warn' : 'ok'}`,
+          textContent: autoNudgeOn ? 'Auto-Nudge: ON' : 'Auto-Nudge: OFF (1-Tap Manual)',
+        }),
+        safeEl('span', {
+          className: 'b3-nudge-kpi-flow',
+          textContent: `Eligible (${r1Elig} R1 / ${r2Elig} R2) → ${nudgedTot} Nudged → ${repliedAfter} Replied → ${wonAfter} Won`,
+        }),
+        safeEl('span', {
+          className: 'b3-pulse-pill mono',
+          textContent: `Cap: ${nHr}/${nMaxHr} hr · ${nDay}/${nMaxDay} day`,
+        })
+      );
+      container.appendChild(nudgeKpiBar);
 
       const listWrap = safeEl('div', { className: 'b3-funnel-list', hidden: b3FunnelListCollapsed });
       if (!activeItems.length) {
@@ -3311,6 +3567,64 @@
           };
           if (buyer.funnel_stage !== 'purchased') {
             actions.appendChild(makeStageBtn('✓ Won Sale', 'purchased', 'btn-primary'));
+          }
+          const matchedNudge = (b3FunnelActiveBucket === 'stalled_24h' || buyer.funnel_stage === 'stalled_24h')
+            ? (nudgeByKey.get(String(buyer.buyer_key || '').toLowerCase()) || nudgeByKey.get(String(buyer.display_name || '').trim().toLowerCase()) || null)
+            : null;
+          if (matchedNudge) {
+            const draftNudgeBtn = safeEl('button', {
+              type: 'button',
+              className: 'btn btn-sm btn-primary b3-nudge-draft-btn',
+              textContent: '🔔 Draft Nudge',
+            });
+            draftNudgeBtn.addEventListener('click', async () => {
+              await withBtnLock(draftNudgeBtn, async () => {
+                try {
+                  const res = await api('POST', 'api/v1/block3/nudges/draft', {
+                    buyer_name: buyer.display_name,
+                    round: matchedNudge.round || 1,
+                    page_key: buyer.page_key || pageScope,
+                  });
+                  if (res?.ok && res.result?.ok) {
+                    openB3NudgeReviewModal(res.result);
+                  } else {
+                    notify(res?.result?.error || 'Buyer not eligible for nudge');
+                  }
+                } catch (err) {
+                  if (err.message !== 'AUTH_REQUIRED') notify(`Draft nudge error: ${err.message}`);
+                }
+              });
+            });
+            actions.appendChild(draftNudgeBtn);
+
+            const dismissNudgeBtn = safeEl('button', {
+              type: 'button',
+              className: 'btn btn-sm b3-nudge-dismiss-btn',
+              textContent: '✕ Dismiss',
+            });
+            dismissNudgeBtn.addEventListener('click', async () => {
+              await withBtnLock(dismissNudgeBtn, async () => {
+                try {
+                  const res = await api('POST', 'api/v1/block3/nudges/dismiss', {
+                    buyer_name: buyer.display_name,
+                    page_key: buyer.page_key || pageScope,
+                  });
+                  if (res?.ok) {
+                    notify(`Dismissed nudge for ${buyer.display_name}`);
+                    if (latestBlock3) {
+                      if (res.nudges) latestBlock3.nudges = { ...(latestBlock3.nudges || {}), ...res.nudges };
+                      renderBlock3(latestBlock3);
+                    }
+                    refreshBlock3(true);
+                  } else {
+                    notify(res?.result?.error || 'Could not dismiss nudge');
+                  }
+                } catch (err) {
+                  if (err.message !== 'AUTH_REQUIRED') notify(`Dismiss error: ${err.message}`);
+                }
+              });
+            });
+            actions.appendChild(dismissNudgeBtn);
           }
           if (buyer.funnel_stage !== 'stalled_24h') {
             actions.appendChild(makeStageBtn('🔔 Follow-Up', 'stalled_24h', ''));

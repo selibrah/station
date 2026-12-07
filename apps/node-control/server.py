@@ -2099,6 +2099,20 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if path == "/api/v1/block3/cockpit":
+            if not self._require_auth():
+                return
+            pk = (_query_param(query, "page_key", "all") or "all").strip().lower()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "cockpit": block3_closer.build_cockpit_attribution(pk),
+                    "breakers": pipeline_guardrails.get_breakers_status(),
+                    "nudges": buyer_memory.list_nudge_candidates(page_key=pk),
+                },
+            )
+            return
         if path == "/api/v1/block4/status":
             if not self._require_auth():
                 return
@@ -3210,6 +3224,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 "public_hr_cap",
                 "public_day_cap",
                 "auto_ramp_enabled",
+                "manychat_managed",
             ):
                 if k in raw_pg:
                     pg_updates[k] = raw_pg[k]
@@ -3217,8 +3232,20 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             res = upd_fn(pk, pg_updates)
             if res.get("ok"):
                 pg = res["page"]
-                append_event("ok", f"Multi-Page config updated: {pg['page_name']} (enabled={pg['enabled']}, mode={pg['mode']}, asset_id={pg['asset_id'] or 'pending'})")
-            self._send_json(HTTPStatus.OK, {"result": res, "page": res.get("page"), "pages": res.get("pages"), "block9": block9_strategist.collect_block9_status()})
+                append_event(
+                    "ok",
+                    f"Multi-Page config updated: {pg['page_name']} (enabled={pg['enabled']}, mode={pg['mode']}, manychat_managed={pg.get('manychat_managed', False)}, asset_id={pg['asset_id'] or 'pending'})",
+                )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "result": res,
+                    "page": res.get("page"),
+                    "pages": res.get("pages"),
+                    "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk),
+                    "block9": block9_strategist.collect_block9_status(),
+                },
+            )
             return
         if path == "/api/v1/profiles/create":
             create_fn = getattr(pages_registry, "create_page", None)

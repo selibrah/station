@@ -4376,6 +4376,142 @@ input[type="checkbox"][switch] {
   border-color: var(--accent-action);
   color: var(--ink-primary);
 }
+/* Brick #6 Executive Cockpit: 4-Channel Breakers, LinkTw.in + ManyChat Strip & Nudge Controls */
+.b3-breaker-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.b3-breaker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-inset);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.b3-breaker-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--signal-ok);
+  flex: 0 0 auto;
+}
+.b3-breaker-pill.is-ok .b3-breaker-dot { background: var(--signal-ok); }
+.b3-breaker-pill.is-warn {
+  border-color: color-mix(in srgb, var(--signal-warn) 55%, var(--border-hairline));
+  color: var(--ink-primary);
+}
+.b3-breaker-pill.is-warn .b3-breaker-dot { background: var(--signal-warn); }
+.b3-breaker-pill.is-fault {
+  border-color: color-mix(in srgb, var(--signal-fault) 65%, var(--border-hairline));
+  color: var(--signal-fault);
+}
+.b3-breaker-pill.is-fault .b3-breaker-dot { background: var(--signal-fault); }
+
+.b3-cockpit-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 16px;
+}
+.b3-cockpit-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-raised);
+  min-width: 0;
+}
+.b3-cockpit-card.is-manychat {
+  border-color: color-mix(in srgb, var(--signal-warn) 55%, var(--border-hairline));
+  background: color-mix(in srgb, var(--signal-warn) 7%, var(--surface-raised));
+}
+.b3-cockpit-card-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.b3-cockpit-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+.b3-cockpit-metric {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.b3-mc-toggle {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-inset);
+  color: var(--ink-primary);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.b3-mc-toggle.is-brave {
+  border-color: color-mix(in srgb, var(--signal-ok) 50%, var(--border-hairline));
+}
+.b3-mc-toggle.is-manychat {
+  border-color: var(--signal-warn);
+  background: color-mix(in srgb, var(--signal-warn) 18%, var(--surface-raised));
+}
+.b3-nudge-kpi-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 16px;
+}
+.b3-nudge-kpi-flow {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+.b3-nudge-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.b3-nudge-modal-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.b3-nudge-modal-link {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  word-break: break-all;
+}
+.b3-nudge-modal-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+@media (max-width: 780px) {
+  .b3-cockpit-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .b3-funnel-list {
   display: flex;
   flex-direction: column;

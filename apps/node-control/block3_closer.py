@@ -3354,6 +3354,109 @@ def build_block3_humanized(
     }
 
 
+def _extract_linktwin_slug(url: str) -> str:
+    s = str(url or "").strip().rstrip("/")
+    if not s:
+        return ""
+    return s.split("/")[-1].lower()
+
+
+def _load_linktwin_slug_clicks() -> dict[str, int]:
+    env_dir = os.environ.get("NODE_CONTROL_DATA_DIR", "").strip()
+    if env_dir:
+        candidates = [Path(env_dir) / "block5_linktwin_cache.json"]
+    else:
+        candidates = [
+            Path.home() / "station-node-control" / "data" / "block5_linktwin_cache.json",
+            Path(__file__).resolve().parent / "data" / "block5_linktwin_cache.json",
+        ]
+    for cache_path in candidates:
+        try:
+            if not cache_path.is_file():
+                continue
+            raw = json.loads(cache_path.read_text(encoding="utf-8", errors="replace"))
+            if not isinstance(raw, dict):
+                continue
+            sc = raw.get("slug_clicks") or {}
+            if isinstance(sc, dict):
+                out: dict[str, int] = {}
+                for k, v in sc.items():
+                    sk = str(k or "").strip().lower()
+                    if not sk:
+                        continue
+                    try:
+                        out[sk] = int(v or 0)
+                    except (TypeError, ValueError):
+                        out[sk] = 0
+                return out
+        except Exception:
+            continue
+    return {}
+
+
+def build_cockpit_attribution(page_key: str = "all", db_path: Path | None = None) -> dict[str, Any]:
+    """Combine registered pages, live LinkTw.in slug clicks, and per-page DM funnel metrics."""
+    scope_pk = (page_key or "all").strip().lower() or "all"
+    pages_raw = pages_registry.load_pages()
+    slug_clicks = _load_linktwin_slug_clicks()
+    funnel = buyer_memory.build_sales_funnel_summary(page_key="all", db_path=db_path)
+    per_page = funnel.get("per_page") or {}
+
+    pages_out: list[dict[str, Any]] = []
+    tot_clicks = 0
+    tot_dms = 0
+    mc_count = 0
+
+    for pg in pages_raw:
+        if not isinstance(pg, dict):
+            continue
+        pk = str(pg.get("page_key") or "").strip().lower()
+        if not pk:
+            continue
+        dm_link = str(pg.get("dm_link") or pg.get("bio_link") or "").strip()
+        slug = _extract_linktwin_slug(dm_link)
+        lt_clicks = int(slug_clicks.get(slug) or 0) if slug else 0
+        p_stats = per_page.get(pk) or {}
+        waiting_hot = int(p_stats.get("waiting_hot") or 0)
+        stalled_24h = int(p_stats.get("stalled_24h") or 0)
+        link_sent = int(p_stats.get("link_sent") or 0)
+        purchased = int(p_stats.get("purchased") or 0)
+        dm_links_sent = link_sent + stalled_24h + purchased
+        click_to_dm_pct = round((lt_clicks / dm_links_sent) * 100.0, 1) if dm_links_sent > 0 else 0.0
+        mc_managed = bool(pg.get("manychat_managed", False))
+
+        tot_clicks += lt_clicks
+        tot_dms += dm_links_sent
+        if mc_managed:
+            mc_count += 1
+
+        pages_out.append(
+            {
+                "page_key": pk,
+                "page_name": str(pg.get("page_name") or pk),
+                "dm_link": dm_link,
+                "slug": slug,
+                "manychat_managed": mc_managed,
+                "enabled": bool(pg.get("enabled", False)),
+                "linktwin_clicks": lt_clicks,
+                "dm_links_sent": dm_links_sent,
+                "waiting_hot": waiting_hot,
+                "stalled_24h": stalled_24h,
+                "click_to_dm_pct": click_to_dm_pct,
+            }
+        )
+
+    return {
+        "scope_page_key": scope_pk,
+        "pages": pages_out,
+        "totals": {
+            "linktwin_clicks": tot_clicks,
+            "dm_links_sent": tot_dms,
+            "manychat_pages_count": mc_count,
+        },
+    }
+
+
 def collect_block3_status(page_key: str = "") -> dict[str, Any]:
     req_pk = (page_key or "").strip().lower()
     funnel_scope = "all" if req_pk in ("", "all") else req_pk
@@ -3378,6 +3481,11 @@ def collect_block3_status(page_key: str = "") -> dict[str, Any]:
         personas = buyer_memory.list_personas()
         profiles = buyer_memory.list_buyer_profiles(limit=25)
         funnel = buyer_memory.build_sales_funnel_summary(page_key=funnel_scope)
+        nudges_data = buyer_memory.list_nudge_candidates(page_key=funnel_scope)
+        nudge_rates = get_rate_stats("direct_dm_nudge", asset_id=aid, all_pages=(funnel_scope == "all"))
+        auto_cfg = load_auto_config()
+        cockpit = build_cockpit_attribution(page_key=funnel_scope)
+        breakers = pipeline_guardrails.get_breakers_status()
         return {
             "ok": True,
             "block": 3,
@@ -3399,6 +3507,13 @@ def collect_block3_status(page_key: str = "") -> dict[str, Any]:
             "personas": personas,
             "profiles": profiles,
             "humanized": humanized,
+            "nudges": {
+                **nudges_data,
+                "rates": {k: v for k, v in nudge_rates.items() if k != "recent_buyers_24h"},
+                "auto_nudge_enabled": bool(auto_cfg.get("auto_nudge_enabled", False)),
+            },
+            "cockpit": cockpit,
+            "breakers": breakers,
         }
 
 
