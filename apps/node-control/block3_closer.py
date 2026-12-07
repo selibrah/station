@@ -2281,9 +2281,22 @@ def _lint_dm_with_bio(
 
 _NON_US_LATAM_TERMS = (
     "republica dominicana",
-    "costa rica",
+    "rep. dominicana",
+    "rep dominicana",
+    "santo domingo",
+    "ciudad de mexico",
+    "estado de mexico",
+    "ciudad juarez",
+    "buenos aires",
+    "san salvador",
+    "del salvador",
     "el salvador",
+    "salvadoreno",
+    "salvadorena",
+    "costa rica",
     "guadalajara",
+    "tegucigalpa",
+    "barranquilla",
     "monterrey",
     "michoacan",
     "guanajuato",
@@ -2295,11 +2308,22 @@ _NON_US_LATAM_TERMS = (
     "venezuela",
     "nicaragua",
     "guayaquil",
+    "cartagena",
+    "hermosillo",
+    "barcelona",
+    "maracaibo",
+    "montevideo",
     "veracruz",
     "colombia",
     "medellin",
     "honduras",
     "paraguay",
+    "santiago",
+    "asuncion",
+    "acapulco",
+    "mazatlan",
+    "culiacan",
+    "cd juarez",
     "tijuana",
     "jalisco",
     "yucatan",
@@ -2308,6 +2332,10 @@ _NON_US_LATAM_TERMS = (
     "ecuador",
     "bolivia",
     "uruguay",
+    "managua",
+    "caracas",
+    "morelia",
+    "salvador",
     "oaxaca",
     "puebla",
     "cancun",
@@ -2318,11 +2346,17 @@ _NON_US_LATAM_TERMS = (
     "mexico",
     "espana",
     "madrid",
+    "toluca",
+    "habana",
+    "edomex",
+    "la paz",
     "quito",
     "chile",
     "cdmx",
     "lima",
     "peru",
+    "cuba",
+    "cali",
 )
 _US_LOCATION_TERMS = (
     "estados unidos",
@@ -2402,6 +2436,176 @@ def detect_non_us_latam(text: str) -> str:
     return ""
 
 
+_POLITE_CLOSING_TOKENS = (
+    "gracias por la informacion",
+    "gracias por la info",
+    "muchas gracias",
+    "muchisimas gracias",
+    "mil gracias",
+    "ok gracias",
+    "okey gracias",
+    "okay gracias",
+    "ok grasias",
+    "okey grasias",
+    "okay grasias",
+    "dios te bendiga",
+    "dios los bendiga",
+    "muy amable",
+    "gracias",
+    "grasias",
+    "gracia",
+    "grax",
+    "bendiciones",
+    "perfecto",
+    "excelente",
+    "entendido",
+    "esta bien",
+    "ta bien",
+    "muy bien",
+    "de nada",
+    "saludos",
+    "genial",
+    "listo",
+    "claro",
+    "bueno",
+    "okey",
+    "okay",
+    "sale",
+    "vale",
+    "ok",
+)
+_CLOSING_DISQUALIFIER_RE = re.compile(
+    r"[?¿]|\b("
+    r"cuanto|precio|costo|cuesta|vale\s+cuanto|link|enlace|donde|como|dosis|"
+    r"toma|toman|tarjeta|efectivo|cash|envio|envian|pedido|pedir|comprar|"
+    r"ordenar|quiero|necesito|sirve|sirven|azucar|ingrediente|frasco|tienda|"
+    r"amazon|telefono|numero|familia|casillero|estados\s+unidos|eeuu|usa|"
+    r"duda|pregunta|cuando|llega|llego|llegaron|reembolso|devolucion|cancelar"
+    r")\b",
+    re.I,
+)
+_EXPLICIT_LINK_REQUEST_RE = re.compile(
+    r"\b("
+    r"link|enlace|donde\s+compro|donde\s+se\s+compra|donde\s+lo\s+compro|"
+    r"como\s+compro|como\s+lo\s+pido|pasame|mandame|enviame|pagina|web|"
+    r"comprar|pedir|ordenar|volver\s+a\s+enviar|otra\s+vez\s+el\s+enlace"
+    r")\b",
+    re.I,
+)
+
+
+def is_polite_closing_message(text: str) -> bool:
+    """Detect short polite thank-you/acknowledgment closings (e.g. 'Okey grasias', 'Ok gracias', '👍')."""
+    raw = (text or "").strip()
+    if not raw or len(raw) > 60:
+        return False
+    norm = _fold_text(raw)
+    if _CLOSING_DISQUALIFIER_RE.search(norm):
+        return False
+    if any(em in raw for em in ("👍", "🙏", "❤️", "👌", "😊", "🙌", "💐")) and len(norm) <= 20:
+        return True
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", norm)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned or len(cleaned) > 48:
+        return False
+    for tok in _POLITE_CLOSING_TOKENS:
+        if cleaned == tok or re.search(rf"\b{re.escape(tok)}\b", cleaned):
+            return True
+    return False
+
+
+def _page_already_sent_link(page_messages: list[str] | None, dm_link: str = "") -> bool:
+    """Return True if our page already sent the Amazon/LinkTw.in URL earlier in this chat."""
+    bio = (dm_link or "").strip() or _cur_dm_link()
+    bio_slug = bio.lower().split("://", 1)[-1].rstrip("/") if bio else ""
+    for msg in (page_messages or []):
+        low = (msg or "").lower()
+        if not low:
+            continue
+        if (bio_slug and bio_slug in low) or ("linktw.in/" in low) or ("linktwin.co/" in low) or ("amzn.to/" in low):
+            return True
+    return False
+
+
+def _detect_thread_non_us_latam(msgs: list[str] | None, memory_block: str = "") -> str:
+    """Check latest messages AND full buyer history for non-US LatAm (unless buyer mentions a US location)."""
+    all_msgs = [m for m in (msgs or []) if m]
+    latest = " ".join(all_msgs[-2:]) if all_msgs else ""
+    loc = detect_non_us_latam(latest)
+    if loc:
+        return loc
+    full_in = " ".join(all_msgs)
+    loc = detect_non_us_latam(full_in)
+    if loc:
+        return loc
+    fold_in = _fold_text(full_in)
+    has_us_in = any(
+        (us_t in fold_in if "." in us_t else bool(re.search(rf"\b{re.escape(us_t)}\b", fold_in)))
+        for us_t in _US_LOCATION_TERMS
+    )
+    if memory_block and not has_us_in:
+        buyer_mem_lines = []
+        for line in (memory_block or "").splitlines():
+            s = line.strip()
+            low = s.lower()
+            if low.startswith(("- buyer:", "buyer:", "- in:", "[in]", "location:", "ubicacion:", "ubicación:")):
+                buyer_mem_lines.append(s)
+        if buyer_mem_lines:
+            mem_loc = detect_non_us_latam(" ".join(buyer_mem_lines))
+            if mem_loc:
+                return mem_loc
+    return ""
+
+
+def _draft_polite_closing(buyer_name: str, page_key: str = "sofia") -> dict[str, Any]:
+    """Build a short, warm, human 0-link closing when buyer says 'Okey grasias' / 'Gracias'."""
+    pk = (page_key or "sofia").strip().lower()
+    if pk not in ("sofia", "carlos", "lupita"):
+        pk = "sofia"
+    fn = _first_name(buyer_name)
+    fn_comma = f", {fn}" if fn else ""
+    closings = {
+        "sofia": [
+            f"¡Con mucho gusto{fn_comma}! Aquí quedo a la orden por si te surge cualquier otra duda. Un abrazo.",
+            f"¡Para servirte{fn_comma}! Cualquier duda que tengas más adelante, por aquí ando con mucho gusto.",
+        ],
+        "carlos": [
+            f"¡Con mucho gusto{fn_comma}! Aquí ando al pendiente por si necesitas cualquier otra cosa.",
+            f"¡A la orden{fn_comma}! Si más adelante te surge otra duda, por aquí me escribes sin problema.",
+        ],
+        "lupita": [
+            f"¡Con mucho gusto{fn_comma}, corazón! Aquí estoy para lo que necesites, muchas bendiciones.",
+            f"¡Para servirte{fn_comma}, mi vida! Cualquier cosita que se te ofrezca, por aquí me encuentras.",
+        ],
+    }
+    variants = closings[pk]
+    idx = sum(ord(ch) for ch in f"{buyer_name}:{pk}:close") % len(variants)
+    text = variants[idx]
+    lint_ok, issues = _lint_dm_with_bio(text, allow_no_link=True)
+    return {
+        "draft_text": text,
+        "lint_ok": lint_ok,
+        "lint_issues": issues,
+        "ai_provider": "deterministic-polite-close",
+        "ai_latency_ms": 0.0,
+        "draft_source": "deterministic_polite_close",
+        "fallback_reason": "polite_closing_ack",
+        "is_non_us_latam": False,
+        "non_us_location": "",
+        "allow_no_link": True,
+    }
+
+
+def _strip_urls_clean(text: str) -> str:
+    """Remove redundant LinkTw.in/HTTP URLs cleanly when a link card was already sent above."""
+    cleaned = re.sub(r"https?://\S+|\b(?:linktw\.in|linktwin\.co|amzn\.to)/\S+", "", text or "", flags=re.I)
+    cleaned = re.sub(r"\s*[:\-—]\s*$", "", cleaned.strip())
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    if cleaned and cleaned[-1] not in ".!?":
+        cleaned += "."
+    return cleaned
+
+
 def _first_name(buyer_name: str) -> str:
     raw = re.sub(r"[^A-Za-zÁÉÍÓÚÑáéíóúñüÜ\s'-]", " ", (buyer_name or "").strip())
     parts = [p for p in raw.split() if len(p) >= 2]
@@ -2443,6 +2647,7 @@ def draft_deterministic_fallback(
     dm_link: str = "",
     persona_voice: str = "",
     prior_outbound_count: int = 0,
+    omit_link: bool = False,
 ) -> dict[str, Any]:
     """Build a compliant, persona-adapted Spanish DM when Pocket AI fails or buyer is outside US."""
     pk = (page_key or "sofia").strip().lower()
@@ -2604,9 +2809,12 @@ def draft_deterministic_fallback(
     variants = (followup_templates if is_followup else templates)[intent][pk]
     idx = sum(ord(ch) for ch in f"{buyer_name}:{inbound_text}:{prior_outbound_count}") % len(variants)
     text = variants[idx]
-    if not is_latam:
+    no_link = bool(is_latam or omit_link)
+    if no_link and not is_latam:
+        text = _strip_urls_clean(text)
+    elif not no_link:
         text = fit_reply_within_limit(text, link, max_chars=410)
-    lint_ok, issues = _lint_dm_with_bio(text, allow_no_link=is_latam, required_link=link)
+    lint_ok, issues = _lint_dm_with_bio(text, allow_no_link=no_link, required_link=link)
     return {
         "ok": lint_ok,
         "intent": intent,
@@ -2614,6 +2822,7 @@ def draft_deterministic_fallback(
         "lint_ok": lint_ok,
         "lint_issues": issues,
         "is_non_us_latam": is_latam,
+        "allow_no_link": no_link,
         "multi_turn_followup": is_followup,
         "draft_source": "deterministic_fallback",
     }
@@ -2632,13 +2841,29 @@ def _generate_dm_draft(
     steps: list[dict[str, Any]],
     prior_outbound_count: int = 0,
 ) -> dict[str, Any]:
-    """Generate a compliant DM via Pocket AI with non-US LatAm guard and zero-stall deterministic fallback."""
+    """Generate a compliant DM via Pocket AI with non-US LatAm guard, polite closing, link-dedupe, and deterministic fallback."""
     latest_inbound = " ".join(msgs[-2:]) if msgs else ""
-    non_us_loc = detect_non_us_latam(latest_inbound)
+    last_single_inbound = (msgs[-1] if msgs else "").strip()
+    link_already_sent = _page_already_sent_link(page_messages, dm_link)
+    has_prior_reply = bool(int(prior_outbound_count or 0) >= 1 or (page_messages or []))
+
+    # 1. Polite thank-you / closing ack after we already replied -> short, warm, human 0-link closing (no spam!)
+    if has_prior_reply and last_single_inbound and is_polite_closing_message(last_single_inbound):
+        pc = _draft_polite_closing(buyer_name, page_key=page_key)
+        steps.append({
+            "step": "polite_closing_ack",
+            "status": "ok" if pc["lint_ok"] else "warn",
+            "detail": f"len={len(pc['draft_text'])} lint_ok={pc['lint_ok']} link_already_sent={link_already_sent}",
+            "ts": time.time(),
+        })
+        return pc
+
+    # 2. Full-thread + memory Non-US LatAm guard (catches 'del Salvador' & remembers Turn-1 country on Turn-2!)
+    non_us_loc = _detect_thread_non_us_latam(msgs, memory_block=memory_block)
     if non_us_loc:
         fb = draft_deterministic_fallback(
             buyer_name,
-            latest_inbound,
+            f"{latest_inbound} {non_us_loc}".strip(),
             page_key=page_key,
             dm_link=dm_link,
             persona_voice=voice,
@@ -2660,10 +2885,25 @@ def _generate_dm_draft(
             "fallback_reason": f"non_us_latam:{non_us_loc}",
             "is_non_us_latam": True,
             "non_us_location": non_us_loc,
+            "allow_no_link": True,
         }
+
+    # 3. Anti-spam link dedupe: if we already sent the link in this chat and buyer did NOT ask for it again, don't re-spam the link card!
+    buyer_asked_for_link = bool(_EXPLICIT_LINK_REQUEST_RE.search(_fold_text(latest_inbound)))
+    suppress_dup_link = bool(link_already_sent and not buyer_asked_for_link)
 
     buyer_block = "\n".join(f"- Buyer: {m}" for m in msgs[-5:]) or "- (new inquiry)"
     page_block = "\n".join(f"- {page_name} already sent: {m}" for m in (page_messages or [])[-2:]) or "- (none)"
+    if suppress_dup_link:
+        rule_3_4 = (
+            "3. Answer ONLY their exact follow-up question naturally and concisely (1-2 short sentences). Do NOT repeat the full price/phone sales pitch unless they specifically asked for it.\n"
+            "4. CRITICAL: Do NOT include ANY URL or link (the buyer ALREADY has our Amazon link card right above in this chat; repeating it looks like spam).\n"
+        )
+    else:
+        rule_3_4 = (
+            "3. Clarify it is sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, listed in English as 'Rootation Berberine Gummies'; if they mention no credit card, clearly explain Amazon Gift Cards bought with cash at Walmart/Walgreens/CVS/7-Eleven) and we do NOT sell by phone.\n"
+            f"4. Include the official raw URL cleanly (NO Markdown, NO brackets, NO bold asterisks): {dm_link}\n"
+        )
     prompt = (
         f"You are {page_name} ({voice}) answering a Messenger DM.\n"
         f"{memory_block}\n\n"
@@ -2672,8 +2912,7 @@ def _generate_dm_draft(
         "STRICT RULES:\n"
         "1. Reply in natural, friendly US Spanish (2-3 short sentences max, <= 340 chars). Follow the PERSONA PLAYBOOK and OWNER HANDLING PLAYBOOK above.\n"
         "2. NEVER make medical claims AND NEVER write the words 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', 'insulina', 'metformina', 'ozempic', 'enfermedad', 'presión arterial', 'glucosa', 'prediabetes', or 'colesterol' (not even in negation). Frame positively as 'un suplemento diario sin azúcar de berberina con canela de Ceilán (2 gomitas con la cena) para apoyar tu rutina de bienestar'.\n"
-        "3. Clarify it is sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, listed in English as 'Rootation Berberine Gummies'; if they mention no credit card, clearly explain Amazon Gift Cards bought with cash at Walmart/Walgreens/CVS/7-Eleven) and we do NOT sell by phone.\n"
-        f"4. Include the official raw URL cleanly (NO Markdown, NO brackets, NO bold asterisks): {dm_link}\n"
+        f"{rule_3_4}"
         "5. Output ONLY the exact plain-text message to send."
     )
 
@@ -2690,12 +2929,14 @@ def _generate_dm_draft(
             ai_provider = str(ai_data.get("provider", "pocket-station"))
             ai_latency_ms = float(ai_data.get("latency_ms", ms) or 0.0)
             draft = block2_ai.sanitize_plain_text(str(ai_data.get("text") or ""))
+            if suppress_dup_link and draft:
+                draft = _strip_urls_clean(draft)
             if not draft:
                 fallback_reason = "Pocket AI returned empty draft"
                 steps.append({"step": "pocket_ai_draft", "status": "warn", "detail": fallback_reason, "ts": time.time()})
             else:
-                lint_ok, lint_issues = _lint_dm_with_bio(draft, required_link=dm_link)
-                steps.append({"step": "pocket_ai_draft", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
+                lint_ok, lint_issues = _lint_dm_with_bio(draft, allow_no_link=suppress_dup_link, required_link=dm_link)
+                steps.append({"step": "pocket_ai_draft", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok} no_dup_link={suppress_dup_link}", "ts": time.time()})
                 needs_fit = any(
                     ("too long" in str(i).lower())
                     or ("missing required bio link" in str(i).lower())
@@ -2707,21 +2948,28 @@ def _generate_dm_draft(
                     if any("too long" in str(i).lower() for i in lint_issues):
                         short_prompt = (
                             f"Shorten this Spanish Messenger reply to STRICTLY <= 320 characters total (2 short sentences). "
-                            f"Mention Amazon EE. UU. and keep the exact URL {dm_link} at the end, warm and compliant (NO medical claims/words). "
-                            f"Output ONLY the shortened plain-text message:\n\n{draft}"
+                            + (
+                                "Do NOT include any URL or link. Keep it warm and compliant (NO medical claims/words). "
+                                if suppress_dup_link
+                                else f"Mention Amazon EE. UU. and keep the exact URL {dm_link} at the end, warm and compliant (NO medical claims/words). "
+                            )
+                            + f"Output ONLY the shortened plain-text message:\n\n{draft}"
                         )
                         try:
                             r_ok, _, _, r_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": short_prompt, "max_tokens": 130}, timeout=20.0)
                             if r_ok and isinstance(r_data, dict) and r_data.get("ok"):
                                 cand_short = block2_ai.sanitize_plain_text(str(r_data.get("text") or ""))
                                 if cand_short:
-                                    draft = cand_short
+                                    draft = _strip_urls_clean(cand_short) if suppress_dup_link else cand_short
                         except Exception:
                             pass
-                    if "amazon" not in draft.lower():
-                        draft = f"{draft.rstrip(' .!')} — disponible solo en Amazon EE. UU.".strip()
-                    draft = fit_reply_within_limit(draft, dm_link, max_chars=410)
-                    lint_ok, lint_issues = _lint_dm_with_bio(draft, required_link=dm_link)
+                    if suppress_dup_link:
+                        draft = _strip_urls_clean(draft)[:380].strip()
+                    else:
+                        if "amazon" not in draft.lower():
+                            draft = f"{draft.rstrip(' .!')} — disponible solo en Amazon EE. UU.".strip()
+                        draft = fit_reply_within_limit(draft, dm_link, max_chars=410)
+                    lint_ok, lint_issues = _lint_dm_with_bio(draft, allow_no_link=suppress_dup_link, required_link=dm_link)
                     steps.append({"step": "auto_fit_lint", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
 
                 if lint_ok:
@@ -2735,6 +2983,7 @@ def _generate_dm_draft(
                         "fallback_reason": "",
                         "is_non_us_latam": False,
                         "non_us_location": "",
+                        "allow_no_link": suppress_dup_link,
                     }
                 fallback_reason = f"Pocket AI lint failed: {'; '.join(lint_issues)}"
     except Exception as e:
@@ -2748,6 +2997,7 @@ def _generate_dm_draft(
         dm_link=dm_link,
         persona_voice=voice,
         prior_outbound_count=prior_outbound_count,
+        omit_link=suppress_dup_link,
     )
     steps.append({
         "step": "deterministic_fallback",
@@ -2765,6 +3015,7 @@ def _generate_dm_draft(
         "fallback_reason": fallback_reason,
         "is_non_us_latam": False,
         "non_us_location": "",
+        "allow_no_link": suppress_dup_link,
     }
 
 
@@ -2948,6 +3199,7 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             "fallback_reason": gen["fallback_reason"],
             "is_non_us_latam": bool(gen["is_non_us_latam"]),
             "non_us_location": gen["non_us_location"],
+            "allow_no_link": bool(gen.get("allow_no_link") or gen["is_non_us_latam"]),
             "rate_allowed": rates["allowed"],
             "rate_reason": rates["reason"],
             "sent": False,
@@ -2978,22 +3230,22 @@ def send_approved_dm(
 
         clean_text = block2_ai.sanitize_plain_text(text)
         active_draft_pre = cache.get("active_draft")
-        is_latam_draft = bool(
+        is_no_link_draft = bool(
             allow_no_link
             or (
                 active_draft_pre
                 and _actor_names_match(active_draft_pre.get("header_lock_buyer", ""), target_buyer)
-                and active_draft_pre.get("is_non_us_latam")
+                and (active_draft_pre.get("is_non_us_latam") or active_draft_pre.get("allow_no_link"))
             )
             or (
                 not re.search(r"https?://|linktw\.in|linktwin\.co", clean_text, re.I)
                 and "familia en ee. uu." in clean_text.lower()
             )
         )
-        lint_ok, lint_issues = _lint_dm_with_bio(clean_text, allow_no_link=is_latam_draft)
+        lint_ok, lint_issues = _lint_dm_with_bio(clean_text, allow_no_link=is_no_link_draft)
         if not lint_ok:
             return {"ok": False, "sent": False, "error": "Compliance lint failed: " + "; ".join(lint_issues), "lint_issues": lint_issues}
-        effective_verify_link = "" if is_latam_draft else dm_link
+        effective_verify_link = "" if is_no_link_draft else dm_link
 
         t0 = time.monotonic()
         steps: list[dict[str, Any]] = []
