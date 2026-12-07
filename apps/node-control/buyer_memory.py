@@ -28,6 +28,7 @@ import block2_ai
 
 STATE_DB = Path(os.environ.get("BRAVE_STATE_DB", str(Path.home() / "rootation-sofia" / "brave_transport.db")))
 HUMAN_MUTE_SEC = 30 * 60  # 30 min auto-mute when human replies manually
+HUMAN_MUTE_P0_SEC = 24 * 3600  # 24h auto-hold on P0 complaints, medical edges, or >=4/wholesale bulk
 _DB_LOCK = threading.Lock()
 _DB_INIT_PATHS: set[str] = set()
 
@@ -103,13 +104,39 @@ US_LOCATION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\btexas\b", re.I), "Texas, US"),
     (re.compile(r"\bmiami\b", re.I), "Miami, FL"),
     (re.compile(r"\borlando\b", re.I), "Orlando, FL"),
+    (re.compile(r"\bkissimmee\b", re.I), "Kissimmee, FL"),
     (re.compile(r"\bflorida\b", re.I), "Florida, US"),
+    (re.compile(r"\bnorth\s+carolina\b|\bnorte\s+carolina\b|\bcarolina\s+del\s+norte\b", re.I), "North Carolina, US"),
+    (re.compile(r"\bsouth\s+carolina\b|\bcarolina\s+del\s+sur\b", re.I), "South Carolina, US"),
+    (re.compile(r"\bnew\s+jersey\b|\bnueva\s+jersey\b", re.I), "New Jersey, US"),
+    (re.compile(r"\bnew\s+mexico\b|\bnuevo\s+m[eé]xico\b", re.I), "New Mexico, US"),
     (re.compile(r"\bphoenix\b|\btucson\b|\barizona\b", re.I), "Arizona, US"),
     (re.compile(r"\bchicago\b|\billinois\b", re.I), "Chicago, IL"),
     (re.compile(r"\bnew\s+york\b|\bnueva\s+york\b|\bbronx\b|\bqueens\b", re.I), "New York, NY"),
     (re.compile(r"\blas\s+vegas\b|\bnevada\b", re.I), "Nevada, US"),
     (re.compile(r"\bdenver\b|\bcolorado\b", re.I), "Colorado, US"),
     (re.compile(r"\batlanta\b|\bgeorgia\b", re.I), "Georgia, US"),
+    (re.compile(r"\bvirginia\b", re.I), "Virginia, US"),
+    (re.compile(r"\bwashington\b", re.I), "Washington, US"),
+    (re.compile(r"\boreg[oó]n\b", re.I), "Oregon, US"),
+    (re.compile(r"\butah\b", re.I), "Utah, US"),
+    (re.compile(r"\bmichigan\b", re.I), "Michigan, US"),
+    (re.compile(r"\bohio\b", re.I), "Ohio, US"),
+    (re.compile(r"\bpennsylvania\b|\bpensilvania\b", re.I), "Pennsylvania, US"),
+    (re.compile(r"\bmassachusetts\b", re.I), "Massachusetts, US"),
+    (re.compile(r"\bmaryland\b", re.I), "Maryland, US"),
+    (re.compile(r"\btennessee\b", re.I), "Tennessee, US"),
+    (re.compile(r"\boklahoma\b", re.I), "Oklahoma, US"),
+    (re.compile(r"\bkansas\b", re.I), "Kansas, US"),
+    (re.compile(r"\bconnecticut\b", re.I), "Connecticut, US"),
+    (re.compile(r"\bminnesota\b", re.I), "Minnesota, US"),
+    (re.compile(r"\bwisconsin\b", re.I), "Wisconsin, US"),
+    (re.compile(r"\bindiana\b", re.I), "Indiana, US"),
+    (re.compile(r"\bmissouri\b", re.I), "Missouri, US"),
+    (re.compile(r"\blouisiana\b|\bluisiana\b", re.I), "Louisiana, US"),
+    (re.compile(r"\balabama\b", re.I), "Alabama, US"),
+    (re.compile(r"\bkentucky\b", re.I), "Kentucky, US"),
+    (re.compile(r"\bpuerto\s+rico\b", re.I), "Puerto Rico, US"),
 ]
 
 OBJECTION_RULES: list[tuple[str, str, re.Pattern[str]]] = [
@@ -122,9 +149,42 @@ OBJECTION_RULES: list[tuple[str, str, re.Pattern[str]]] = [
 ]
 
 VIP_ALERT_RULES: list[tuple[str, re.Pattern[str]]] = [
-    ("Bulk / Multi-bottle buyer", re.compile(r"\b([2-9]|dos|tres|cuatro|varios|mayoreo)\s+(frascos|botes|botellas|cajas)\b", re.I)),
-    ("Order issue / Complaint — handle personally", re.compile(r"\b(estafa|fraude|reembolso|devoluci[oó]n|no\s+me\s+lleg[oó]|da[ñn]ado|roto|queja)\b", re.I)),
+    (
+        "Order issue / Complaint — handle personally",
+        re.compile(
+            r"(?:\bno\s+me\s+(?:lleg[oó]|llegaron|han\s+llegado|ha\s+llegado)\b"
+            r"|\bnunca\s+lleg\w*"
+            r"|\b(?:estafa|fraude|reembolso|devoluci[oó]n|devolver|cancelar\s+(?:el\s+)?pedido|me\s+cobraron|da[ñn]ad[oa]s?|rot[oa]s?|queja|mal\s+servicio|enga[ñn]o|no\s+sirven?)\b)",
+            re.I,
+        ),
+    ),
+    (
+        "Medical / Safety question — handle personally",
+        re.compile(
+            r"\b(?:embarazad[ao]s?|lactancia|amamantando|quimioterapia|di[aá]lisis|reacci[oó]n\s+al[eé]rgica|alergia\s+grave|hospitalizad[ao]s?|efectos?\s+secundarios?\s+graves?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "VIP Bulk / Multi-bottle buyer — handle personally",
+        re.compile(
+            r"(?:\b(?:[2-9]|[1-9]\d+)\s*(?:frascos|botes|botellas|cajas|unidades)\b"
+            r"|\b(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|docena|varios|varias)\s+(?:de\s+)?(?:frascos|botes|botellas|cajas|unidades)\b"
+            r"|\b(?:mayoreo|por\s+mayor|revender|reventa|distribuidor|distribuidora|mi\s+tienda|negocio\s+propio)\b)",
+            re.I,
+        ),
+    ),
 ]
+
+_WHOLESALE_P0_RE = re.compile(
+    r"\b(?:mayoreo|por\s+mayor|revender|reventa|distribuidor|distribuidora|mi\s+tienda|negocio\s+propio|wholesale)\b",
+    re.I,
+)
+_BULK_4PLUS_P0_RE = re.compile(
+    r"(?:\b(?:[4-9]|[1-9]\d+)\s*(?:frascos|botes|botellas|cajas|unidades)\b"
+    r"|\b(?:cuatro|cinco|seis|siete|ocho|nueve|diez|doce|docena|varios|varias)\s+(?:de\s+)?(?:frascos|botes|botellas|cajas|unidades)\b)",
+    re.I,
+)
 
 
 def _key(name: str) -> str:
@@ -245,10 +305,12 @@ def _parse_json_list(raw: str | None) -> list[str]:
 
 
 def extract_city_state(text: str) -> str:
+    raw = text or ""
+    folded = normalize_buyer_key(raw)
     for pat, label in US_LOCATION_PATTERNS:
-        if pat.search(text or ""):
+        if pat.search(raw) or (folded and pat.search(folded)):
             return label
-    m = re.search(r"(?:Lives in|From|Vive en|De)\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]+,\s*[A-Za-z\s]{2,20})", text or "")
+    m = re.search(r"(?:Lives in|From|Vive en|De)\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]+,\s*[A-Za-z\s]{2,20})", raw)
     if m:
         return m.group(1).strip()[:40]
     return ""
@@ -275,10 +337,30 @@ def classify_persona(all_text: str, objections: list[str]) -> str:
 
 
 def detect_vip_alert(text: str) -> str:
+    raw = text or ""
+    folded = normalize_buyer_key(raw)
     for label, pat in VIP_ALERT_RULES:
-        if pat.search(text or ""):
+        if pat.search(raw) or (folded and pat.search(folded)):
             return label
     return ""
+
+
+def is_p0_human_hold_alert(alert_label: str, raw_text: str = "") -> bool:
+    """Return True when alert/text requires immediate 24h human hold (Complaint, Medical/Safety, or Bulk>=4/Wholesale)."""
+    raw = raw_text or ""
+    folded = normalize_buyer_key(raw)
+    eff_label = (alert_label or "").strip() or (detect_vip_alert(raw) if raw else "")
+    low = eff_label.lower()
+    if any(k in low for k in ("complaint", "issue", "refund", "medical", "safety")):
+        return True
+    if any(k in low for k in ("wholesale", "mayoreo")):
+        return True
+    if any(k in low for k in ("bulk", "multi-bottle")):
+        if _WHOLESALE_P0_RE.search(raw) or (folded and _WHOLESALE_P0_RE.search(folded)):
+            return True
+        if _BULK_4PLUS_P0_RE.search(raw) or (folded and _BULK_4PLUS_P0_RE.search(folded)):
+            return True
+    return False
 
 
 def _row_to_profile(
@@ -506,7 +588,8 @@ def ingest_buyer_touchpoint(
                     notes.append(desc)
         notes = notes[-6:]
 
-        vip = detect_vip_alert(combined_in) or (existing["vip_alert"] if existing else "")
+        new_vip = detect_vip_alert(combined_in)
+        vip = new_vip or (existing["vip_alert"] if existing else "")
         tot_in = (int(existing["total_inbound"]) if existing else 0) + new_in_cnt
         tot_out = (int(existing["total_outbound"]) if existing else 0) + new_out_cnt
         if tot_in == 0 and in_msgs:
@@ -517,6 +600,9 @@ def ingest_buyer_touchpoint(
         muted_until = float(existing["human_muted_until"]) if existing else 0.0
         if manual_human_detected:
             muted_until = max(muted_until, now + HUMAN_MUTE_SEC)
+        had_new_in = (new_in_cnt > 0) or (bool(in_msgs) and not existing)
+        if new_vip and is_p0_human_hold_alert(new_vip, combined_in) and (had_new_in or not (existing and existing["vip_alert"])):
+            muted_until = max(muted_until, now + HUMAN_MUTE_P0_SEC)
 
         next_bio = (profile_bio or "").strip()[:320] or (existing["profile_bio"] if existing else "")
         enriched_at = now if profile_bio else (float(existing["enriched_at"]) if existing else 0.0)
@@ -608,7 +694,7 @@ def get_buyer_profile(buyer_name: str, db_path: Path | None = None) -> dict[str,
         if not row:
             return None
         msg_rows = conn.execute(
-            "SELECT direction, body, ts FROM buyer_messages WHERE buyer_key=? ORDER BY ts DESC LIMIT 12",
+            "SELECT direction, body, ts FROM buyer_messages WHERE buyer_key=? ORDER BY ts DESC, id DESC LIMIT 12",
             (bkey,),
         ).fetchall()
         msgs = [{"direction": r["direction"], "body": r["body"], "ts": float(r["ts"])} for r in reversed(msg_rows)]
@@ -712,6 +798,19 @@ def format_memory_and_persona_for_prompt(buyer_name: str, db_path: Path | None =
     if prof["handling_guide"]:
         lines.append(f"- OWNER HANDLING PLAYBOOK (FOLLOW STRICTLY): {prof['handling_guide']}")
     lines.append(f"- {pmeta['playbook_prompt']}")
+    recent = (prof.get("recent_messages") or [])[-6:]
+    if recent:
+        lines.append("- RECENT_CONVERSATION_TRANSCRIPT (last 6 messages, chronological):")
+        for msg in recent:
+            role_lbl = "Page (You)" if msg.get("direction") == "outbound" else "Buyer"
+            lines.append(f"  * {role_lbl}: {str(msg.get('body') or '').strip()[:220]}")
+    has_prior_outbound = int(prof.get("total_outbound") or 0) >= 1 or any(m.get("direction") == "outbound" for m in recent)
+    if has_prior_outbound:
+        lines.append(
+            "- ANTI-REPETITION DIRECTIVE — MULTI-TURN RULE: You ALREADY replied earlier (see transcript above). "
+            "DO NOT repeat the generic intro or re-explain basic facts already stated unless asked. "
+            "Directly answer the buyer's latest question/objection in 1-2 fresh sentences and include the official link only if helpful."
+        )
     return "\n".join(lines)
 
 

@@ -638,6 +638,45 @@ def save_auto_config(updates: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
+def _is_p1_hot_or_multiturn(lead: dict[str, Any], preview: str = "") -> bool:
+    """Return True if lead is a returning multi-turn reply, US-located buyer, high-intent objection, or score >= 88."""
+    prev = preview or str(lead.get("preview") or lead.get("last_message") or "").strip()
+    if bool(lead.get("is_returning")) or int(lead.get("total_outbound") or 0) > 0:
+        return True
+    city_state = str(lead.get("city_state") or "").strip() or (buyer_memory.extract_city_state(prev) if prev else "")
+    if city_state:
+        return True
+    objs = {str(x) for x in (lead.get("objections") or []) if str(x).strip()}
+    if not objs and prev:
+        objs = set(buyer_memory.detect_objections(prev))
+    if objs & {"no_credit_card", "english_amazon_friction", "wants_phone_order"}:
+        return True
+    return int(lead.get("score") or 0) >= 88
+
+
+def classify_priority_lane(lead: dict[str, Any]) -> tuple[str, int]:
+    """Classify a lead into 6 deterministic priority lanes (lower rank = higher urgency)."""
+    prev = str(lead.get("preview") or lead.get("last_message") or "").strip()
+    vip_alert = str(lead.get("vip_alert") or "").strip()
+    raw_vip = vip_alert or (buyer_memory.detect_vip_alert(prev) if prev else "")
+    if (
+        bool(lead.get("human_muted"))
+        or buyer_memory.is_p0_human_hold_alert(vip_alert, prev)
+        or buyer_memory.is_p0_human_hold_alert(raw_vip, prev)
+    ):
+        return ("P0_HOLD", 0)
+    if not bool(lead.get("needs_reply")):
+        return ("P5_PARKED", 5)
+    if bool(lead.get("is_backlog")):
+        return ("P4_BACKLOG_DRAIN", 4)
+    city_state = str(lead.get("city_state") or "").strip() or (buyer_memory.extract_city_state(prev) if prev else "")
+    if prev and detect_non_us_latam(prev) and not city_state:
+        return ("P3_NON_US_LATAM", 3)
+    if _is_p1_hot_or_multiturn(lead, prev):
+        return ("P1_HOT_US_OR_MULTITURN", 1)
+    return ("P2_FRESH_INQUIRY", 2)
+
+
 def select_auto_candidates(
     leads: list[dict[str, Any]],
     *,
@@ -647,20 +686,20 @@ def select_auto_candidates(
     recent_fail_buyers: dict[str, float] | None = None,
     now: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Fresh-first deterministic safety filter with controlled deep-backlog drain."""
+    """6-lane smart priority router: strictly blocks P0_HOLD, orders P1->P2->P3 fresh, then bounded P4 backlog drain."""
     t_now = now if now is not None else time.time()
     fails = recent_fail_buyers or {}
-    safe: list[dict[str, Any]] = []
+    fresh_ranked: list[tuple[int, int, int, dict[str, Any]]] = []
+    backlog_ranked: list[tuple[int, int, int, dict[str, Any]]] = []
+
     for ld in leads:
         if not ld.get("needs_reply"):
             continue
         if int(ld.get("score") or 0) < min_score:
             continue
-        if ld.get("human_muted"):
-            continue
-        vip = str(ld.get("vip_alert") or "").lower()
-        if "complaint" in vip or "issue" in vip:
-            # Never auto-reply to complaints/refunds — leave for human owner!
+        lane_code, lane_rank = classify_priority_lane(ld)
+        if lane_code in ("P0_HOLD", "P5_PARKED"):
+            # Never auto-reply to P0 human-hold alerts (complaints, medical/safety, bulk>=4/wholesale) or muted buyers!
             continue
         bkey = (ld.get("buyer") or "").strip().lower()
         if not bkey:
@@ -669,22 +708,25 @@ def select_auto_candidates(
         last_fail = max(float(fails.get(bkey, 0.0)), float(fails.get(bnorm, 0.0)))
         if (t_now - last_fail) < 3600.0:
             continue
-        safe.append(ld)
 
-    fresh_pool = sorted(
-        [ld for ld in safe if not ld.get("is_backlog")],
-        key=lambda ld: (-int(ld.get("score") or 0), 0 if ld.get("is_unread") else 1),
-    )
-    backlog_pool = sorted(
-        [ld for ld in safe if ld.get("is_backlog")],
-        key=lambda ld: (0 if ld.get("is_unread") else 1, -int(ld.get("score") or 0)),
-    )
+        score_val = int(ld.get("score") or 0)
+        unread_rank = 0 if ld.get("is_unread") else 1
+        if lane_code == "P4_BACKLOG_DRAIN":
+            prev = str(ld.get("preview") or ld.get("last_message") or "").strip()
+            p1_backlog_rank = 0 if _is_p1_hot_or_multiturn(ld, prev) else 1
+            backlog_ranked.append((p1_backlog_rank, unread_rank, -score_val, ld))
+        else:
+            fresh_ranked.append((lane_rank, -score_val, unread_rank, ld))
+
+    fresh_ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+    backlog_ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+
     limit = max(0, int(max_per_sweep))
-    selected = list(fresh_pool[:limit])
+    selected = [item[3] for item in fresh_ranked[:limit]]
     remaining = max(0, limit - len(selected))
     backlog_cap = min(remaining, max(0, int(max_backlog_per_sweep)))
     if backlog_cap > 0:
-        selected.extend(backlog_pool[:backlog_cap])
+        selected.extend(item[3] for item in backlog_ranked[:backlog_cap])
     return selected
 
 
@@ -1896,10 +1938,17 @@ def scan_brave_inbox(
             t["persona_label"] = prof.get("persona_label", "General Fan")
             t["city_state"] = prof.get("city_state", "")
             t["is_returning"] = bool(prof.get("is_returning"))
+            t["total_outbound"] = int(prof.get("total_outbound") or 0)
+            t["objections"] = list(prof.get("objections") or [])
             t["human_muted"] = bool(prof.get("human_muted"))
             t["vip_alert"] = prof.get("vip_alert", "")
             t["notes"] = prof.get("notes", [])
-            if t["human_muted"]:
+            lane_code, lane_rank = classify_priority_lane(t)
+            t["priority_lane"] = lane_code
+            t["priority_rank"] = lane_rank
+            if lane_code == "P0_HOLD" and t["vip_alert"] and buyer_memory.is_p0_human_hold_alert(t["vip_alert"], t.get("preview", "")):
+                t["reason"] = f"P0 Hold 24h ({t['vip_alert']})"
+            elif t["human_muted"]:
                 t["reason"] = "Human takeover mute (30m)"
             enriched_threads.append(t)
         threads = enriched_threads
@@ -2129,17 +2178,51 @@ _NON_US_LATAM_TERMS = (
 )
 _US_LOCATION_TERMS = (
     "estados unidos",
+    "north carolina",
+    "norte carolina",
+    "carolina del norte",
+    "south carolina",
+    "carolina del sur",
+    "new jersey",
+    "nueva jersey",
+    "new mexico",
+    "nuevo mexico",
+    "puerto rico",
     "nueva york",
     "new york",
+    "pennsylvania",
+    "pensilvania",
+    "massachusetts",
+    "connecticut",
     "california",
+    "washington",
+    "minnesota",
+    "wisconsin",
+    "tennessee",
+    "louisiana",
+    "luisiana",
+    "kissimmee",
     "carolina",
     "illinois",
+    "michigan",
+    "maryland",
+    "oklahoma",
+    "kentucky",
+    "colorado",
+    "missouri",
     "arizona",
     "georgia",
     "florida",
     "chicago",
+    "virginia",
+    "indiana",
+    "alabama",
     "nevada",
+    "oregon",
+    "kansas",
     "texas",
+    "utah",
+    "ohio",
     "ee. uu.",
     "ee.uu.",
     "eeuu",
@@ -2211,6 +2294,7 @@ def draft_deterministic_fallback(
     page_key: str = "sofia",
     dm_link: str = "",
     persona_voice: str = "",
+    prior_outbound_count: int = 0,
 ) -> dict[str, Any]:
     """Build a compliant, persona-adapted Spanish DM when Pocket AI fails or buyer is outside US."""
     pk = (page_key or "sofia").strip().lower()
@@ -2218,8 +2302,11 @@ def draft_deterministic_fallback(
         pk = "sofia"
     fn = _first_name(buyer_name)
     hi = f"Hola {fn}" if fn else "Hola"
+    fn_comma = f", {fn}" if fn else ""
     link = (dm_link or _cur_dm_link() or BIO_LINK).strip()
     intent = _classify_dm_intent(inbound_text)
+    is_latam = intent == "non_us_latam"
+    is_followup = (int(prior_outbound_count or 0) >= 1) and (not is_latam)
 
     templates: dict[str, dict[str, list[str]]] = {
         "non_us_latam": {
@@ -2308,10 +2395,67 @@ def draft_deterministic_fallback(
             ],
         },
     }
-    variants = templates[intent][pk]
-    idx = sum(ord(ch) for ch in f"{buyer_name}:{inbound_text}") % len(variants)
+    followup_templates: dict[str, dict[str, list[str]]] = {
+        "no_card_cash": {
+            "sofia": [
+                f"¡Qué bueno saber de ti otra vez{fn_comma}! Con gusto te aclaro ese punto: puedes pagar en efectivo comprando una Amazon Gift Card en Walmart, Walgreens o CVS y pedirlas en Amazon EE. UU.: {link}",
+                f"Con gusto te ayudo con el pago{fn_comma}: sin tarjeta basta cargar una Amazon Gift Card en efectivo (Walmart o 7-Eleven) en tu cuenta de Amazon EE. UU.: {link}",
+            ],
+            "carlos": [
+                f"Qué gusto seguir en contacto{fn_comma}. Para pagar en efectivo, agarras una Amazon Gift Card en Walmart o CVS y con eso las ordenas directo en Amazon EE. UU.: {link}",
+                f"Con gusto te aclaro ese punto{fn_comma}: no ocupas tarjeta, con una tarjeta regalo de Amazon comprada en cash en Walgreens la armas en Amazon EE. UU.: {link}",
+            ],
+            "lupita": [
+                f"Qué alegría leerte de nuevo{fn_comma}. Con gusto te guío: compras una Amazon Gift Card en efectivo en Walmart o Walgreens y listo en Amazon EE. UU.: {link}",
+                f"Con gusto te aclaro ese punto, corazón: en Walmart o CVS consigues una Amazon Gift Card en efectivo para pedirlas en Amazon EE. UU.: {link}",
+            ],
+        },
+        "dosage_how": {
+            "sofia": [
+                f"Con gusto te aclaro ese punto{fn_comma}: son 2 gomitas al día con tu comida principal para llevar un hábito constante (disponibles solo en Amazon EE. UU.): {link}",
+                f"¡Qué bueno saber de ti otra vez{fn_comma}! Se toman 2 gomitas diarias junto con la comida fuerte y cada pedido se hace en Amazon EE. UU.: {link}",
+            ],
+            "carlos": [
+                f"Con gusto te aclaro ese punto{fn_comma}: son 2 gomitas diarias con tu comida fuerte, disponibles únicamente en Amazon EE. UU.: {link}",
+                f"Qué gusto seguir en contacto{fn_comma}. La rutina es de 2 gomitas al día junto con la comida principal, directo en Amazon EE. UU.: {link}",
+            ],
+            "lupita": [
+                f"Con gusto te aclaro ese punto, corazón: son 2 gomitas diarias con tu comida fuerte (disponibles únicamente en Amazon EE. UU.): {link}",
+                f"Qué alegría leerte de nuevo{fn_comma}. Te tomas 2 gomitas al día con la comida principal, directo en Amazon EE. UU.: {link}",
+            ],
+        },
+        "usa_hot": {
+            "sofia": [
+                f"¡Qué bueno saber de ti otra vez{fn_comma}! Aquí te dejo a la mano el enlace directo en Amazon EE. UU. (aparecen como Rootation Berberine Gummies): {link}",
+                f"Con gusto te comparto de nuevo el acceso directo en Amazon EE. UU.{fn_comma} para que las ubiques al instante: {link}",
+            ],
+            "carlos": [
+                f"Qué bueno saber de ti otra vez{fn_comma}. Aquí tienes a la mano el enlace directo en Amazon EE. UU. para hacer tu pedido hoy: {link}",
+                f"Con gusto te paso el acceso directo en Amazon EE. UU.{fn_comma} (sale como Rootation Berberine Gummies): {link}",
+            ],
+            "lupita": [
+                f"Qué bueno saber de ti otra vez{fn_comma}. Aquí tienes a la mano el enlace directo de Amazon EE. UU. para tu pedido: {link}",
+                f"Con gusto te dejo de nuevo el acceso directo en Amazon EE. UU., corazón, para que las pidas facilito: {link}",
+            ],
+        },
+        "price_info": {
+            "sofia": [
+                f"Con gusto te confirmo ese detalle{fn_comma}: en Amazon EE. UU. rondan entre $32 y $40 según la promo del día (solo en línea, sin venta por teléfono): {link}",
+                f"¡Qué bueno saber de ti otra vez{fn_comma}! El costo en Amazon EE. UU. anda por $32-$40 según oferta del día y se pide directo ahí: {link}",
+            ],
+            "carlos": [
+                f"Con gusto te confirmo ese dato{fn_comma}: en Amazon EE. UU. sale alrededor de $32-$40 según la oferta de hoy, directo en línea: {link}",
+                f"Qué gusto seguir en contacto{fn_comma}. En Amazon EE. UU. ves el precio exacto del día (~$32-$40), sin venta telefónica: {link}",
+            ],
+            "lupita": [
+                f"Con gusto te confirmo{fn_comma}: en Amazon EE. UU. rondan entre $32 y $40 según la oferta de hoy, directo en línea: {link}",
+                f"Qué alegría leerte de nuevo, corazón. En Amazon EE. UU. puedes ver el precio exacto del día (~$32-$40): {link}",
+            ],
+        },
+    }
+    variants = (followup_templates if is_followup else templates)[intent][pk]
+    idx = sum(ord(ch) for ch in f"{buyer_name}:{inbound_text}:{prior_outbound_count}") % len(variants)
     text = variants[idx]
-    is_latam = intent == "non_us_latam"
     if not is_latam:
         text = fit_reply_within_limit(text, link, max_chars=410)
     lint_ok, issues = _lint_dm_with_bio(text, allow_no_link=is_latam, required_link=link)
@@ -2322,6 +2466,7 @@ def draft_deterministic_fallback(
         "lint_ok": lint_ok,
         "lint_issues": issues,
         "is_non_us_latam": is_latam,
+        "multi_turn_followup": is_followup,
         "draft_source": "deterministic_fallback",
     }
 
@@ -2337,6 +2482,7 @@ def _generate_dm_draft(
     voice: str,
     memory_block: str,
     steps: list[dict[str, Any]],
+    prior_outbound_count: int = 0,
 ) -> dict[str, Any]:
     """Generate a compliant DM via Pocket AI with non-US LatAm guard and zero-stall deterministic fallback."""
     latest_inbound = " ".join(msgs[-2:]) if msgs else ""
@@ -2348,6 +2494,7 @@ def _generate_dm_draft(
             page_key=page_key,
             dm_link=dm_link,
             persona_voice=voice,
+            prior_outbound_count=prior_outbound_count,
         )
         steps.append({
             "step": "latam_polite_close",
@@ -2452,6 +2599,7 @@ def _generate_dm_draft(
         page_key=page_key,
         dm_link=dm_link,
         persona_voice=voice,
+        prior_outbound_count=prior_outbound_count,
     )
     steps.append({
         "step": "deterministic_fallback",
@@ -2610,6 +2758,7 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             voice=voice,
             memory_block=memory_block,
             steps=steps,
+            prior_outbound_count=int(profile.get("total_outbound") or 0),
         )
         draft = str(gen["draft_text"])
         lint_ok = bool(gen["lint_ok"])
