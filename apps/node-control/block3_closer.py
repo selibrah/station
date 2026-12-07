@@ -959,6 +959,14 @@ def auto_closer_daemon_loop(on_event: Any = None) -> None:
                     items_found=int(res.get("items_found") or 0),
                     sent_count=int(res.get("sent_count") or 0),
                 )
+                if was_deferred:
+                    _AUTO_STATE["next_sweep_ts"] = max(
+                        float(_AUTO_STATE.get("next_sweep_ts") or 0.0),
+                        time.time() + 30.0,
+                    )
+                    time.sleep(5.0)
+                elif float(_AUTO_STATE.get("next_sweep_ts") or 0.0) <= time.time():
+                    _AUTO_STATE["next_sweep_ts"] = time.time() + max(30.0, float(cfg.get("sweep_interval_sec") or 300))
             else:
                 time.sleep(5.0)
         except Exception as e:
