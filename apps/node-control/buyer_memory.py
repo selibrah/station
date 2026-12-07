@@ -189,6 +189,26 @@ def init_memory_db(db_path: Path | None = None) -> sqlite3.Connection:
                 );
                 """
             )
+            # Phase 1 additive schema migration for Sales Funnel Truth & SLA tracking (zero data loss)
+            existing_cols = {
+                str(r[1]) for r in conn.execute("PRAGMA table_info(buyer_profiles)").fetchall()
+            }
+            for col_name, col_def in (
+                ("page_key", "TEXT NOT NULL DEFAULT ''"),
+                ("funnel_stage", "TEXT NOT NULL DEFAULT 'inquiry'"),
+                ("last_inbound_at", "REAL NOT NULL DEFAULT 0"),
+                ("last_outbound_at", "REAL NOT NULL DEFAULT 0"),
+                ("link_sent_at", "REAL NOT NULL DEFAULT 0"),
+                ("first_response_sec", "REAL NOT NULL DEFAULT -1"),
+                ("nudge_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("stage_updated_at", "REAL NOT NULL DEFAULT 0"),
+                ("stage_manual", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE buyer_profiles ADD COLUMN {col_name} {col_def}")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_buyer_profiles_stage ON buyer_profiles(page_key, funnel_stage, last_seen_at DESC)"
+            )
             now = time.time()
             for pid, meta in DEFAULT_PERSONAS.items():
                 conn.execute(
@@ -253,22 +273,49 @@ def detect_vip_alert(text: str) -> str:
     return ""
 
 
-def _row_to_profile(row: sqlite3.Row, personas_map: dict[str, dict[str, Any]], messages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def _row_to_profile(
+    row: sqlite3.Row,
+    personas_map: dict[str, dict[str, Any]],
+    messages: list[dict[str, Any]] | None = None,
+    *,
+    now: float | None = None,
+) -> dict[str, Any]:
     pid = row["persona_id"] if row["persona_id"] in personas_map else "curious_general"
     pmeta = personas_map[pid]
-    now = time.time()
+    now = float(now if now is not None else time.time())
     muted_until = float(row["human_muted_until"] or 0.0)
+    keys = set(row.keys())
+    last_in = float(row["last_inbound_at"] or 0.0) if "last_inbound_at" in keys else 0.0
+    last_out = float(row["last_outbound_at"] or 0.0) if "last_outbound_at" in keys else 0.0
+    link_at = float(row["link_sent_at"] or 0.0) if "link_sent_at" in keys else 0.0
+    stage_manual = bool(row["stage_manual"]) if "stage_manual" in keys else False
+    raw_stage = str(row["funnel_stage"] or "inquiry") if "funnel_stage" in keys else "inquiry"
+    objs = _parse_json_list(row["objections_json"])
+    eff_stage = _derive_funnel_stage(
+        total_in=int(row["total_inbound"] or 0),
+        total_out=int(row["total_outbound"] or 0),
+        objections=objs,
+        link_sent_at=link_at,
+        last_in_at=last_in,
+        last_out_at=last_out,
+        manual_stage=raw_stage,
+        stage_manual=stage_manual,
+        now=now,
+    )
     return {
         "buyer_key": row["buyer_key"],
+        "page_key": str(row["page_key"] or "") if "page_key" in keys else "",
         "display_name": row["display_name"],
         "first_name": row["first_name"] or _first_name(row["display_name"]),
         "persona_id": pid,
         "persona_label": pmeta["label"],
         "persona_badge": pmeta["badge"],
         "relationship_tier": row["relationship_tier"],
+        "funnel_stage": eff_stage,
+        "stage_manual": stage_manual,
         "city_state": row["city_state"] or "",
         "profile_bio": row["profile_bio"] or "",
-        "objections": _parse_json_list(row["objections_json"]),
+        "objections": objs,
         "notes": _parse_json_list(row["notes_json"]),
         "handling_guide": row["handling_guide"] or "",
         "custom_tags": _parse_json_list(row["custom_tags_json"]),
@@ -280,6 +327,11 @@ def _row_to_profile(row: sqlite3.Row, personas_map: dict[str, dict[str, Any]], m
         "is_returning": (int(row["total_outbound"] or 0) > 0) or (int(row["total_inbound"] or 0) >= 2),
         "first_seen_at": float(row["first_seen_at"] or 0),
         "last_seen_at": float(row["last_seen_at"] or 0),
+        "last_inbound_at": last_in,
+        "last_outbound_at": last_out,
+        "link_sent_at": link_at,
+        "first_response_sec": float(row["first_response_sec"]) if ("first_response_sec" in keys and row["first_response_sec"] is not None) else -1.0,
+        "nudge_count": int(row["nudge_count"] or 0) if "nudge_count" in keys else 0,
         "enriched_at": float(row["enriched_at"] or 0),
         "recent_messages": messages or [],
     }
@@ -337,6 +389,48 @@ def update_persona_playbook(persona_id: str, playbook_prompt: str, hook_angle: s
         conn.close()
 
 
+VALID_FUNNEL_STAGES = ("inquiry", "objection", "link_sent", "stalled_24h", "purchased", "closed")
+STALLED_THRESHOLD_SEC = 20.0 * 3600.0
+_LINK_DETECT_RE = re.compile(r"(?:linktw\.in/|linktwin\.co/|amzn\.to/|amazon\.com)", re.IGNORECASE)
+
+
+def _contains_amazon_or_link(text: str) -> bool:
+    return bool(_LINK_DETECT_RE.search(str(text or "")))
+
+
+def _derive_funnel_stage(
+    *,
+    total_in: int,
+    total_out: int,
+    objections: list[str],
+    link_sent_at: float,
+    last_in_at: float,
+    last_out_at: float,
+    manual_stage: str = "",
+    stage_manual: bool = False,
+    now: float | None = None,
+) -> str:
+    """Deterministically compute a buyer's live funnel stage (respecting manual Won/Closed locks)."""
+    ts = float(now if now is not None else time.time())
+    m_st = str(manual_stage or "").strip().lower()
+    if stage_manual and m_st in ("purchased", "closed"):
+        return m_st
+    if stage_manual and m_st in VALID_FUNNEL_STAGES and m_st != "inquiry":
+        # Manual override to stalled_24h/link_sent stays unless new inbound/outbound advances it
+        if m_st == "stalled_24h" and last_in_at <= max(last_out_at, link_sent_at):
+            return "stalled_24h"
+    if link_sent_at > 0.0:
+        if last_in_at <= link_sent_at and (ts - link_sent_at) >= STALLED_THRESHOLD_SEC:
+            return "stalled_24h"
+        return "link_sent"
+    if total_out > 0:
+        ref_out = last_out_at or 0.0
+        if ref_out > 0.0 and last_in_at <= ref_out and (ts - ref_out) >= STALLED_THRESHOLD_SEC:
+            return "stalled_24h"
+        return "objection" if objections else "inquiry"
+    return "objection" if objections else "inquiry"
+
+
 def ingest_buyer_touchpoint(
     buyer_name: str,
     inbound_messages: list[str] | None = None,
@@ -344,21 +438,24 @@ def ingest_buyer_touchpoint(
     *,
     manual_human_detected: bool = False,
     profile_bio: str = "",
+    page_key: str = "",
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Upsert buyer memory profile, auto-extract city/objections/persona/VIP alert, and store transcript."""
+    """Upsert buyer memory profile, auto-extract city/objections/persona/VIP alert/funnel stage, and store transcript."""
     bname = (buyer_name or "").strip()
     bkey = _key(bname)
     if not bkey:
         return {}
 
     now = time.time()
+    pk = str(page_key or "").strip().lower()
     in_msgs = [m.strip() for m in (inbound_messages or []) if m and m.strip()]
     out_msgs = [m.strip() for m in (outbound_messages or []) if m and m.strip()]
 
     conn = init_memory_db(db_path)
     try:
         existing = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (bkey,)).fetchone()
+        ex_keys = set(existing.keys()) if existing else set()
 
         # Persist unique messages
         new_in_cnt = 0
@@ -416,35 +513,74 @@ def ingest_buyer_touchpoint(
         next_bio = (profile_bio or "").strip()[:320] or (existing["profile_bio"] if existing else "")
         enriched_at = now if profile_bio else (float(existing["enriched_at"]) if existing else 0.0)
 
+        # Phase 1 Funnel & SLA timestamps
+        prev_pk = str(existing["page_key"] or "") if (existing and "page_key" in ex_keys) else ""
+        next_pk = pk or prev_pk
+        prev_in_at = float(existing["last_inbound_at"] or 0.0) if (existing and "last_inbound_at" in ex_keys) else 0.0
+        prev_out_at = float(existing["last_outbound_at"] or 0.0) if (existing and "last_outbound_at" in ex_keys) else 0.0
+        prev_link_at = float(existing["link_sent_at"] or 0.0) if (existing and "link_sent_at" in ex_keys) else 0.0
+        prev_ttfr = float(existing["first_response_sec"]) if (existing and "first_response_sec" in ex_keys and existing["first_response_sec"] is not None) else -1.0
+        prev_stage_manual = bool(existing["stage_manual"]) if (existing and "stage_manual" in ex_keys) else False
+        prev_stage = str(existing["funnel_stage"] or "inquiry") if (existing and "funnel_stage" in ex_keys) else "inquiry"
+        first_seen = float(existing["first_seen_at"] or now) if existing else now
+
+        next_in_at = now if (new_in_cnt > 0 or (in_msgs and prev_in_at == 0.0)) else prev_in_at
+        next_out_at = now if (new_out_cnt > 0 or (out_msgs and prev_out_at == 0.0)) else prev_out_at
+        sent_link_now = any(_contains_amazon_or_link(m) for m in out_msgs)
+        next_link_at = now if sent_link_now else prev_link_at
+        next_ttfr = prev_ttfr
+        if next_ttfr < 0.0 and next_out_at > 0.0 and first_seen > 0.0 and next_out_at >= first_seen:
+            next_ttfr = round(max(0.0, next_out_at - first_seen), 1)
+
+        next_stage = _derive_funnel_stage(
+            total_in=tot_in,
+            total_out=tot_out,
+            objections=merged_objs,
+            link_sent_at=next_link_at,
+            last_in_at=next_in_at,
+            last_out_at=next_out_at,
+            manual_stage=prev_stage,
+            stage_manual=prev_stage_manual,
+            now=now,
+        )
+
         if not existing:
             conn.execute(
                 """
                 INSERT INTO buyer_profiles (
-                    buyer_key, display_name, first_name, persona_id, relationship_tier, city_state,
-                    profile_bio, objections_json, notes_json, handling_guide, custom_tags_json,
+                    buyer_key, page_key, display_name, first_name, persona_id, relationship_tier, funnel_stage,
+                    city_state, profile_bio, objections_json, notes_json, handling_guide, custom_tags_json,
                     human_muted_until, vip_alert, total_inbound, total_outbound,
-                    first_seen_at, last_seen_at, enriched_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '[]', ?, ?, ?, ?, ?, ?, ?)
+                    first_seen_at, last_seen_at, last_inbound_at, last_outbound_at, link_sent_at,
+                    first_response_sec, nudge_count, stage_updated_at, stage_manual, enriched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)
                 """,
                 (
-                    bkey, bname, _first_name(bname), persona_id, tier, city,
-                    next_bio, json.dumps(merged_objs), json.dumps(notes),
-                    muted_until, vip, tot_in, tot_out, now, now, enriched_at,
+                    bkey, next_pk, bname, _first_name(bname), persona_id, tier, next_stage,
+                    city, next_bio, json.dumps(merged_objs), json.dumps(notes),
+                    muted_until, vip, tot_in, tot_out,
+                    now, now, next_in_at, next_out_at, next_link_at,
+                    next_ttfr, now, enriched_at,
                 ),
             )
         else:
             conn.execute(
                 """
                 UPDATE buyer_profiles SET
-                    display_name=?, persona_id=?, relationship_tier=?, city_state=?,
+                    page_key=?, display_name=?, persona_id=?, relationship_tier=?, funnel_stage=?, city_state=?,
                     profile_bio=?, objections_json=?, notes_json=?, human_muted_until=?,
-                    vip_alert=?, total_inbound=?, total_outbound=?, last_seen_at=?, enriched_at=?
+                    vip_alert=?, total_inbound=?, total_outbound=?, last_seen_at=?,
+                    last_inbound_at=?, last_outbound_at=?, link_sent_at=?, first_response_sec=?,
+                    stage_updated_at=?, enriched_at=?
                 WHERE buyer_key=?
                 """,
                 (
-                    bname, persona_id, tier, city, next_bio,
+                    next_pk, bname, persona_id, tier, next_stage, city, next_bio,
                     json.dumps(merged_objs), json.dumps(notes), muted_until,
-                    vip, tot_in, tot_out, now, enriched_at, bkey,
+                    vip, tot_in, tot_out, now,
+                    next_in_at, next_out_at, next_link_at, next_ttfr,
+                    now if next_stage != prev_stage else float(existing["stage_updated_at"] or now),
+                    enriched_at, bkey,
                 ),
             )
         conn.commit()
@@ -705,3 +841,357 @@ def generate_flow_hook_from_dna(persona_id: str = "", objection_code: str = "", 
         "lint": lint,
         "ai_latency_ms": ai_res.get("latency_ms", 0),
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: Durable Sales Funnel Truth, Backfill & Conversion Intelligence
+# ---------------------------------------------------------------------------
+
+def backfill_funnel_stages(db_path: Path | None = None, *, now: float | None = None) -> dict[str, int]:
+    """Idempotently backfill page_key, timestamps, link_sent_at, TTFR, and funnel_stage for existing buyers."""
+    ts_now = float(now if now is not None else time.time())
+    conn = init_memory_db(db_path)
+    updated = 0
+    try:
+        # Cross-reference page_key from engagement_items / brave_sends if those tables exist in same DB
+        tables = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        actor_page_map: dict[str, str] = {}
+        if "engagement_items" in tables:
+            for er in conn.execute(
+                "SELECT actor_norm, page_key FROM engagement_items WHERE page_key != '' AND page_key != 'unknown' ORDER BY updated_ts DESC"
+            ).fetchall():
+                ak = _key(er["actor_norm"])
+                if ak and ak not in actor_page_map:
+                    actor_page_map[ak] = str(er["page_key"]).strip().lower()
+        if "brave_sends" in tables:
+            asset_pk_map = {
+                "1538603465993151": "sofia",
+                "1503088536215663": "carlos",
+                "1538148346050856": "lupita",
+            }
+            for sr in conn.execute(
+                "SELECT buyer_name, asset_id FROM brave_sends WHERE verified = 1 ORDER BY ts DESC"
+            ).fetchall():
+                ak = _key(sr["buyer_name"])
+                pk_guess = asset_pk_map.get(str(sr["asset_id"] or "").strip(), "")
+                if ak and pk_guess and ak not in actor_page_map:
+                    actor_page_map[ak] = pk_guess
+
+        rows = conn.execute("SELECT * FROM buyer_profiles").fetchall()
+        for r in rows:
+            bkey = str(r["buyer_key"])
+            msgs = conn.execute(
+                "SELECT direction, body, ts FROM buyer_messages WHERE buyer_key=? ORDER BY ts ASC",
+                (bkey,),
+            ).fetchall()
+            first_in = 0.0
+            last_in = float(r["last_inbound_at"] or 0.0)
+            first_out = 0.0
+            last_out = float(r["last_outbound_at"] or 0.0)
+            link_at = float(r["link_sent_at"] or 0.0)
+            for m in msgs:
+                mts = float(m["ts"] or 0.0)
+                if m["direction"] == "inbound":
+                    if mts > 0 and (first_in == 0.0 or mts < first_in):
+                        first_in = mts
+                    if mts > last_in:
+                        last_in = mts
+                elif m["direction"] == "outbound":
+                    if mts > 0 and (first_out == 0.0 or mts < first_out):
+                        first_out = mts
+                    if mts > last_out:
+                        last_out = mts
+                    if _contains_amazon_or_link(str(m["body"] or "")) and mts > link_at:
+                        link_at = mts
+
+            # Fallback timestamps from profile columns when historical messages were migrated
+            if last_in <= 0.0 and int(r["total_inbound"] or 0) > 0:
+                last_in = float(r["first_seen_at"] or r["last_seen_at"] or 0.0)
+            if last_out <= 0.0 and int(r["total_outbound"] or 0) > 0:
+                last_out = float(r["last_seen_at"] or r["first_seen_at"] or 0.0)
+                if link_at <= 0.0:
+                    # All Block 3/4 automated replies include the Amazon LinkTw.in URL
+                    link_at = last_out
+
+            ttfr = float(r["first_response_sec"]) if r["first_response_sec"] is not None else -1.0
+            if ttfr < 0.0 and first_in > 0.0 and first_out >= first_in:
+                ttfr = round(first_out - first_in, 1)
+
+            pk = str(r["page_key"] or "").strip().lower() or actor_page_map.get(bkey, "")
+            objs = _parse_json_list(r["objections_json"])
+            stage_manual = bool(r["stage_manual"])
+            stage = _derive_funnel_stage(
+                total_in=int(r["total_inbound"] or 0),
+                total_out=int(r["total_outbound"] or 0),
+                objections=objs,
+                link_sent_at=link_at,
+                last_in_at=last_in,
+                last_out_at=last_out,
+                manual_stage=str(r["funnel_stage"] or ""),
+                stage_manual=stage_manual,
+                now=ts_now,
+            )
+
+            changed = (
+                pk != str(r["page_key"] or "")
+                or stage != str(r["funnel_stage"] or "")
+                or abs(last_in - float(r["last_inbound_at"] or 0.0)) > 0.5
+                or abs(last_out - float(r["last_outbound_at"] or 0.0)) > 0.5
+                or abs(link_at - float(r["link_sent_at"] or 0.0)) > 0.5
+                or (ttfr >= 0.0 and abs(ttfr - float(r["first_response_sec"] or -1.0)) > 0.5)
+            )
+            if changed:
+                conn.execute(
+                    """
+                    UPDATE buyer_profiles
+                    SET page_key=?, funnel_stage=?, last_inbound_at=?, last_outbound_at=?,
+                        link_sent_at=?, first_response_sec=?, stage_updated_at=?
+                    WHERE buyer_key=?
+                    """,
+                    (pk, stage, last_in, last_out, link_at, ttfr, ts_now, bkey),
+                )
+                updated += 1
+        if updated:
+            conn.commit()
+        return {"scanned": len(rows), "updated": updated}
+    finally:
+        conn.close()
+
+
+def set_buyer_funnel_stage(
+    buyer_name_or_key: str,
+    stage: str,
+    *,
+    note: str = "",
+    page_key: str = "",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Manually mark a buyer's sales stage (purchased / stalled_24h / closed / link_sent / inquiry / objection)."""
+    st = str(stage or "").strip().lower()
+    alias_map = {
+        "won": "purchased",
+        "sale": "purchased",
+        "order": "purchased",
+        "nudge": "stalled_24h",
+        "nudge_due": "stalled_24h",
+        "follow_up": "stalled_24h",
+        "lost": "closed",
+        "not_interested": "closed",
+    }
+    st = alias_map.get(st, st)
+    if st not in VALID_FUNNEL_STAGES:
+        return {"ok": False, "error": f"Invalid funnel stage '{stage}' (expected one of {', '.join(VALID_FUNNEL_STAGES)})"}
+
+    bkey = _key(buyer_name_or_key)
+    if not bkey:
+        return {"ok": False, "error": "buyer_name is required"}
+
+    now = time.time()
+    conn = init_memory_db(db_path)
+    try:
+        row = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (bkey,)).fetchone()
+        if not row:
+            # Create profile cleanly if marking a buyer straight from inbox scan
+            ingest_buyer_touchpoint(buyer_name_or_key, page_key=page_key, db_path=db_path)
+            row = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (bkey,)).fetchone()
+        if not row:
+            return {"ok": False, "error": f"Buyer '{buyer_name_or_key}' not found"}
+
+        notes = _parse_json_list(row["notes_json"])
+        if note.strip():
+            notes.append(f"[{st}] {note.strip()[:120]}")
+            notes = notes[-8:]
+        next_pk = str(page_key or "").strip().lower() or str(row["page_key"] or "")
+        link_at = float(row["link_sent_at"] or 0.0)
+        if st == "link_sent" and link_at <= 0.0:
+            link_at = now
+        conn.execute(
+            """
+            UPDATE buyer_profiles
+            SET page_key=?, funnel_stage=?, stage_manual=1, stage_updated_at=?, link_sent_at=?, notes_json=?
+            WHERE buyer_key=?
+            """,
+            (next_pk, st, now, link_at, json.dumps(notes), bkey),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (bkey,)).fetchone()
+        return {"ok": True, "stage": st, "profile": _row_to_profile(updated, _personas_map(conn))}
+    finally:
+        conn.close()
+
+
+def build_sales_funnel_summary(
+    page_key: str = "",
+    *,
+    now: float | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Compute actionable Block 3 sales funnel truth, SLA speed, stalled recovery $ & objection win-rates."""
+    ts_now = float(now if now is not None else time.time())
+    pk_filter = str(page_key or "").strip().lower()
+    if pk_filter == "all":
+        pk_filter = ""
+
+    # Ensure legacy rows have accurate derived stages before aggregating
+    backfill_funnel_stages(db_path=db_path, now=ts_now)
+
+    conn = init_memory_db(db_path)
+    try:
+        pmap = _personas_map(conn)
+        rows = conn.execute("SELECT * FROM buyer_profiles ORDER BY last_seen_at DESC").fetchall()
+
+        # Fetch latest inbound/outbound snippet per buyer in 1 query
+        latest_msg: dict[str, str] = {}
+        for mr in conn.execute(
+            "SELECT buyer_key, body FROM buyer_messages ORDER BY ts DESC, id DESC"
+        ).fetchall():
+            bk = str(mr["buyer_key"])
+            if bk not in latest_msg:
+                latest_msg[bk] = str(mr["body"] or "")[:120]
+
+        counts = {
+            "total": 0,
+            "waiting_hot": 0,
+            "inquiry": 0,
+            "objection": 0,
+            "link_sent": 0,
+            "stalled_24h": 0,
+            "purchased": 0,
+            "closed": 0,
+            "vip_bulk": 0,
+            "replied_any": 0,
+            "multi_turn": 0,
+        }
+        buckets: dict[str, list[dict[str, Any]]] = {
+            "waiting_hot": [],
+            "link_sent": [],
+            "stalled_24h": [],
+            "won_closed": [],
+        }
+        per_page: dict[str, dict[str, int]] = {
+            "sofia": {"total": 0, "waiting_hot": 0, "link_sent": 0, "stalled_24h": 0, "purchased": 0},
+            "carlos": {"total": 0, "waiting_hot": 0, "link_sent": 0, "stalled_24h": 0, "purchased": 0},
+            "lupita": {"total": 0, "waiting_hot": 0, "link_sent": 0, "stalled_24h": 0, "purchased": 0},
+        }
+        ttfr_samples: list[float] = []
+        obj_stats: dict[str, dict[str, Any]] = {
+            code: {"code": code, "label": desc, "buyers": 0, "link_sent": 0, "multi_turn": 0, "purchased": 0}
+            for code, desc, _ in OBJECTION_RULES
+        }
+
+        for r in rows:
+            prof = _row_to_profile(r, pmap, now=ts_now)
+            r_pk = prof["page_key"] or "unknown"
+            st = prof["funnel_stage"]
+            is_waiting = (prof["total_outbound"] == 0 and prof["total_inbound"] >= 1) or (
+                prof["last_inbound_at"] > prof["last_outbound_at"] and st not in ("purchased", "closed")
+            )
+
+            # Always populate per_page comparison across fleet
+            if r_pk in per_page:
+                per_page[r_pk]["total"] += 1
+                if is_waiting:
+                    per_page[r_pk]["waiting_hot"] += 1
+                if st == "link_sent":
+                    per_page[r_pk]["link_sent"] += 1
+                elif st == "stalled_24h":
+                    per_page[r_pk]["stalled_24h"] += 1
+                elif st == "purchased":
+                    per_page[r_pk]["purchased"] += 1
+
+            # Filter scope if a specific page was requested (include unattributed only in fleet view)
+            if pk_filter and r_pk != pk_filter:
+                continue
+
+            counts["total"] += 1
+            if st in counts:
+                counts[st] += 1
+            if is_waiting:
+                counts["waiting_hot"] += 1
+            if prof["total_outbound"] >= 1:
+                counts["replied_any"] += 1
+            if prof["total_outbound"] >= 1 and prof["total_inbound"] >= 2:
+                counts["multi_turn"] += 1
+            if prof["vip_alert"]:
+                counts["vip_bulk"] += 1
+            if prof["first_response_sec"] >= 0.0:
+                ttfr_samples.append(prof["first_response_sec"])
+
+            for code in prof["objections"]:
+                if code in obj_stats:
+                    obj_stats[code]["buyers"] += 1
+                    if prof["link_sent_at"] > 0 or st in ("link_sent", "stalled_24h", "purchased"):
+                        obj_stats[code]["link_sent"] += 1
+                    if prof["total_outbound"] >= 1 and prof["total_inbound"] >= 2:
+                        obj_stats[code]["multi_turn"] += 1
+                    if st == "purchased":
+                        obj_stats[code]["purchased"] += 1
+
+            ref_ts = prof["link_sent_at"] or prof["last_outbound_at"] or prof["last_inbound_at"] or prof["last_seen_at"]
+            hours_silent = round(max(0.0, (ts_now - ref_ts) / 3600.0), 1) if ref_ts > 0 else 0.0
+            card = {
+                "buyer_key": prof["buyer_key"],
+                "display_name": prof["display_name"],
+                "page_key": prof["page_key"],
+                "persona_id": prof["persona_id"],
+                "persona_badge": prof["persona_badge"],
+                "city_state": prof["city_state"],
+                "funnel_stage": st,
+                "stage_manual": prof["stage_manual"],
+                "objections": prof["objections"],
+                "vip_alert": prof["vip_alert"],
+                "total_inbound": prof["total_inbound"],
+                "total_outbound": prof["total_outbound"],
+                "nudge_count": prof["nudge_count"],
+                "hours_silent": hours_silent,
+                "last_message": latest_msg.get(prof["buyer_key"], ""),
+            }
+            if is_waiting and len(buckets["waiting_hot"]) < 30:
+                buckets["waiting_hot"].append(card)
+            elif st == "stalled_24h" and len(buckets["stalled_24h"]) < 30:
+                buckets["stalled_24h"].append(card)
+            elif st == "link_sent" and len(buckets["link_sent"]) < 30:
+                buckets["link_sent"].append(card)
+            elif st in ("purchased", "closed") and len(buckets["won_closed"]) < 30:
+                buckets["won_closed"].append(card)
+
+        tot = max(1, counts["total"])
+        link_total = counts["link_sent"] + counts["stalled_24h"] + counts["purchased"]
+        ttfr_sorted = sorted(ttfr_samples)
+        med_ttfr = ttfr_sorted[len(ttfr_sorted) // 2] if ttfr_sorted else -1.0
+        p90_ttfr = ttfr_sorted[min(len(ttfr_sorted) - 1, int(len(ttfr_sorted) * 0.9))] if ttfr_sorted else -1.0
+
+        objections_ranked = []
+        for item in obj_stats.values():
+            if item["buyers"] <= 0:
+                continue
+            item["reply_back_pct"] = round((item["multi_turn"] / max(1, item["buyers"])) * 100.0, 1)
+            objections_ranked.append(item)
+        objections_ranked.sort(key=lambda x: (-x["buyers"], x["code"]))
+
+        # Conservative recoverable estimate: stalled_24h buyers * 12% nudge conversion * $36 AOV
+        est_recoverable_usd = round(counts["stalled_24h"] * 0.12 * 36.0, 2)
+
+        return {
+            "scope_page_key": pk_filter or "all",
+            "counts": counts,
+            "rates": {
+                "reply_coverage_pct": round((counts["replied_any"] / tot) * 100.0, 1),
+                "link_delivery_pct": round((link_total / tot) * 100.0, 1),
+                "multi_turn_pct": round((counts["multi_turn"] / max(1, counts["replied_any"])) * 100.0, 1) if counts["replied_any"] else 0.0,
+                "won_rate_pct": round((counts["purchased"] / max(1, link_total)) * 100.0, 1) if link_total else 0.0,
+            },
+            "sla": {
+                "median_ttfr_sec": round(med_ttfr, 1) if med_ttfr >= 0 else None,
+                "p90_ttfr_sec": round(p90_ttfr, 1) if p90_ttfr >= 0 else None,
+                "measured_count": len(ttfr_sorted),
+            },
+            "est_recoverable_usd": est_recoverable_usd,
+            "objections_breakdown": objections_ranked[:6],
+            "per_page": per_page,
+            "buckets": buckets,
+        }
+    finally:
+        conn.close()

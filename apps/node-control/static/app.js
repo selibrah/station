@@ -543,7 +543,7 @@
   }
 
   function setEngagementSubtab(blockKey, subtab) {
-    const clean = ['waiting', 'replied', 'effort', 'locked'].includes(subtab) ? subtab : 'waiting';
+    const clean = ['waiting', 'replied', 'skipped', 'effort', 'locked'].includes(subtab) ? subtab : 'waiting';
     engState[blockKey].subtab = clean;
     try { localStorage.setItem(`snc_${blockKey}_eng_tab`, clean); } catch (_) {}
     renderEngagementMonitor(blockKey);
@@ -2717,6 +2717,8 @@
     });
   }
 
+  let b3FunnelActiveBucket = '';
+
   function renderBlock3(b3) {
     latestBlock3 = b3;
     const h = b3.humanized;
@@ -2932,6 +2934,209 @@
       cLint.hidden = true;
     }
 
+    const formatTtfrShort = (sec) => {
+      if (sec == null || Number(sec) < 0) return 'n/a';
+      const s = Math.round(Number(sec));
+      if (s < 60) return `${s}s`;
+      if (s < 3600) return `${Math.round(s / 60)}m`;
+      return `${(s / 3600).toFixed(1)}h`;
+    };
+
+    const renderFunnelInto = (container, funnel, pageScope) => {
+      if (!container) return;
+      if (!funnel || !funnel.counts) {
+        container.innerHTML = '';
+        container.appendChild(safeEl('div', { className: 'eng-empty', textContent: 'No DM funnel data yet — run Scan Brave Inbox to populate.' }));
+        return;
+      }
+      const c = funnel.counts;
+      const rates = funnel.rates || {};
+      const sla = funnel.sla || {};
+      const buckets = funnel.buckets || {};
+      const topObj = Array.isArray(funnel.objections_breakdown) && funnel.objections_breakdown.length ? funnel.objections_breakdown[0] : null;
+
+      if (!b3FunnelActiveBucket) {
+        b3FunnelActiveBucket = c.stalled_24h > 0 ? 'stalled_24h' : (c.waiting_hot > 0 ? 'waiting_hot' : 'link_sent');
+      }
+
+      const stages = [
+        {
+          key: 'waiting_hot',
+          icon: '🔥',
+          label: 'Waiting / Hot',
+          count: Number(c.waiting_hot || 0),
+          sub: `${Number(c.inquiry || 0)} inquiry · ${Number(c.objection || 0)} objection`,
+          tone: Number(c.waiting_hot || 0) > 0 ? 'warn' : 'ok',
+        },
+        {
+          key: 'link_sent',
+          icon: '🔗',
+          label: 'Link Sent (<20h)',
+          count: Number(c.link_sent || 0),
+          sub: `${rates.link_delivery_pct ?? 0}% of buyers got link`,
+          tone: 'info',
+        },
+        {
+          key: 'stalled_24h',
+          icon: '⏰',
+          label: 'Stalled 24h+ (Follow-Up)',
+          count: Number(c.stalled_24h || 0),
+          sub: funnel.est_recoverable_usd > 0 ? `~$${Number(funnel.est_recoverable_usd).toFixed(0)} est. recoverable` : 'No silent link-receivers',
+          tone: Number(c.stalled_24h || 0) > 0 ? 'fault' : 'ok',
+        },
+        {
+          key: 'won_closed',
+          icon: '💰',
+          label: 'Won / Closed',
+          count: Number(c.purchased || 0),
+          sub: `${Number(c.purchased || 0)} won · ${Number(c.closed || 0)} closed (${rates.won_rate_pct ?? 0}%)`,
+          tone: Number(c.purchased || 0) > 0 ? 'ok' : '',
+        },
+      ];
+
+      container.innerHTML = '';
+      const head = safeEl(
+        'div',
+        { className: 'panel-head b3-funnel-head' },
+        safeEl(
+          'div',
+          {},
+          safeEl('h2', { textContent: 'DM Sales Funnel & Recovery Radar' }),
+          safeEl('span', {
+            className: 'panel-sub',
+            textContent: `${c.total || 0} tracked buyers (${(funnel.scope_page_key || pageScope || 'all').toUpperCase()}) · Tap any stage to inspect & mark Won/Follow-Up`,
+          })
+        ),
+        safeEl('span', {
+          className: `state-chip ${c.stalled_24h > 0 ? 'warn' : 'ok'}`,
+          textContent: c.stalled_24h > 0 ? `${c.stalled_24h} need follow-up` : 'Funnel clear',
+        })
+      );
+      container.appendChild(head);
+
+      const grid = safeEl('div', { className: 'b3-funnel-grid', role: 'tablist', 'aria-label': 'DM sales funnel stages' });
+      for (const st of stages) {
+        const isActive = b3FunnelActiveBucket === st.key;
+        const btn = safeEl(
+          'button',
+          {
+            type: 'button',
+            role: 'tab',
+            'aria-selected': String(isActive),
+            className: `b3-funnel-tile ${st.tone ? `is-${st.tone}` : ''} ${isActive ? 'is-active' : ''}`.trim(),
+          },
+          safeEl('div', { className: 'b3-funnel-tile-top' }, safeEl('span', { textContent: `${st.icon} ${st.label}` }), safeEl('strong', { className: 'b3-funnel-count', textContent: String(st.count) })),
+          safeEl('div', { className: 'b3-funnel-sub', textContent: st.sub })
+        );
+        btn.addEventListener('click', () => {
+          b3FunnelActiveBucket = st.key;
+          renderBlock3Funnel(b3);
+        });
+        grid.appendChild(btn);
+      }
+      container.appendChild(grid);
+
+      const pulse = safeEl(
+        'div',
+        { className: 'b3-funnel-pulse' },
+        safeEl('span', { className: 'b3-pulse-pill', textContent: `Reply Coverage: ${rates.reply_coverage_pct ?? 0}%` }),
+        safeEl('span', { className: 'b3-pulse-pill', textContent: `Link Sent: ${rates.link_delivery_pct ?? 0}%` }),
+        safeEl('span', { className: 'b3-pulse-pill', textContent: `Multi-Turn: ${rates.multi_turn_pct ?? 0}%` }),
+        safeEl('span', { className: 'b3-pulse-pill', textContent: `Median Speed: ${formatTtfrShort(sla.median_ttfr_sec)}` }),
+        topObj
+          ? safeEl('span', { className: 'b3-pulse-pill is-accent', textContent: `Top Objection: ${topObj.label} (${topObj.buyers} · ${topObj.reply_back_pct}% reply-back)` })
+          : null
+      );
+      container.appendChild(pulse);
+
+      const activeItems = Array.isArray(buckets[b3FunnelActiveBucket]) ? buckets[b3FunnelActiveBucket] : [];
+      const listWrap = safeEl('div', { className: 'b3-funnel-list' });
+      if (!activeItems.length) {
+        listWrap.appendChild(safeEl('div', { className: 'eng-empty', textContent: 'No buyers currently in this stage.' }));
+      } else {
+        for (const buyer of activeItems.slice(0, 12)) {
+          const row = safeEl('div', { className: 'b3-funnel-row' });
+          const left = safeEl('div', { className: 'b3-funnel-row-main' });
+          const titleLine = safeEl('div', { className: 'b3-funnel-row-head' });
+          const nameBtn = safeEl('button', {
+            type: 'button',
+            className: 'svc-name btn-link',
+            textContent: buyer.display_name,
+          });
+          nameBtn.dataset.openBuyerCrm = '1';
+          nameBtn.dataset.actor = buyer.display_name;
+          nameBtn.dataset.pageKey = buyer.page_key || pageScope || 'all';
+          titleLine.appendChild(nameBtn);
+          if (buyer.page_key) {
+            titleLine.appendChild(safeEl('span', { className: 'state-chip', textContent: buyer.page_key }));
+          }
+          if (buyer.persona_badge) {
+            titleLine.appendChild(safeEl('span', { className: 'state-chip', textContent: buyer.persona_badge }));
+          }
+          if (buyer.hours_silent > 0) {
+            titleLine.appendChild(safeEl('span', {
+              className: `state-chip ${buyer.hours_silent >= 20 ? 'warn' : ''}`.trim(),
+              textContent: `${buyer.hours_silent}h silent`,
+            }));
+          }
+          if (buyer.vip_alert) {
+            titleLine.appendChild(safeEl('span', { className: 'state-chip fault', textContent: buyer.vip_alert }));
+          }
+          left.appendChild(titleLine);
+          if (buyer.last_message) {
+            left.appendChild(safeEl('div', { className: 'b3-funnel-msg', textContent: buyer.last_message }));
+          }
+          row.appendChild(left);
+
+          const actions = safeEl('div', { className: 'b3-funnel-actions' });
+          const makeStageBtn = (label, stageVal, cls) => {
+            const b = safeEl('button', { type: 'button', className: `btn btn-sm ${cls}`.trim(), textContent: label });
+            b.addEventListener('click', async () => {
+              b.disabled = true;
+              try {
+                const res = await api('POST', 'api/v1/block3/stage', {
+                  buyer_name: buyer.display_name,
+                  stage: stageVal,
+                  page_key: buyer.page_key || getEngPageKey('b3'),
+                });
+                if (res && res.ok) {
+                  notify(`${buyer.display_name} -> ${stageVal}`);
+                  if (res.block3) renderBlock3(res.block3);
+                } else {
+                  notify(res?.result?.error || 'Could not update stage');
+                }
+              } catch (err) {
+                notify(`Stage update failed: ${err.message}`);
+              } finally {
+                b.disabled = false;
+              }
+            });
+            return b;
+          };
+          if (buyer.funnel_stage !== 'purchased') {
+            actions.appendChild(makeStageBtn('✓ Won Sale', 'purchased', 'btn-primary'));
+          }
+          if (buyer.funnel_stage !== 'stalled_24h') {
+            actions.appendChild(makeStageBtn('🔔 Follow-Up', 'stalled_24h', ''));
+          }
+          if (buyer.funnel_stage !== 'closed') {
+            actions.appendChild(makeStageBtn('✕ Close', 'closed', ''));
+          }
+          row.appendChild(actions);
+          listWrap.appendChild(row);
+        }
+      }
+      container.appendChild(listWrap);
+    };
+
+    const renderBlock3Funnel = (b3Data) => {
+      const f = b3Data?.funnel || null;
+      const scope = b3Data?.scope_page_key || getEngPageKey('b3');
+      renderFunnelInto(document.getElementById('b3-peek-funnel'), f, scope);
+      renderFunnelInto(document.getElementById('b3-ctrl-funnel'), f, scope);
+    };
+    renderBlock3Funnel(b3);
+
     // Full Control Vitals
     const setV3 = (id, chipText, lvl, val, pct, sub) => {
       const chip = document.getElementById(`${id}-chip`);
@@ -2947,11 +3152,11 @@
     setV3('b3-v-hot', hot.length ? `${hot.length} hot` : 'Clear', hot.length ? 'warn' : 'ok', `${pending.length} waiting`, Math.min(100, pending.length * 10), `${leads.length} visible in Brave Inbox`);
     setV3(
       'b3-v-hr',
-      r.allowed && r.day_count < r.max_day ? 'Safe' : 'Cap hit',
-      r.day_count >= r.max_day || r.hr_count >= r.max_hr ? 'warn' : 'ok',
-      `${r.day_count} / ${r.max_day} today`,
-      Math.round((r.day_count / Math.max(1, r.max_day)) * 100),
-      `${r.hr_count}/${r.max_hr} this hr · Fleet ${r.fleet_hr_count ?? r.hr_count}/hr`
+      r.allowed && r.hr_count < r.max_hr ? 'Safe' : 'Cap hit',
+      r.hr_count >= r.max_hr ? 'warn' : 'ok',
+      `${r.hr_count} / ${r.max_hr} this hr`,
+      Math.round((r.hr_count / Math.max(1, r.max_hr)) * 100),
+      `Max ${r.max_hr} DMs/hr · Fleet ${r.fleet_hr_count ?? r.hr_count}/hr`
     );
     const b3DaySub = r.fleet_day_count != null && r.fleet_day_count !== r.day_count
       ? `${r.hr_count}/${r.max_hr} this hr · Fleet 24h: ${r.fleet_day_count} DMs`

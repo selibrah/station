@@ -1255,6 +1255,11 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
                 or clean_lbl.startswith("Meta symbol")
                 or clean_lbl.startswith("Liked your Page")
                 or clean_lbl.startswith("Followed your Page")
+                or clean_lbl.startswith("You are responding to a user comment")
+                or clean_lbl.startswith("You're replying to")
+                or clean_lbl.startswith("Respondiendo a un comentario")
+                or clean_lbl.lower() in ("view profile", "ver perfil", "messenger", "facebook", "instagram")
+                or (seen_buyer and _actor_names_match(clean_lbl, seen_buyer))
                 or (bounds and bounds[1] < 225)
                 or (bounds and bounds[0] < 170)
                 or re.match(r"^See \d+ tabs?$", clean_lbl)
@@ -1662,15 +1667,29 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
 
             sidebar_bio = extract_profile_sidebar_bio(snap, locked_buyer)
 
-        # Phase 2: Release _BRAVE_LOCK BEFORE buyer_memory + 45s Pocket AI HTTP calls (eliminates lock starvation!)
-        msgs = active["buyer_messages"] or ([preview] if preview else [])
+        # Phase 2: Release _BRAVE_LOCK BEFORE buyer_memory + Pocket AI HTTP calls (eliminates lock starvation!)
+        raw_msgs = [
+            m for m in (active["buyer_messages"] or [])
+            if m and not _actor_names_match(m, locked_buyer)
+            and not m.lower().startswith(("you are responding to a user comment", "you're replying to", "respondiendo a un comentario"))
+        ]
+        msgs = raw_msgs or ([preview] if preview else [])
         if preview and not any(preview.lower()[:20] in m.lower() for m in msgs):
             msgs = [preview] + msgs
+        lead_eval = score_buyer_lead(
+            locked_buyer,
+            " ".join(msgs[-2:]) if msgs else preview,
+            asset_id=verified_aid,
+            page_name=pname,
+        )
+        lead_score = int(lead_eval.get("score") or 0)
+        lead_tier = str(lead_eval.get("tier") or "")
         profile = buyer_memory.ingest_buyer_touchpoint(
             locked_buyer,
             inbound_messages=msgs,
             outbound_messages=active["page_messages"],
             profile_bio=sidebar_bio,
+            page_key=pk,
         )
         memory_block = buyer_memory.format_memory_and_persona_for_prompt(locked_buyer)
 
@@ -1744,6 +1763,8 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             channel="direct_dm",
             actor_name=locked_buyer,
             inbound_text=preview or (msgs[-1] if msgs else ""),
+            score=lead_score,
+            tier=lead_tier,
             outcome="waiting" if lint_ok else "failed",
             reason=("drafted" if lint_ok else "; ".join(lint_issues)),
             steps=steps,
@@ -1756,6 +1777,8 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             "page_name": pname,
             "asset_id_verified": verified_aid,
             "header_lock_buyer": locked_buyer,
+            "score": lead_score,
+            "tier": lead_tier,
             "profile": profile,
             "buyer_messages": msgs,
             "page_messages": active["page_messages"],
@@ -1803,10 +1826,18 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
                 return {"ok": False, "sent": False, "error": f"Rate ceiling reached: {rates['reason']}"}
 
             cached_preview = ""
+            cached_score = 0
+            cached_tier = ""
             active_draft = cache.get("active_draft")
             if active_draft and _actor_names_match(active_draft.get("header_lock_buyer", ""), target_buyer):
                 msgs = active_draft.get("buyer_messages") or []
                 cached_preview = msgs[-1] if msgs else ""
+                cached_score = int(active_draft.get("score") or 0)
+                cached_tier = str(active_draft.get("tier") or "")
+            if cached_score <= 0 and cached_preview:
+                ev = score_buyer_lead(target_buyer, cached_preview, asset_id=aid, page_name=pname, db_path=db_path)
+                cached_score = int(ev.get("score") or 0)
+                cached_tier = str(ev.get("tier") or "")
 
             # WRITE-AHEAD INTENT LOCK: Acquire BEFORE touching Brave UI / typing / tapping Send!
             intent = _ledger_begin_send_intent(
@@ -1817,6 +1848,8 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
                 post_title="",
                 inbound_text=cached_preview,
                 draft_text=clean_text,
+                score=cached_score,
+                tier=cached_tier,
                 db_path=db_path,
             )
             item_id = intent.get("item_id")
@@ -2002,7 +2035,7 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
                     conn.commit()
                 finally:
                     conn.close()
-                buyer_memory.ingest_buyer_touchpoint(locked_buyer, outbound_messages=[clean_text])
+                buyer_memory.ingest_buyer_touchpoint(locked_buyer, outbound_messages=[clean_text], page_key=pk, db_path=db_path)
                 _ledger_finalize_confirmed(
                     item_id, attempt_id, outbound_text=clean_text, steps=steps, total_ms=total_ms, db_path=db_path
                 )
@@ -2185,7 +2218,9 @@ def build_block3_humanized(
 
 
 def collect_block3_status(page_key: str = "") -> dict[str, Any]:
-    with _page_context(page_key):
+    req_pk = (page_key or "").strip().lower()
+    funnel_scope = "all" if req_pk in ("", "all") else req_pk
+    with _page_context("" if req_pk == "all" else req_pk):
         pk = _cur_page_key()
         pname = _cur_page()
         aid = _cur_aid()
@@ -2196,18 +2231,22 @@ def collect_block3_status(page_key: str = "") -> dict[str, Any]:
         fleet_rates = get_rate_stats("direct_dm", all_pages=True)
         rates["fleet_hr_count"] = fleet_rates["hr_count"]
         rates["fleet_day_count"] = fleet_rates["day_count"]
-        rates["recent_sends"] = fleet_rates["recent_sends"]
+        rates["fleet_recent_sends"] = fleet_rates["recent_sends"]
+        if req_pk == "all":
+            rates["recent_sends"] = fleet_rates["recent_sends"]
         leads = list(cache.get("leads") or [])
         last_scan_ts = float(cache.get("last_scan_ts") or 0.0)
         humanized = build_block3_humanized(paused or dm_paused, rates, leads, last_scan_ts, page_name=pname)
         dna = buyer_memory.build_clientele_dna()
         personas = buyer_memory.list_personas()
         profiles = buyer_memory.list_buyer_profiles(limit=25)
+        funnel = buyer_memory.build_sales_funnel_summary(page_key=funnel_scope)
         return {
             "ok": True,
             "block": 3,
             "timestamp": time.time(),
             "page_key": pk,
+            "scope_page_key": funnel_scope,
             "page_name": pname,
             "asset_id": aid,
             "dm_link": _cur_dm_link(),
@@ -2218,6 +2257,7 @@ def collect_block3_status(page_key: str = "") -> dict[str, Any]:
             "leads": leads,
             "active_draft": cache.get("active_draft"),
             "auto_closer": get_auto_status(),
+            "funnel": funnel,
             "clientele_dna": dna,
             "personas": personas,
             "profiles": profiles,

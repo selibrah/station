@@ -782,7 +782,8 @@ def probe_all_services() -> tuple[list[dict[str, Any]], dict[str, Any]]:
     elif not ai_creds:
         ai_state, ai_label = "warn", "No cookies"
     elif not ai_bridge_ready:
-        ai_state, ai_label = "fault", f"Failing ({ai_consec_fails} errs)"
+        # Process IS alive & reachable; report 'warn' so Watchdog doesn't kill/thrash on upstream 1155 rate limits
+        ai_state, ai_label = "warn", f"Cooling ({ai_consec_fails} errs)"
     elif ai_bridge_degraded:
         ai_state, ai_label = "warn", f"Degraded ({ai_consec_fails} errs)"
     else:
@@ -1718,22 +1719,22 @@ def action_restart_service(service_id: str) -> dict[str, Any]:
         "mcp_gateway": [
             "bash",
             "-lc",
-            f"pkill -f 'phone-station/server.mjs' 2>/dev/null || true; sleep 0.5; "
-            f"nohup node {home}/phone-station/server.mjs >> {home}/phone-station/gateway.log 2>&1 &",
+            f"pkill -f '[p]hone-station/server.mjs' 2>/dev/null || true; sleep 0.5; "
+            f"nohup node {home}/phone-station/server.mjs >> {home}/phone-station/gateway.log 2>&1 </dev/null &",
         ],
         "pocket_ai": [
             "bash",
             "-lc",
-            f"pkill -f 'pocket_station_bridge.mjs' 2>/dev/null || true; sleep 0.5; "
+            f"pkill -f '[p]ocket_station_bridge.mjs' 2>/dev/null || true; sleep 0.5; "
             f"set -a; [ -f {home}/rootation/.env.node3 ] && . {home}/rootation/.env.node3; set +a; "
             f"export POCKET_STATION_PORT=19830; "
-            f"nohup node --max-http-header-size=131072 {home}/rootation/scripts/pocket_station_bridge.mjs >> {home}/rootation-sofia/logs/pocket_ai.log 2>&1 &",
+            f"nohup node --max-http-header-size=131072 {home}/rootation/scripts/pocket_station_bridge.mjs >> {home}/rootation-sofia/logs/pocket_ai.log 2>&1 </dev/null &",
         ],
         "monitor": [
             "bash",
             "-lc",
-            f"pkill -f 'rootation/monitor/server.py' 2>/dev/null || true; sleep 0.5; "
-            f"nohup python3 {home}/rootation/monitor/server.py >> {home}/rootation-sofia/logs/monitor.log 2>&1 &",
+            f"pkill -f '[r]ootation/monitor/server.py' 2>/dev/null || true; sleep 0.5; "
+            f"nohup python3 {home}/rootation/monitor/server.py >> {home}/rootation-sofia/logs/monitor.log 2>&1 </dev/null &",
         ],
     }
 
@@ -2065,11 +2066,14 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/block3/profiles":
             if not self._require_auth():
                 return
-            persona_f = ""
-            for kv in query.split("&"):
-                if kv.startswith("persona="):
-                    persona_f = kv.split("=", 1)[1]
+            persona_f = _query_param(query, "persona", "")
             self._send_json(HTTPStatus.OK, {"ok": True, "profiles": buyer_memory.list_buyer_profiles(limit=50, persona_filter=persona_f)})
+            return
+        if path == "/api/v1/block3/funnel":
+            if not self._require_auth():
+                return
+            pk = _query_param(query, "page_key", "all")
+            self._send_json(HTTPStatus.OK, {"ok": True, "funnel": buyer_memory.build_sales_funnel_summary(page_key=pk)})
             return
         if path == "/api/v1/block4/status":
             if not self._require_auth():
@@ -2626,6 +2630,25 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if res.get("ok"):
                 append_event("ok", f"Generated 8s Flow hook from Clientele DNA ({res['topic']}): {res['spoken_line'][:80]}")
             self._send_json(HTTPStatus.OK, {"result": res})
+            return
+        if path == "/api/v1/block3/stage":
+            pk = str(body.get("page_key") or "").strip()
+            bname = str(body.get("buyer_name") or body.get("buyer_key") or "").strip()
+            stage = str(body.get("stage") or "").strip()
+            note = str(body.get("note") or "").strip()
+            res = buyer_memory.set_buyer_funnel_stage(bname, stage, note=note, page_key=pk)
+            if res.get("ok"):
+                append_event("ok", f"Block 3 funnel stage: {bname} -> {res.get('stage')}")
+            status_code = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST
+            self._send_json(
+                status_code,
+                {
+                    "ok": bool(res.get("ok")),
+                    "result": res,
+                    "funnel": buyer_memory.build_sales_funnel_summary(page_key=pk or "all"),
+                    "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk),
+                },
+            )
             return
         if path == "/api/v1/block3/auto-sweep":
             pk = str(body.get("page_key") or "").strip()
@@ -3432,18 +3455,21 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/block3/pause":
             body = self._read_json_body()
+            pk = str(body.get("page_key") or "").strip()
             paused = block3_closer.set_closer_paused(bool(body.get("paused", True)))
             append_event("warn" if paused else "ok", f"Block 3 Closer master switch -> {'PAUSED (safe)' if paused else 'ACTIVE'}")
-            self._send_json(HTTPStatus.OK, {"ok": True, "paused": paused, "block3": block3_closer.collect_block3_status()})
+            self._send_json(HTTPStatus.OK, {"ok": True, "paused": paused, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             return
         if path == "/api/v1/block3/auto-config":
             body = self._read_json_body()
+            pk = str(body.get("page_key") or "").strip()
             cfg = block3_closer.save_auto_config(body)
             append_event("ok", f"Updated Auto-Closer config: every {cfg['sweep_interval_sec']//60}m, score>={cfg['min_score']}, max {cfg['max_per_sweep']}/sweep")
-            self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg, "block3": block3_closer.collect_block3_status()})
+            self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             return
         if path == "/api/v1/block3/profile":
             body = self._read_json_body()
+            pk = str(body.get("page_key") or "").strip()
             res = buyer_memory.update_buyer_profile_manual(
                 str(body.get("buyer_name") or ""),
                 persona_id=body.get("persona_id"),
@@ -3455,10 +3481,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             )
             if res.get("ok"):
                 append_event("ok", f"Updated Buyer Memory Dossier for {body.get('buyer_name')}")
-            self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+            self._send_json(HTTPStatus.OK, {"result": res, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             return
         if path == "/api/v1/block3/persona":
             body = self._read_json_body()
+            pk = str(body.get("page_key") or "").strip()
             res = buyer_memory.update_persona_playbook(
                 str(body.get("persona_id") or ""),
                 str(body.get("playbook_prompt") or ""),
@@ -3466,7 +3493,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             )
             if res.get("ok"):
                 append_event("ok", f"Updated Persona Playbook: {body.get('persona_id')}")
-            self._send_json(HTTPStatus.OK, {"result": res, "block3": block3_closer.collect_block3_status()})
+            self._send_json(HTTPStatus.OK, {"result": res, "block3": _call_with_optional_page_key(block3_closer.collect_block3_status, pk)})
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown PUT path: {path}"})
 
@@ -3516,6 +3543,12 @@ def main() -> None:
             append_event("warn", f"Boot recovery reset {recovered} stale publishing Reel(s) to scheduled")
     except Exception as e:
         append_event("fault", f"Boot publisher recovery failed: {str(e)[:160]}")
+    try:
+        bf = buyer_memory.backfill_funnel_stages()
+        if bf.get("updated"):
+            append_event("ok", f"Boot Block 3 funnel backfill synced {bf['updated']}/{bf['scanned']} buyer stages")
+    except Exception as e:
+        append_event("fault", f"Boot funnel backfill failed: {str(e)[:160]}")
     append_event("ok", f"Station Node Control {APP_VERSION} started on :{PORT} (24/7 standalone mode)")
 
     if os.environ.get("NODE_CONTROL_DISABLE_WATCHDOG") != "1":
