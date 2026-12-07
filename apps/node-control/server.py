@@ -57,7 +57,7 @@ try:
 except ImportError:
     engagement_ledger = None  # type: ignore[assignment]
 
-APP_VERSION = "2.9.1-vision-qa-flow-fix"
+APP_VERSION = "2.9.2-translator-darija-en"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -102,6 +102,8 @@ BOOT_DESCRIPTIONS = {
 }
 
 _STATE_LOCK = threading.Lock()
+_TRANSLATE_LOCK = threading.Lock()
+TRANSLATE_CACHE_MAX = 400
 _BATTERY_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 _TAILSCALE_CACHE: dict[str, Any] = {"ts": 0.0, "ip": ""}
 _SYSTEMUI_SNAP_CACHE: dict[str, Any] = {"ts": 0.0, "pkg": ""}
@@ -366,6 +368,120 @@ def http_json(method: str, url: str, body: dict[str, Any] | None = None, timeout
     except Exception as e:
         ms = round((time.monotonic() - t0) * 1000, 1)
         return False, 0, ms, str(e)[:200]
+
+
+def _normalize_translate_lang(target_lang: str | None) -> str | None:
+    raw = str(target_lang or "en").strip().lower()
+    if raw in ("en", "english", "eng"):
+        return "en"
+    if raw in ("darija", "ar", "ma", "moroccan", "moroccan_darija", "الدارجة"):
+        return "darija"
+    return None
+
+
+def _load_translation_cache(cpath: Path) -> dict[str, str]:
+    if not cpath.is_file():
+        return {}
+    try:
+        raw = json.loads(cpath.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k): str(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_translation_cache(cpath: Path, cache: dict[str, str]) -> None:
+    cpath.parent.mkdir(parents=True, exist_ok=True)
+    if len(cache) > TRANSLATE_CACHE_MAX:
+        items = list(cache.items())[-TRANSLATE_CACHE_MAX:]
+        cache = dict(items)
+    tmp_path = cpath.parent / f".{cpath.name}.{threading.get_ident()}.tmp"
+    tmp_path.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_path, cpath)
+
+
+def translate_text_local(
+    text: str,
+    target_lang: str = "en",
+    *,
+    cache_file: Path | None = None,
+) -> dict[str, Any]:
+    """Translate Spanish text to English or Moroccan Darija using cached $0 Pocket AI."""
+    clean_text = str(text or "").strip()
+    if not clean_text:
+        return {"ok": False, "error": "Text cannot be empty"}
+    clean_text = clean_text[:2000].strip()
+
+    lang = _normalize_translate_lang(target_lang)
+    if not lang:
+        return {"ok": False, "error": f"Unsupported target_lang: {target_lang}"}
+
+    cpath = cache_file if cache_file is not None else (DATA_DIR / "translation_cache.json")
+    cache_key = hashlib.sha256(f"{lang}:{clean_text}".encode("utf-8")).hexdigest()
+
+    with _TRANSLATE_LOCK:
+        cache = _load_translation_cache(cpath)
+        cached = cache.get(cache_key)
+    if cached:
+        return {
+            "ok": True,
+            "translation": cached,
+            "target_lang": lang,
+            "cached": True,
+            "latency_ms": 0,
+        }
+
+    if lang == "en":
+        prompt = (
+            "Translate the following Spanish text into clear, natural English. "
+            "Output ONLY the English translation, with zero commentary or quotes:\n\n"
+            + clean_text
+        )
+    else:
+        prompt = (
+            "Translate the following Spanish text into clear, natural Moroccan Darija "
+            "(الدارجة المغربية in Arabic script). Keep brand names (Rootation, Amazon, Costco, Walmart) "
+            "and URLs intact. Output ONLY the Darija translation, with zero commentary or quotes:\n\n"
+            + clean_text
+        )
+
+    ok, code, ms, data = http_json(
+        "POST",
+        f"{POCKET_AI_URL}/generate",
+        {"prompt": prompt, "max_tokens": 512},
+        timeout=20.0,
+    )
+    if not ok or not isinstance(data, dict) or data.get("ok") is False:
+        err_detail = data.get("error") if isinstance(data, dict) else str(data)
+        return {
+            "ok": False,
+            "error": f"Pocket AI unreachable or failed (HTTP {code}): {str(err_detail or 'offline')[:180]}",
+        }
+
+    out_text = str(data.get("text") or "").strip()
+    if len(out_text) >= 2 and out_text[0] == out_text[-1] and out_text[0] in ('"', "'") and out_text[1:-1].count(out_text[0]) == 0:
+        out_text = out_text[1:-1].strip()
+    if not out_text:
+        return {"ok": False, "error": "Pocket AI returned empty translation"}
+
+    lat_ms = int(round(float(data.get("latency_ms") or ms or 0)))
+    with _TRANSLATE_LOCK:
+        cache = _load_translation_cache(cpath)
+        cache.pop(cache_key, None)
+        cache[cache_key] = out_text
+        try:
+            _save_translation_cache(cpath, cache)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "translation": out_text,
+        "target_lang": lang,
+        "cached": False,
+        "latency_ms": lat_ms,
+    }
 
 
 def tcp_open(host: str, port: int, timeout: float = 0.8) -> tuple[bool, float]:
@@ -2325,6 +2441,13 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             res = block10_safety.resume_all_loops(include_autopilot=True, on_event=append_event)
             append_event("ok", "Quick Setup Wizard completed — Node activated 24/7")
             self._send_json(HTTPStatus.OK, {"result": res, "setup": pc_tunnel_setup.collect_setup_status()})
+            return
+        if path == "/api/v1/translate":
+            res = translate_text_local(
+                str(body.get("text") or ""),
+                str(body.get("target_lang") or "en"),
+            )
+            self._send_json(HTTPStatus.OK, res)
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})

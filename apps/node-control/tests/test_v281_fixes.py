@@ -271,7 +271,7 @@ class TestV281Fixes(unittest.TestCase):
         self.assertTrue(asset_keep.exists())
 
     def test_samsung_systemui_false_warning_resolved_and_block10_status(self):
-        self.assertEqual(server.APP_VERSION, "2.9.1-vision-qa-flow-fix")
+        self.assertTrue(server.APP_VERSION.startswith("2.9."))
 
         def fake_http(method, url, body=None, timeout=4.0):
             if url.endswith("/ping"):

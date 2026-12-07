@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-title" content="Node Control">
   <title>Station Node Control — Live Phone Runtime</title>
   <script>if (location.pathname === '/node-control') location.replace('/node-control/' + location.search);</script>
-  <link rel="stylesheet" href="static/app.css?v=293">
+  <link rel="stylesheet" href="static/app.css?v=294">
 </head>
 <body>
   <!-- Mobile Top Header (visible < 860px) -->
@@ -24,11 +24,14 @@
       <span class="mobile-title" id="mobile-node-name">Galaxy S20 FE</span>
       <span class="mobile-live-pill" id="mobile-live-pill">Live</span>
     </div>
-    <button type="button" class="icon-btn" id="mobile-refresh" aria-label="Refresh phone telemetry">
-      <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <path d="M16.5 10a6.5 6.5 0 1 1-1.6-4.27M16.5 3.5v3h-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    </button>
+    <div class="mobile-topbar-actions">
+      <button type="button" class="icon-btn" id="open-translator-btn" data-open-translator="1" aria-label="Translate Spanish to English or Darija" title="Translate (EN / دارجة)">🌐</button>
+      <button type="button" class="icon-btn" id="mobile-refresh" aria-label="Refresh phone telemetry">
+        <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M16.5 10a6.5 6.5 0 1 1-1.6-4.27M16.5 3.5v3h-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </div>
   </header>
 
   <!-- Swipeable Native Mobile Navigation Drawer (Modern Web Guidance) -->
@@ -66,6 +69,9 @@
       </div>
 
       <div id="rail-nav-source">
+        <div class="rail-group">
+          <button type="button" class="btn btn-sm translator-rail-btn" data-open-translator="1">🌐 Translate (EN / دارجة)</button>
+        </div>
         <div class="rail-group">
           <h2 class="rail-section-title">Phone nodes</h2>
           <ul class="node-list">
@@ -212,6 +218,7 @@
               <li><strong>Key numbers explained:</strong> <strong>0 / 4 Ready</strong> tracks each setup step; the <strong>4G Tunnel</strong> hides your home Wi-Fi IP so Brave only uses mobile SIM data.</li>
               <li><strong>When you need to act:</strong> Complete Steps 1–3 from top to bottom once on a new phone, then press <strong>Activate Node 24/7</strong>.</li>
             </ul>
+            <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> هاد الشاشة كتفحص نفق 4G، صفحة فيسبوك، كوكل فلو، والقرعة الحقيقية ديال Rootation مرة وحدة فاش كتوجد التليفون، ومن بعد كتشعل الخدمة 24/7.</p>
           </div>
         </details>
 
@@ -399,6 +406,7 @@
               <li><strong>Key numbers explained:</strong> <strong>Active Profiles</strong> (Sofía, Carlos, Doña Lupita), <strong>Ready Reels</strong>, <strong>Scheduled</strong> posts, and today's <strong>DMs / C2DMs</strong>.</li>
               <li><strong>When you need to act:</strong> Tap any character card to review its locked assets or use the top character filter bar to scope other blocks.</li>
             </ul>
+            <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> هنا كتشوف كاع الشخصيات (صوفيا، كارلوس، لالا لوبيتا)، التصاور المقفولين ديال الوجه والقرعة، وعدد الريلز لي واجدين للنشر.</p>
           </div>
         </details>
 
@@ -432,6 +440,7 @@
               <li><strong>Key numbers explained:</strong> <strong>Phone Station</strong> keeps Android alive, <strong>Brave</strong> runs Facebook directly on the phone, and <strong>Battery</strong> pauses safely if &ge;41°C or unplugged &le;25%.</li>
               <li><strong>When you need to act:</strong> Only if a card turns amber/red—tap <strong>Quick fix</strong> or open Full Control to restart a daemon.</li>
             </ul>
+            <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> السيستيم كيراقب البطارية، السخونية، الرام، وكيفيّق Brave أو كيصلح السيرفورات بوحدو 24/7 بلا تدخل منك.</p>
           </div>
         </details>
 
@@ -745,6 +754,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>Flow Credits</strong> show remaining video generations, <strong>Product Lock</strong> keeps the real Rootation jar intact, and <strong>Pocket AI $0</strong> means zero paid API cost.</li>
                 <li><strong>When you need to act:</strong> Only if Flow credits run low or cookies expire—otherwise both engines run hands-free.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> الذكاء المحلي Pocket AI ($0) كيكتب الأجوبة بالإسبانية فالتليفون فابور، و Google Flow كيصاوب لقطات الفيديو.</p>
             </div>
           </details>
 
@@ -1016,6 +1026,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>DM Auto-Closer</strong> paces sweeps safely, <strong>Header-Lock</strong> confirms the buyer's name matches, and <strong>Circadian Sleep</strong> pauses late-night DMs.</li>
                 <li><strong>When you need to act:</strong> Review any pending draft card if paused in manual mode, or leave Auto-Closer running 24/7.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> كيقرا ميساجات Messenger فـ Brave، كيعرف شكون باغي يشري، وكيجاوبهم أوتوماتيك بالإسبانية فابور مع تأكيد سمية الشاري.</p>
             </div>
           </details>
 
@@ -1060,8 +1071,22 @@
             </div>
             <div class="tool-body">
               <div class="buyer-quote" id="b3-peek-draft-quote"></div>
+              <div class="inline-tr-wrap" data-tr-target="b3-peek-draft-quote">
+                <div class="inline-tr-bar">
+                  <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                  <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                </div>
+                <div class="inline-tr-box" hidden></div>
+              </div>
               <label class="field-label" for="b3-peek-draft-text">Sofía's reply (editable before sending)</label>
               <textarea id="b3-peek-draft-text" class="field-textarea" rows="3"></textarea>
+              <div class="inline-tr-wrap" data-tr-target="b3-peek-draft-text">
+                <div class="inline-tr-bar">
+                  <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                  <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                </div>
+                <div class="inline-tr-box" hidden></div>
+              </div>
               <div class="tool-actions">
                 <button type="button" class="btn btn-primary" id="b3-peek-send-btn">Approve &amp; Send via Brave</button>
                 <button type="button" class="btn btn-sm" id="b3-peek-dismiss-draft">Dismiss</button>
@@ -1348,8 +1373,22 @@
                 </div>
                 <div class="memory-pill-strip" id="b3-ctrl-draft-memory" hidden></div>
                 <div class="buyer-quote" id="b3-ctrl-draft-msgs"></div>
+                <div class="inline-tr-wrap" data-tr-target="b3-ctrl-draft-msgs">
+                  <div class="inline-tr-bar">
+                    <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                    <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                  </div>
+                  <div class="inline-tr-box" hidden></div>
+                </div>
                 <label class="field-label" for="b3-ctrl-draft-text">Editable reply (plain text · Amazon EE. UU. link)</label>
                 <textarea id="b3-ctrl-draft-text" class="field-textarea" rows="4"></textarea>
+                <div class="inline-tr-wrap" data-tr-target="b3-ctrl-draft-text">
+                  <div class="inline-tr-bar">
+                    <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                    <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                  </div>
+                  <div class="inline-tr-box" hidden></div>
+                </div>
                 <ul class="lint-issues" id="b3-ctrl-draft-issues" hidden></ul>
                 <div class="tool-actions">
                   <button type="button" class="btn btn-primary" id="b3-ctrl-send-btn">Approve &amp; Send DM</button>
@@ -1494,6 +1533,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>0-Link Comments</strong> blocks URLs publicly to protect reach, <strong>C2DM</strong> is capped at 6/hr &amp; 60/day, and <strong>3–7m Jitter</strong> randomizes spacing.</li>
                 <li><strong>When you need to act:</strong> Tap a commenter only if you want to hand-approve a dual draft; limits enforce safety automatically.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> كيراقب تعليقات الريلز، كيجاوب فالعلاني بلا روابط، وكيصيفط رابط أمازون فالخاص (C2DM) بحد أقصى آمن باش الصفحة تبقى محمية.</p>
             </div>
           </details>
 
@@ -1538,6 +1578,13 @@
             </div>
             <div class="tool-body">
               <div class="buyer-quote" id="b4-peek-draft-quote"></div>
+              <div class="inline-tr-wrap" data-tr-target="b4-peek-draft-quote">
+                <div class="inline-tr-bar">
+                  <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                  <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                </div>
+                <div class="inline-tr-box" hidden></div>
+              </div>
               <div class="dual-draft-grid">
                 <div class="draft-subcard">
                   <div class="hot-lead-top">
@@ -1545,6 +1592,13 @@
                     <span class="state-chip ok" id="b4-peek-pub-lint">0-Link PASS</span>
                   </div>
                   <textarea id="b4-peek-pub-text" class="field-textarea" rows="3"></textarea>
+                  <div class="inline-tr-wrap" data-tr-target="b4-peek-pub-text">
+                    <div class="inline-tr-bar">
+                      <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                      <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                    </div>
+                    <div class="inline-tr-box" hidden></div>
+                  </div>
                   <ul class="lint-issues" id="b4-peek-pub-issues" hidden></ul>
                   <button type="button" class="btn btn-primary btn-sm" id="b4-peek-send-pub">Approve &amp; Post Public Reply</button>
                 </div>
@@ -1555,6 +1609,13 @@
                     <span class="state-chip ok" id="b4-peek-c2dm-lint">Compliance PASS</span>
                   </div>
                   <textarea id="b4-peek-c2dm-text" class="field-textarea" rows="3"></textarea>
+                  <div class="inline-tr-wrap" data-tr-target="b4-peek-c2dm-text">
+                    <div class="inline-tr-bar">
+                      <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                      <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                    </div>
+                    <div class="inline-tr-box" hidden></div>
+                  </div>
                   <ul class="lint-issues" id="b4-peek-c2dm-issues" hidden></ul>
                   <button type="button" class="btn btn-primary btn-sm" id="b4-peek-send-c2dm">Approve &amp; Send C2DM</button>
                 </div>
@@ -1824,6 +1885,13 @@
                   <span class="mono" id="b4-ctrl-draft-status" style="font-size:12px;color:var(--ink-muted)">0 sent</span>
                 </div>
                 <div class="buyer-quote" id="b4-ctrl-draft-quote"></div>
+                <div class="inline-tr-wrap" data-tr-target="b4-ctrl-draft-quote">
+                  <div class="inline-tr-bar">
+                    <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                    <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                  </div>
+                  <div class="inline-tr-box" hidden></div>
+                </div>
 
                 <div class="draft-subcard">
                   <div class="hot-lead-top">
@@ -1831,6 +1899,13 @@
                     <span class="state-chip ok" id="b4-ctrl-pub-lint">0-Link PASS</span>
                   </div>
                   <textarea id="b4-ctrl-pub-text" class="field-textarea" rows="3"></textarea>
+                  <div class="inline-tr-wrap" data-tr-target="b4-ctrl-pub-text">
+                    <div class="inline-tr-bar">
+                      <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                      <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                    </div>
+                    <div class="inline-tr-box" hidden></div>
+                  </div>
                   <ul class="lint-issues" id="b4-ctrl-pub-issues" hidden></ul>
                   <div class="tool-actions">
                     <button type="button" class="btn btn-primary btn-sm" id="b4-ctrl-send-pub">Approve &amp; Post Public Reply</button>
@@ -1843,6 +1918,13 @@
                     <span class="state-chip ok" id="b4-ctrl-c2dm-lint">Compliance PASS</span>
                   </div>
                   <textarea id="b4-ctrl-c2dm-text" class="field-textarea" rows="4"></textarea>
+                  <div class="inline-tr-wrap" data-tr-target="b4-ctrl-c2dm-text">
+                    <div class="inline-tr-bar">
+                      <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                      <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                    </div>
+                    <div class="inline-tr-box" hidden></div>
+                  </div>
                   <ul class="lint-issues" id="b4-ctrl-c2dm-issues" hidden></ul>
                   <div class="tool-actions">
                     <button type="button" class="btn btn-primary btn-sm" id="b4-ctrl-send-c2dm">Approve &amp; Send C2DM (Header-Locked)</button>
@@ -1930,6 +2012,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>150% Bio Link</strong> pays higher Creator Connections commission in your bio vs <strong>50% DM Links</strong> sent directly in chats.</li>
                 <li><strong>When you need to act:</strong> Only if a link check shows offline or you want to mint a new geo-routed LinkTw.in short URL.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> كيتبع مبيعات أمازون وروابط LinkTw.in وكيتأكد بلي رابط البايو كيعطي 150% عمولة بلا ضياع.</p>
             </div>
           </details>
 
@@ -2126,6 +2209,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>9:16 Video Factory</strong> builds vertical Reels, <strong>Cyan Safe-Zone</strong> keeps captions clear of Facebook UI, and <strong>Auto-Prune</strong> removes flawed clips.</li>
                 <li><strong>When you need to act:</strong> Preview ready Reels anytime or let Block 7 publish them automatically.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> كيجمع فيديوهات Reels عمودية (9:16) فالتليفون، كيفحص الجودة بالرؤية ($0)، وكيمسح الفيديوهات الضعيفة أوتوماتيك.</p>
             </div>
           </details>
 
@@ -2371,6 +2455,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>US Prime-Time Scheduler</strong> targets peak hours, <strong>30m Stagger</strong> spaces posts across pages, and <strong>Page-Lock</strong> prevents cross-posting mistakes.</li>
                 <li><strong>When you need to act:</strong> Only if you want to pause the scheduler or manually queue a custom Reel caption.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> كينشر الريلز لي واجدين فـ Brave فأوقات الذروة ديال أمريكا مع احترام التوقيت وقفل الصفحة الصحيحة.</p>
             </div>
           </details>
 
@@ -2491,6 +2576,13 @@
                   <button type="button" class="btn btn-sm" id="b7-btn-draft-cap">Draft $0 #ad Caption</button>
                 </div>
                 <textarea id="b7-caption-text" class="field-textarea" rows="4" placeholder="2 gomitas sin azúcar con mi cena y adiós antojos nocturnos 🍓🇺🇸 Te dejé el enlace en mi bio (o comenta PRECIO para info) #ad #bienestar #berberina"></textarea>
+                <div class="inline-tr-wrap" data-tr-target="b7-caption-text">
+                  <div class="inline-tr-bar">
+                    <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                    <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                  </div>
+                  <div class="inline-tr-box" hidden></div>
+                </div>
 
                 <ul class="lint-issues" id="b7-preflight-issues" hidden></ul>
 
@@ -2582,6 +2674,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>3h Auto-Sync</strong> keeps numbers fresh, <strong>RPM</strong> shows revenue per 1,000 views, and <strong>EPC</strong> shows earnings per link click.</li>
                 <li><strong>When you need to act:</strong> Tap any account split to inspect which hook or Reel is driving real Amazon orders.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> كيجمع مشاهدات فيسبوك، كليكات الروابط، ومبيعات أمازون كل 3 ساعات باش تعرف شمن فيديو كيدخّل الفلوس بصح.</p>
             </div>
           </details>
 
@@ -2833,6 +2926,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>Night Factory</strong> builds while you sleep, <strong>Best-of-3 Tournament</strong> picks top clips, and <strong>Objection Miner / Winner Cloner</strong> turns DMs into winning hooks.</li>
                 <li><strong>When you need to act:</strong> Nothing required—approve or tweak an A/B brief only if you want to steer the next test.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> كيخدم بالليل باش يجرب أفكار جديدة (A/B) ويتعلم من تعليقات الشاريين ويحفظ الجينات لي كتبيع مزيان.</p>
             </div>
           </details>
 
@@ -2866,6 +2960,13 @@
                     <span class="state-chip ok" id="b9-peek-a-lint">PASS</span>
                   </div>
                   <div class="buyer-quote" id="b9-peek-a-text"></div>
+                  <div class="inline-tr-wrap" data-tr-target="b9-peek-a-text">
+                    <div class="inline-tr-bar">
+                      <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                      <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                    </div>
+                    <div class="inline-tr-box" hidden></div>
+                  </div>
                   <button type="button" class="btn btn-primary btn-sm" id="b9-peek-send-a">Send Arm A -> Block 2 Flow</button>
                 </div>
                 <div class="draft-subcard">
@@ -2874,6 +2975,13 @@
                     <span class="state-chip ok" id="b9-peek-b-lint">PASS</span>
                   </div>
                   <div class="buyer-quote" id="b9-peek-b-text"></div>
+                  <div class="inline-tr-wrap" data-tr-target="b9-peek-b-text">
+                    <div class="inline-tr-bar">
+                      <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                      <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                    </div>
+                    <div class="inline-tr-box" hidden></div>
+                  </div>
                   <button type="button" class="btn btn-primary btn-sm" id="b9-peek-send-b">Send Arm B -> Block 2 Flow</button>
                 </div>
               </div>
@@ -3078,6 +3186,13 @@
                     <span class="state-chip ok" id="b9-ctrl-a-lint">PASS</span>
                   </div>
                   <div class="buyer-quote" id="b9-ctrl-a-text"></div>
+                  <div class="inline-tr-wrap" data-tr-target="b9-ctrl-a-text">
+                    <div class="inline-tr-bar">
+                      <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                      <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                    </div>
+                    <div class="inline-tr-box" hidden></div>
+                  </div>
                   <button type="button" class="btn btn-sm btn-primary" id="b9-ctrl-send-a">Send Arm A -> Block 2 Flow</button>
                 </div>
                 <div class="draft-subcard">
@@ -3086,6 +3201,13 @@
                     <span class="state-chip ok" id="b9-ctrl-b-lint">PASS</span>
                   </div>
                   <div class="buyer-quote" id="b9-ctrl-b-text"></div>
+                  <div class="inline-tr-wrap" data-tr-target="b9-ctrl-b-text">
+                    <div class="inline-tr-bar">
+                      <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                      <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                    </div>
+                    <div class="inline-tr-box" hidden></div>
+                  </div>
                   <button type="button" class="btn btn-sm btn-primary" id="b9-ctrl-send-b">Send Arm B -> Block 2 Flow</button>
                 </div>
                 <div class="memory-pill-strip" id="b9-ctrl-visual"></div>
@@ -3160,6 +3282,13 @@
                     <span class="state-chip ok" id="b9-lab-lint">Flow PASS</span>
                   </div>
                   <div id="b9-lab-hook" style="font-size:13px;font-weight:600;margin-top:6px"></div>
+                  <div class="inline-tr-wrap" data-tr-target="b9-lab-hook">
+                    <div class="inline-tr-bar">
+                      <button type="button" class="inline-tr-btn" data-translate-lang="en">🌐 EN</button>
+                      <button type="button" class="inline-tr-btn" data-translate-lang="darija">🌐 دارجة</button>
+                    </div>
+                    <div class="inline-tr-box" hidden></div>
+                  </div>
                   <div id="b9-lab-visual" style="font-size:12px;color:var(--ink-muted);margin-top:4px"></div>
                   <div id="b9-lab-why" style="font-size:12px;color:var(--accent-action);margin-top:4px"></div>
                   <div class="tool-actions" style="margin-top:8px">
@@ -3224,6 +3353,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>Anti-Ban Shields</strong> guard Meta health, <strong>Per-Account Auto-Ramp</strong> scales safe limits, and <strong>Shared-SIM Ceilings</strong> cap total device traffic.</li>
                 <li><strong>When you need to act:</strong> Tap <strong>Emergency Stop All</strong> only if you need to halt every autonomous loop immediately.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> كيحمي الحسابات بحدود يومية آمنة، كيطلع الوتيرة تدريجيا، وفيه زر الطوارئ إلا بغيتي توقف كلشي فدقة.</p>
             </div>
           </details>
 
@@ -3362,6 +3492,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>Multi-Node Fleet</strong> shows live vs offline devices, with 100% isolated cookies, IP, and 150% bio routing per phone.</li>
                 <li><strong>When you need to act:</strong> Open Full Control only when adding a second phone or generating a 1-command provisioning script.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> كيراقب كاع التليفونات والبيسيات المربوطين على Tailscale ويتأكد بلي كل حساب معزول بالبروكسي والروابط ديالو.</p>
             </div>
           </details>
 
@@ -3588,6 +3719,7 @@
                 <li><strong>Key numbers explained:</strong> <strong>Flight Recorder</strong> merges duplicate bursts (&times;N) and keeps a secret-redacted <strong>AI Context Pack</strong> ready to copy.</li>
                 <li><strong>When you need to act:</strong> Use Full Control to filter forensics, pin a manual note, or copy the AI Pack for troubleshooting.</li>
               </ul>
+              <p class="block-explainer-darija" dir="rtl" lang="ar"><strong>ملخص بالدارجة:</strong> كيسجل كاع الأحداث المهمة والأخطاء والأرباح لمدة 90 يوم، وكيوجد ملخص آمن تقدر تنسخو للمساعد.</p>
             </div>
           </details>
 
@@ -3940,11 +4072,41 @@
     </form>
   </dialog>
 
+  <!-- Instant Spanish -> English / Moroccan Darija Translator Modal ($0) -->
+  <dialog id="translator-dialog" class="modal-dialog translator-dialog" closedby="any" aria-labelledby="translator-dialog-title">
+    <div class="dialog-body translator-dialog-body">
+      <div class="translator-dialog-head">
+        <div>
+          <h1 id="translator-dialog-title" style="margin:0">Instant Translator ($0)</h1>
+          <p class="translator-sub">Spanish → English or Moroccan Darija (الدارجة المغربية) · Cached on-phone</p>
+        </div>
+        <button type="button" class="icon-btn translator-close-btn" id="translator-close-btn" aria-label="Close translator" autofocus>✕</button>
+      </div>
+      <div class="translator-lang-pills" role="group" aria-label="Target language">
+        <button type="button" class="tr-pill active" id="tr-pill-en" data-tr-modal-lang="en">English</button>
+        <button type="button" class="tr-pill" id="tr-pill-darija" data-tr-modal-lang="darija">الدارجة المغربية</button>
+      </div>
+      <label class="sr-only" for="translator-input">Spanish text to translate</label>
+      <textarea id="translator-input" class="field-textarea translator-textarea" rows="4" placeholder="Paste any Spanish comment, DM, hook, or caption..."></textarea>
+      <div class="translator-actions">
+        <button type="button" class="btn btn-primary" id="translator-run-btn">Translate now</button>
+        <button type="button" class="btn btn-sm" id="translator-clear-btn">Clear</button>
+      </div>
+      <div class="translator-result-card" id="translator-result-card">
+        <div class="translator-result-head">
+          <span class="translator-result-label" id="translator-meta">Translation</span>
+          <button type="button" class="btn btn-sm" id="translator-copy-btn">Copy</button>
+        </div>
+        <div id="translator-output" class="translator-output" dir="ltr">Your translation will appear here.</div>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Native Persistent Popover Toast Region + ARIA Fallback -->
   <div class="toast-region" role="region" aria-label="Notifications" id="toast-region"></div>
   <p class="sr-only">Status updates</p>
   <div id="aria-live-fallback" class="sr-only" aria-live="polite"></div>
 
-  <script src="static/app.js?v=293"></script>
+  <script src="static/app.js?v=294"></script>
 </body>
 </html>

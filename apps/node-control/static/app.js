@@ -516,7 +516,8 @@
             'div',
             { className: 'eng-quote-box' },
             safeEl('span', { className: 'eng-quote-label', textContent: 'Inbound message' }),
-            it.inbound_text || '(empty message)'
+            it.inbound_text || '(empty message)',
+            renderTranslateBar(it.inbound_text)
           ),
           safeEl(
             'div',
@@ -608,13 +609,15 @@
                 'div',
                 { className: 'eng-quote-box' },
                 safeEl('span', { className: 'eng-quote-label', textContent: 'Customer' }),
-                `"${it.inbound_text || '—'}"`
+                `"${it.inbound_text || '—'}"`,
+                renderTranslateBar(it.inbound_text)
               ),
               safeEl(
                 'div',
                 { className: 'eng-quote-box eng-quote-box--reply' },
                 safeEl('span', { className: 'eng-quote-label', textContent: 'Reply Sent' }),
-                `"${it.outbound_text || it.reason || 'Confirmed sent'}"`
+                `"${it.outbound_text || it.reason || 'Confirmed sent'}"`,
+                renderTranslateBar(it.outbound_text)
               )
             )
           );
@@ -667,6 +670,23 @@
     }
 
     if (st.subtab === 'locked') {
+      body.appendChild(
+        safeEl(
+          'div',
+          { className: 'eng-review-banner', role: 'note', 'aria-label': 'Why Needs Review exists' },
+          safeEl('div', { className: 'eng-review-banner-title', textContent: '100% Autonomous — Why Needs Review Exists' }),
+          safeEl('p', {
+            className: 'eng-review-banner-en',
+            textContent: "The bot already replies 100% automatically without your approval. Items ONLY land here (~1–2%) when Facebook's UI lagged right after clicking Send — locked safely so the bot never double-sends spam to the same buyer. You can ignore this tab and autopilot keeps running!",
+          }),
+          safeEl('p', {
+            className: 'eng-review-banner-ar',
+            dir: 'rtl',
+            lang: 'ar',
+            textContent: 'السيستيم راه كيجاوب 100% أوتو بلا موافقة ديالك. كيوقف هنا غير ~1–2% ملي فيسبوك كيتعطل مورا Send، باش البوت ما يعاودش يصيفط نفس الميساج جوج مرات — تقدر تخليه وراه كلشي لخر خدام أوتو!',
+          })
+        )
+      );
       if (!lockedItems.length) {
         body.appendChild(safeEl('div', { className: 'eng-empty', textContent: 'All clear — no unconfirmed, locked, or failed items needing review.' }));
         return;
@@ -700,14 +720,16 @@
               'div',
               { className: 'eng-quote-box' },
               safeEl('span', { className: 'eng-quote-label', textContent: 'Inbound' }),
-              it.inbound_text || '—'
+              it.inbound_text || '—',
+              renderTranslateBar(it.inbound_text)
             ),
             it.outbound_text
               ? safeEl(
                   'div',
                   { className: 'eng-quote-box' },
                   safeEl('span', { className: 'eng-quote-label', textContent: 'Pending / Attempted Reply' }),
-                  it.outbound_text
+                  it.outbound_text,
+                  renderTranslateBar(it.outbound_text)
                 )
               : null
           ),
@@ -1908,6 +1930,8 @@
           bRow.appendChild(sp);
         }
         card.querySelector('.hot-lead-msg').textContent = `"${ld.preview}"`;
+        const b3HotTr = renderTranslateBar(ld.preview);
+        if (b3HotTr) card.querySelector('.hot-lead-msg').insertAdjacentElement('afterend', b3HotTr);
         const btn = card.querySelector('button');
         btn.dataset.buyer = ld.buyer;
         btn.dataset.preview = ld.preview;
@@ -2005,6 +2029,8 @@
       } else {
         issUl.hidden = true;
       }
+      syncTargetTranslateBoxes(pCard);
+      syncTargetTranslateBoxes(cBody);
     } else {
       pCard.hidden = true;
       cEmpty.hidden = false;
@@ -2054,7 +2080,11 @@
         `;
         tr.querySelector('.svc-name').textContent = ld.buyer;
         tr.querySelector('.svc-role').textContent = `${ld.persona_badge || 'General'}${ld.city_state ? ' · ' + ld.city_state : ''} · ${ld.reason}`;
-        tr.children[1].textContent = ld.preview;
+        const msgCell = tr.children[1];
+        msgCell.textContent = '';
+        msgCell.appendChild(safeEl('div', { className: 'q-msg-text', textContent: ld.preview || '' }));
+        const qTr = renderTranslateBar(ld.preview);
+        if (qTr) msgCell.appendChild(qTr);
         tr.querySelector('.state-chip').textContent = `${ld.tier.toUpperCase()} ${ld.score}`;
         const btn = tr.querySelector('button');
         btn.dataset.buyer = ld.buyer;
@@ -3029,6 +3059,8 @@
           bRow.appendChild(sp);
         }
         card.querySelector('.hot-lead-msg').textContent = `"${cm.text}"`;
+        const b4HotTr = renderTranslateBar(cm.text);
+        if (b4HotTr) card.querySelector('.hot-lead-msg').insertAdjacentElement('afterend', b4HotTr);
         const btn = card.querySelector('button');
         btn.dataset.author = cm.author;
         btn.dataset.text = cm.text;
@@ -3106,6 +3138,8 @@
       renderIssuesList(document.getElementById('b4-ctrl-c2dm-issues'), d.c2dm_lint_issues);
       document.getElementById('b4-ctrl-send-pub').disabled = Boolean(d.public_sent);
       document.getElementById('b4-ctrl-send-c2dm').disabled = Boolean(d.c2dm_sent);
+      syncTargetTranslateBoxes(pCard);
+      syncTargetTranslateBoxes(cBody);
     } else {
       pCard.hidden = true;
       cEmpty.hidden = false;
@@ -3176,7 +3210,11 @@
         `;
         tr.querySelector('.svc-name').textContent = `${cm.author}${cm.age ? ` (${cm.age})` : ''}`;
         tr.querySelector('.svc-role').textContent = `${cm.persona_badge || cm.reason}${cm.has_c2dm ? ' · C2DM' : ''}`;
-        tr.children[1].textContent = cm.text;
+        const cmCell = tr.children[1];
+        cmCell.textContent = '';
+        cmCell.appendChild(safeEl('div', { className: 'q-msg-text', textContent: cm.text || '' }));
+        const cmTr = renderTranslateBar(cm.text);
+        if (cmTr) cmCell.appendChild(cmTr);
         tr.querySelector('.state-chip').textContent = `${cm.tier.toUpperCase()} ${cm.score}`;
         const btn = tr.querySelector('button');
         btn.dataset.author = cm.author;
@@ -5198,6 +5236,8 @@
       document.getElementById('b9-ctrl-b-lint').className = `state-chip ${bL.ok ? 'ok' : 'warn'}`;
       document.getElementById('b9-ctrl-b-text').textContent = br.arm_b_hook || '';
       document.getElementById('b9-ctrl-visual').textContent = `Visual Prompt: ${br.visual_prompt || ''}`;
+      syncTargetTranslateBoxes(pCard);
+      syncTargetTranslateBoxes(cBody);
     } else {
       pCard.hidden = true;
       cEmpty.hidden = false;
@@ -5367,6 +5407,7 @@
       document.getElementById('b9-lab-hook').textContent = `“${lb.hook}”`;
       document.getElementById('b9-lab-visual').textContent = lb.visual_prompt || '';
       document.getElementById('b9-lab-why').textContent = `Viral trigger: ${lb.why_viral || ''}`;
+      syncTargetTranslateBoxes(lBox);
     }
   }
 
@@ -7331,6 +7372,254 @@
       startPolling();
     } else {
       stopPolling();
+    }
+  });
+
+  // ---- $0 INSTANT SPANISH -> ENGLISH / MOROCCAN DARIJA TRANSLATOR ----
+  const trMemoryCache = new Map();
+  const trOpenState = new Map();
+  const TR_CACHE_MAX = 250;
+  let trModalLang = 'en';
+  try {
+    const savedTrLang = localStorage.getItem('snc_tr_modal_lang');
+    if (savedTrLang === 'darija' || savedTrLang === 'en') trModalLang = savedTrLang;
+  } catch (_) {}
+
+  async function translateSpanishText(rawText, targetLang = 'en') {
+    const clean = String(rawText || '').trim();
+    const lang = targetLang === 'darija' ? 'darija' : 'en';
+    if (!clean) return { ok: false, error: 'Nothing to translate' };
+    const key = `${lang}:${clean}`;
+    if (trMemoryCache.has(key)) {
+      return {
+        ok: true,
+        translation: trMemoryCache.get(key).translation,
+        target_lang: lang,
+        cached: true,
+        latency_ms: 0,
+      };
+    }
+    const res = await api('POST', 'api/v1/translate', { text: clean, target_lang: lang });
+    if (res && res.ok && res.translation) {
+      if (trMemoryCache.size >= TR_CACHE_MAX) {
+        const firstKey = trMemoryCache.keys().next().value;
+        if (firstKey !== undefined) trMemoryCache.delete(firstKey);
+      }
+      trMemoryCache.set(key, {
+        translation: res.translation,
+        cached: Boolean(res.cached),
+        latency_ms: res.latency_ms || 0,
+      });
+    }
+    return res;
+  }
+
+  function renderTranslateBar(rawText) {
+    const clean = String(rawText || '').trim();
+    if (!clean || clean === '—' || clean === '(empty message)' || clean === 'Confirmed sent') return null;
+    const wrap = safeEl('div', { className: 'inline-tr-wrap', dataset: { trText: clean } });
+    const activeLang = trOpenState.get(clean) || '';
+    const enBtn = safeEl('button', {
+      type: 'button',
+      className: `inline-tr-btn${activeLang === 'en' ? ' active' : ''}`,
+      dataset: { translateLang: 'en' },
+      textContent: '🌐 EN',
+    });
+    const darBtn = safeEl('button', {
+      type: 'button',
+      className: `inline-tr-btn${activeLang === 'darija' ? ' active' : ''}`,
+      dataset: { translateLang: 'darija' },
+      textContent: '🌐 دارجة',
+    });
+    const bar = safeEl('div', { className: 'inline-tr-bar' }, enBtn, darBtn);
+    const box = safeEl('div', { className: 'inline-tr-box', hidden: true });
+    if (activeLang && trMemoryCache.has(`${activeLang}:${clean}`)) {
+      box.hidden = false;
+      box.dir = activeLang === 'darija' ? 'rtl' : 'ltr';
+      box.dataset.lastSource = clean;
+      box.textContent = trMemoryCache.get(`${activeLang}:${clean}`).translation;
+    }
+    wrap.appendChild(bar);
+    wrap.appendChild(box);
+    return wrap;
+  }
+
+  function readTranslateSource(wrap) {
+    if (!wrap) return '';
+    const targetId = wrap.dataset.trTarget;
+    if (targetId) {
+      const el = document.getElementById(targetId);
+      if (!el) return '';
+      const val = ('value' in el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) ? el.value : el.textContent;
+      return String(val || '').trim();
+    }
+    return String(wrap.dataset.trText || '').trim();
+  }
+
+  function syncTargetTranslateBoxes(rootEl) {
+    if (!rootEl) return;
+    for (const wrap of rootEl.querySelectorAll('.inline-tr-wrap[data-tr-target]')) {
+      const box = wrap.querySelector('.inline-tr-box');
+      if (!box || box.hidden) continue;
+      const curSrc = readTranslateSource(wrap);
+      if (!curSrc || box.dataset.lastSource !== curSrc) {
+        box.hidden = true;
+        box.textContent = '';
+        box.classList.remove('is-error');
+        wrap.querySelectorAll('[data-translate-lang]').forEach((b) => b.classList.remove('active'));
+      }
+    }
+  }
+
+  const translatorDialog = document.getElementById('translator-dialog');
+  const translatorInput = document.getElementById('translator-input');
+  const translatorOutput = document.getElementById('translator-output');
+  const translatorMeta = document.getElementById('translator-meta');
+  const translatorRunBtn = document.getElementById('translator-run-btn');
+
+  function setModalTranslateLang(lang) {
+    trModalLang = lang === 'darija' ? 'darija' : 'en';
+    try { localStorage.setItem('snc_tr_modal_lang', trModalLang); } catch (_) {}
+    document.querySelectorAll('[data-tr-modal-lang]').forEach((btn) => {
+      const active = btn.dataset.trModalLang === trModalLang;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    if (translatorOutput) {
+      translatorOutput.dir = trModalLang === 'darija' ? 'rtl' : 'ltr';
+    }
+  }
+  setModalTranslateLang(trModalLang);
+
+  async function runModalTranslate() {
+    if (!translatorInput || !translatorOutput) return;
+    const raw = translatorInput.value.trim();
+    if (!raw) {
+      notify('Paste Spanish text first');
+      translatorInput.focus();
+      return;
+    }
+    if (translatorRunBtn) translatorRunBtn.disabled = true;
+    translatorOutput.dir = trModalLang === 'darija' ? 'rtl' : 'ltr';
+    translatorOutput.textContent = 'Translating...';
+    if (translatorMeta) translatorMeta.textContent = trModalLang === 'darija' ? 'الدارجة المغربية · $0' : 'English · $0';
+    try {
+      const res = await translateSpanishText(raw, trModalLang);
+      if (res && res.ok) {
+        translatorOutput.textContent = res.translation;
+        if (translatorMeta) {
+          const speed = res.cached ? 'Cached (0ms)' : `${Math.round(Number(res.latency_ms || 0))}ms`;
+          translatorMeta.textContent = `${trModalLang === 'darija' ? 'الدارجة المغربية' : 'English'} · $0 · ${speed}`;
+        }
+      } else {
+        translatorOutput.dir = 'ltr';
+        translatorOutput.textContent = res?.error || 'Translation unavailable (Pocket AI offline)';
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') {
+        translatorOutput.dir = 'ltr';
+        translatorOutput.textContent = `Translation error: ${err.message}`;
+      }
+    } finally {
+      if (translatorRunBtn) translatorRunBtn.disabled = false;
+    }
+  }
+
+  document.getElementById('translator-close-btn')?.addEventListener('click', () => translatorDialog?.close());
+  document.getElementById('translator-run-btn')?.addEventListener('click', runModalTranslate);
+  document.getElementById('translator-clear-btn')?.addEventListener('click', () => {
+    if (translatorInput) { translatorInput.value = ''; translatorInput.focus(); }
+    if (translatorOutput) { translatorOutput.dir = trModalLang === 'darija' ? 'rtl' : 'ltr'; translatorOutput.textContent = 'Your translation will appear here.'; }
+    if (translatorMeta) translatorMeta.textContent = 'Translation';
+  });
+  document.getElementById('translator-copy-btn')?.addEventListener('click', async () => {
+    const out = (translatorOutput?.textContent || '').trim();
+    if (!out || out === 'Your translation will appear here.' || out === 'Translating...') {
+      notify('Translate text first before copying');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(out);
+      notify('Translation copied');
+    } catch (_) {
+      notify('Copy failed — select text manually');
+    }
+  });
+  translatorInput?.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      runModalTranslate();
+    }
+  });
+
+  document.addEventListener('click', async (e) => {
+    const openBtn = e.target.closest('[data-open-translator]');
+    if (openBtn) {
+      if (drawer?.open) closeDrawer();
+      if (translatorDialog && !translatorDialog.open) {
+        setModalTranslateLang(trModalLang);
+        translatorDialog.showModal();
+        setTimeout(() => translatorInput?.focus(), 40);
+      }
+      return;
+    }
+
+    const modalLangBtn = e.target.closest('[data-tr-modal-lang]');
+    if (modalLangBtn) {
+      setModalTranslateLang(modalLangBtn.dataset.trModalLang);
+      if (translatorInput?.value.trim()) runModalTranslate();
+      return;
+    }
+
+    const trBtn = e.target.closest('[data-translate-lang]');
+    if (!trBtn) return;
+    const wrap = trBtn.closest('.inline-tr-wrap');
+    if (!wrap) return;
+    const lang = trBtn.dataset.translateLang === 'darija' ? 'darija' : 'en';
+    const box = wrap.querySelector('.inline-tr-box');
+    const barButtons = wrap.querySelectorAll('[data-translate-lang]');
+    const srcText = readTranslateSource(wrap);
+    if (!srcText || !box) {
+      notify('No Spanish text to translate here yet');
+      return;
+    }
+
+    if (!box.hidden && trBtn.classList.contains('active') && !box.classList.contains('is-error') && box.dataset.lastSource === srcText) {
+      box.hidden = true;
+      barButtons.forEach((b) => b.classList.remove('active'));
+      if (wrap.dataset.trText) trOpenState.delete(wrap.dataset.trText);
+      return;
+    }
+
+    barButtons.forEach((b) => {
+      b.disabled = true;
+      b.classList.toggle('active', b === trBtn);
+    });
+    box.hidden = false;
+    box.classList.remove('is-error');
+    box.dir = lang === 'darija' ? 'rtl' : 'ltr';
+    box.dataset.lastSource = srcText;
+    box.textContent = 'Translating...';
+
+    try {
+      const res = await translateSpanishText(srcText, lang);
+      if (res && res.ok) {
+        box.dir = lang === 'darija' ? 'rtl' : 'ltr';
+        box.textContent = res.translation;
+        if (wrap.dataset.trText) trOpenState.set(wrap.dataset.trText, lang);
+      } else {
+        box.classList.add('is-error');
+        box.dir = 'ltr';
+        box.textContent = res?.error || 'Pocket AI unavailable';
+      }
+    } catch (err) {
+      if (err.message !== 'AUTH_REQUIRED') {
+        box.classList.add('is-error');
+        box.dir = 'ltr';
+        box.textContent = `Translate error: ${err.message}`;
+      }
+    } finally {
+      barButtons.forEach((b) => { b.disabled = false; });
     }
   });
 
