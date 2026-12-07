@@ -3744,6 +3744,27 @@ def _detect_live_buyer_reply(
     return False, ""
 
 
+def _find_direct_left_pane_buyer_el(snap: dict[str, Any], target_buyer: str, *, require_visible: bool = True) -> dict[str, Any] | None:
+    """Find a buyer row directly in the left inbox list even when Meta omits the Messenger icon below the first 10 rows."""
+    for el in snap.get("elements") or []:
+        lbl = (el.get("label") or "").strip()
+        b = el.get("bounds") or []
+        if (
+            lbl
+            and el.get("ref")
+            and el.get("role") in ("text", "button", "view")
+            and len(b) >= 4
+            and int(b[0]) < 450
+            and int(b[1]) >= 260
+            and _actor_names_match(lbl, target_buyer)
+        ):
+            visible = (int(b[3]) > int(b[1])) and (int(b[3]) < 2140)
+            if require_visible and not visible:
+                continue
+            return {"buyer": lbl, "ref": f"@{str(el['ref']).lstrip('@')}", "visible": visible, "bounds": b}
+    return None
+
+
 def _find_search_dropdown_match(snap: dict[str, Any], target_buyer: str) -> dict[str, Any] | None:
     """Detect Meta Business Suite composite Search dropdown button ('... · PEOPLE · Messenger · <NamePrefix>')."""
     els = snap.get("elements") or []
@@ -3827,7 +3848,10 @@ def _open_verified_thread_for_nudge(
         threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
         match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
         if not match:
-            # Attempt 0: scroll down up to 5 left-pane viewports first (fast, exact Messenger row @ref for 20h-48h buyers!)
+            # Direct visible left-pane match catches rows below fold where Meta omits the Messenger icon (e.g. e121 'Rosa Paulino')
+            match = _find_direct_left_pane_buyer_el(snap, target_buyer, require_visible=True)
+        if not match:
+            # Attempt 0: scroll down up to 5 left-pane viewports looking for either a Messenger row or visible direct row
             if attempt == 0:
                 for _sc in range(5):
                     _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "scroll", "value": "down"}, timeout=6.0)
@@ -3837,8 +3861,13 @@ def _open_verified_thread_for_nudge(
                     verified_aid = verify_asset_id(snap, aid)
                     threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
                     match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
+                    if not match:
+                        match = _find_direct_left_pane_buyer_el(snap, target_buyer, require_visible=True)
                     if match:
                         break
+        if not match:
+            # Even if clipped at bottom (y=2148), Android Accessibility ACTION_CLICK on the node ref still opens the row!
+            match = _find_direct_left_pane_buyer_el(snap, target_buyer, require_visible=False)
         if not match:
             snap = _search_inbox_for_buyer(snap, target_buyer, full_name=True)
             assert_brave_valid(snap)

@@ -485,6 +485,26 @@ class TestBrick5RecoveryNudge(unittest.TestCase):
         # Must NOT match a completely different buyer
         self.assertIsNone(block3_closer._find_search_dropdown_match(snap_dd, "Victor Menera"))
 
+    def test_09_direct_left_pane_buyer_match_without_messenger_icon(self):
+        """Live S20 FE catch: Rosa Paulino (e121) appears at x=127, y=1192..1210 without a Messenger icon."""
+        snap_list = {
+            "ok": True,
+            "package": block3_closer.BRAVE_PKG,
+            "elements": [
+                {"ref": "e121", "role": "text", "label": "Rosa Paulino", "bounds": [127, 1192, 198, 1210]},
+                {"ref": "e102", "role": "text", "label": "Maria Ambrosio", "bounds": [288, 2148, 482, 2148]},
+            ],
+        }
+        m_vis = block3_closer._find_direct_left_pane_buyer_el(snap_list, "Rosa Paulino", require_visible=True)
+        self.assertIsNotNone(m_vis)
+        self.assertEqual(m_vis["ref"], "@e121")
+        self.assertTrue(m_vis["visible"])
+        # Clipped row (height 0 at y=2148) skipped when require_visible=True, matched when require_visible=False
+        self.assertIsNone(block3_closer._find_direct_left_pane_buyer_el(snap_list, "Maria Ambrosio", require_visible=True))
+        m_clip = block3_closer._find_direct_left_pane_buyer_el(snap_list, "Maria Ambrosio", require_visible=False)
+        self.assertIsNotNone(m_clip)
+        self.assertEqual(m_clip["ref"], "@e102")
+
 
 if __name__ == "__main__":
     unittest.main()
