@@ -385,6 +385,48 @@ class TestBrick5RecoveryNudge(unittest.TestCase):
         st = block3_closer.get_rate_stats("direct_dm_nudge", db_path=self.db_path, asset_id="1538603465993151", now=now)
         self.assertEqual(st["day_count"], 0)
 
+    def test_06_nudge_auto_navigates_wrong_page_and_detects_oaxaca(self):
+        """Live S20 FE catch: auto-navigate when Brave sits on Carlos Luhn-redacted page, and reject Oaxaca/Mexico."""
+        self.assertEqual(block3_closer.detect_non_us_latam("Soy de Oaxaca a donde lo puedo conseguir"), "oaxaca")
+        self.assertEqual(block3_closer.detect_non_us_latam("Saludos desde Tijuana"), "tijuana")
+        self.assertEqual(block3_closer.detect_non_us_latam("Estoy en Santa Clara California"), "")
+
+        snap_carlos_luhn = {
+            "ok": True,
+            "package": block3_closer.BRAVE_PKG,
+            "elements": [
+                {"ref": "e1", "role": "input", "resource_id": "url_bar", "label": "https://business.facebook.com/latest/inbox/all?asset_id=[REDACTED_CARD]"},
+            ],
+        }
+        snap_sofia_ready = {
+            "ok": True,
+            "package": block3_closer.BRAVE_PKG,
+            "elements": [
+                {"ref": "e1", "role": "input", "resource_id": "url_bar", "label": "https://business.facebook.com/latest/inbox/all?asset_id=1538603465993151"},
+                {"ref": "e5", "role": "heading", "label": "Ramona Mendozca", "bounds": [450, 180, 750, 230]},
+                {"ref": "e10", "role": "text", "label": "Cuanto cuestan", "bounds": [460, 420, 760, 480]},
+                {"ref": "e11", "role": "text", "label": "Hola Ramona! Aqui tienes Amazon EE. UU.: https://linktw.in/lpsneg", "bounds": [680, 560, 1010, 650]},
+                {"ref": "e39", "role": "input", "label": "Reply in Messenger...", "bounds": [450, 1900, 950, 1980]},
+            ],
+        }
+        nav_calls: list[bool] = []
+
+        def _fake_snap(ensure_open: bool = False, navigate_inbox: bool = False):
+            nav_calls.append(bool(navigate_inbox))
+            return snap_sofia_ready if navigate_inbox or any(nav_calls) else snap_carlos_luhn
+
+        with mock.patch.object(block3_closer, "_snap_brave", side_effect=_fake_snap), \
+             mock.patch("time.sleep", return_value=None):
+            snap, active, aid, locked = block3_closer._open_verified_thread_for_nudge(
+                "Ramona Mendozca",
+                aid="1538603465993151",
+                pname="Sofía Bienestar",
+                pk="sofia",
+            )
+        self.assertIn(True, nav_calls, "Must auto-navigate Brave to target page inbox when on wrong page!")
+        self.assertEqual(aid, "1538603465993151")
+        self.assertEqual(locked, "Ramona Mendozca")
+
 
 if __name__ == "__main__":
     unittest.main()

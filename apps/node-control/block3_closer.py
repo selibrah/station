@@ -2227,19 +2227,34 @@ _NON_US_LATAM_TERMS = (
     "el salvador",
     "guadalajara",
     "monterrey",
+    "michoacan",
+    "guanajuato",
+    "chihuahua",
+    "queretaro",
     "cajamarca",
     "guatemala",
     "argentina",
     "venezuela",
     "nicaragua",
     "guayaquil",
+    "veracruz",
     "colombia",
     "medellin",
     "honduras",
     "paraguay",
+    "tijuana",
+    "jalisco",
+    "yucatan",
+    "chiapas",
+    "sinaloa",
     "ecuador",
     "bolivia",
     "uruguay",
+    "oaxaca",
+    "puebla",
+    "cancun",
+    "sonora",
+    "merida",
     "bogota",
     "panama",
     "mexico",
@@ -3688,8 +3703,24 @@ def _open_verified_thread_for_nudge(
 ) -> tuple[dict[str, Any], dict[str, Any], str, str]:
     """Navigate/open target buyer thread using Brick #1 160-cap bypass and verify Header-Lock."""
     snap = _snap_brave(ensure_open=False)
-    if (snap.get("package") or "").lower() != BRAVE_PKG:
-        snap = _snap_brave(ensure_open=True)
+    cur_url = extract_url_bar(snap)
+    needs_nav = (
+        (snap.get("package") or "").lower() != BRAVE_PKG
+        or not url_matches_asset_id(cur_url, aid)
+        or "inbox/facebook" in cur_url.lower()
+        or "/inbox/" not in cur_url.lower()
+    )
+    if needs_nav:
+        snap = _snap_brave(navigate_inbox=True)
+        for _ in range(6):
+            u_now = extract_url_bar(snap)
+            if url_matches_asset_id(u_now, aid) and "/inbox/" in u_now.lower() and "inbox/facebook" not in u_now.lower():
+                if parse_inbox_threads(snap, asset_id=aid, page_name=pname):
+                    time.sleep(1.2)
+                    snap = _snap_brave(ensure_open=False)
+                    break
+            time.sleep(1.2)
+            snap = _snap_brave(ensure_open=False)
     assert_brave_valid(snap)
     verified_aid = verify_asset_id(snap, aid)
 
@@ -3705,6 +3736,12 @@ def _open_verified_thread_for_nudge(
     for attempt in range(2):
         threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
         match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
+        if not match:
+            snap = _search_inbox_for_buyer(snap, target_buyer)
+            assert_brave_valid(snap)
+            verified_aid = verify_asset_id(snap, aid)
+            threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
+            match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
         if match:
             _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
             time.sleep(2.0)
