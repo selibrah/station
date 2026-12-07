@@ -475,6 +475,85 @@ def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = No
     return brief
 
 
+_FALLBACK_STAGE1_ROTATION: dict[str, int] = {}
+
+
+def build_deterministic_stage1_brief_fallback(page_key: str = "sofia") -> dict[str, Any]:
+    """Deterministic $0 Stage-1 brief fallback using winning genes + persona clone templates (100% Flow Pre-Flight PASS)."""
+    pg = pages_registry.get_page(page_key or "sofia") or {}
+    pk = str(pg.get("page_key") or page_key or "sofia").strip().lower()
+    pg_name = str(pg.get("page_name") or pk.title())
+
+    try:
+        strat = load_strategy_state()
+    except Exception:
+        strat = {}
+    win_genes = (strat.get("genes") or {}).get("winning") or []
+    source_winners: list[dict[str, Any]] = []
+    target_bottleneck = "Volume Scaling (75/25 Rule on Winning Genes)"
+    try:
+        b8 = block8_insights.collect_block8_status()
+        top_reels = b8.get("top_reels") or []
+        source_winners = [
+            r for r in top_reels
+            if (float(r.get("hold_3s_pct") or 0) >= 38.0 or float(r.get("engagement_rate_pct") or 0) >= 1.3)
+        ] or top_reels[:3]
+        if b8.get("funnel"):
+            target_bottleneck = diagnose_bottleneck(b8["funnel"]).get("label") or target_bottleneck
+    except Exception:
+        pass
+
+    pool = _fallback_clone_hooks(pk, pg_name, win_genes, source_winners, count=5)
+    passing = [item for item in pool if (item.get("lint") or {}).get("ok")]
+    if not passing:
+        voc = "compa" if pk == "carlos" else ("mija" if pk == "lupita" else "amiga")
+        safe_hook = f"Oye {voc}, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar."
+        safe_vis = _default_visual_for_page(pk)
+        passing = [{
+            "title": f"{pg_name}: Costco 4-in-1 Switch",
+            "arm_a_hook": safe_hook,
+            "visual_prompt": safe_vis,
+            "lint": block2_ai.lint_flow_prompt(safe_hook, safe_vis, role="hook"),
+        }]
+
+    rot = _FALLBACK_STAGE1_ROTATION.get(pk, 0)
+    _FALLBACK_STAGE1_ROTATION[pk] = rot + 1
+    chosen = passing[rot % len(passing)]
+    alt = passing[(rot + 1) % len(passing)]
+
+    visual = str(chosen.get("visual_prompt") or _default_visual_for_page(pk))
+    arm_a = str(chosen["arm_a_hook"])
+    arm_b = str(alt["arm_a_hook"]) if alt["arm_a_hook"] != arm_a else ""
+    lint_a = block2_ai.lint_flow_prompt(arm_a, visual, role="hook")
+    lint_b = block2_ai.lint_flow_prompt(arm_b, visual, role="hook") if arm_b else {"ok": True, "errors": [], "word_count": 0, "est_spoken_sec": 0}
+
+    gene_id = "winning_gene::costco_4in1"
+    if win_genes:
+        wg = win_genes[rot % len(win_genes)]
+        gene_id = str(wg.get("gene_id") or f"{wg.get('gene_key', 'gene')}::{wg.get('gene_value', 'winner')}")
+
+    return {
+        "ok": True,
+        "page_key": pk,
+        "page_name": pg_name,
+        "generated_at": time.time(),
+        "generated_at_human": time.strftime("%m-%d %H:%M", time.localtime()),
+        "latency_ms": 0,
+        "bottleneck": target_bottleneck,
+        "target_bottleneck": target_bottleneck,
+        "gene_id": gene_id,
+        "draft_source": "deterministic_fallback",
+        "title": str(chosen.get("title") or f"{pg_name}: Winning Gene Hook"),
+        "hypothesis": f"Rotating winning-gene fallback hook ({gene_id}) preserves 3s hold when Pocket AI stalls.",
+        "isolated_variable": f"Deterministic winning-gene hook ({gene_id})",
+        "arm_a_hook": arm_a,
+        "arm_b_hook": arm_b,
+        "visual_prompt": visual,
+        "lint_a": lint_a,
+        "lint_b": lint_b,
+    }
+
+
 def _page_views_total(page_key: str) -> int:
     pk = (page_key or "sofia").strip().lower()
     try:
@@ -1019,7 +1098,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
                 _AP_STATE["stage_detail"] = cap_reason
                 return {"ok": True, "skipped": True, "reason": cap_reason}
 
-        # Stage 1: $0 AI Strategist Brief (up to 2 tries to guarantee Flow Pre-Flight PASS)
+        # Stage 1: $0 AI Strategist Brief (up to 2 tries, then deterministic winning-gene fallback)
         emit("ok", "strategizing", f"Stage 1/5 ({pg_name}): Designing next winning A/B Reel hook from live objections & winning genes ($0)...", page_key=pk)
         brief = None
         for _ in range(2):
@@ -1029,13 +1108,18 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
                 break
             time.sleep(1.0)
         if not brief:
-            raise RuntimeError("Strategist could not produce a Flow Pre-Flight PASS hook — 0 credits spent")
+            brief = build_deterministic_stage1_brief_fallback(pk)
+            if not brief.get("ok") or not (brief.get("lint_a") or {}).get("ok"):
+                raise RuntimeError("Strategist could not produce a Flow Pre-Flight PASS hook — 0 credits spent")
 
         title = brief["title"]
         arm_a = brief["arm_a_hook"]
         visual = brief["visual_prompt"]
         _AP_STATE["current_title"] = title
-        emit("ok", "brief_ready", f"Stage 1 PASS ({pg_name}): '{title}' — Hook ({brief['lint_a']['word_count']}w): \"{arm_a}\"", page_key=pk)
+        if brief.get("draft_source") == "deterministic_fallback":
+            emit("ok", "brief_ready", f"Stage 1 FALLBACK PASS ({pg_name}) — 0 credits wasted on AI stall!", page_key=pk)
+        else:
+            emit("ok", "brief_ready", f"Stage 1 PASS ({pg_name}): '{title}' — Hook ({brief['lint_a']['word_count']}w): \"{arm_a}\"", page_key=pk)
 
         # Pick rotated 4K physical jar B-roll + next staggered US Prime-Time slot
         srcs = block6_factory.list_source_clips()
@@ -1055,44 +1139,55 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
 
         # Step B: Best-of-N Creative Tournament in Google Flow + Vision QA Gate
         candidates: list[dict[str, Any]] = []
+        failed_takes: list[dict[str, Any]] = []
+        takes_attempted = 0
         credits_spent_cycle = 0
+        credits_rescued = 0
         bal = int(ledger.get("live_balance") or 0)
         max_cr = int(cfg.get("max_credits_per_day") or 0)
         floor = FLOW_HARD_FLOOR if max_cr == 0 else max(FLOW_HARD_FLOOR, int(ledger.get("hard_floor_balance") or 0))
 
         for take_idx in range(1, n_takes + 1):
-            if take_idx > 1:
-                if bal > 0 and (bal - credits_spent_cycle - FLOW_CLIP_COST) < floor:
-                    break
-                if max_cr > 0 and (int(usage.get("credits_24h") or 0) + credits_spent_cycle + FLOW_CLIP_COST) > max_cr:
-                    break
+            if bal > 0 and (bal - credits_spent_cycle - FLOW_CLIP_COST) < floor:
+                break
+            if max_cr > 0 and (int(usage.get("credits_24h") or 0) + credits_spent_cycle + FLOW_CLIP_COST) > max_cr:
+                break
+            takes_attempted += 1
             cue = TOURNAMENT_CAMERA_CUES[(take_idx - 1) % len(TOURNAMENT_CAMERA_CUES)]
             take_visual = f"{visual.rstrip('. ')}. {cue}"
             emit("ok", "generating_flow", f"Stage 2/5 ({pg_name} Take {take_idx}/{n_takes}): Generating 8s 9:16 video in Google Flow ({FLOW_CLIP_COST} cr)...", page_key=pk)
             fl_start = block2_ai.start_flow_generate_job(spoken_line=arm_a, visual_prompt=take_visual, role="hook", on_event=on_event, page_key=pk)
             if not fl_start.get("ok"):
-                if take_idx == 1:
-                    raise RuntimeError(f"Flow start blocked: {fl_start.get('error')}")
-                break
+                err_msg = str(fl_start.get("error") or "Flow start blocked")
+                failed_takes.append({"take_idx": take_idx, "reason": err_msg})
+                emit("warn", "flow_take_failed", f"Take {take_idx}/{n_takes} start skipped ({err_msg}) — continuing tournament", page_key=pk)
+                continue
 
             flow_mp4 = ""
-            for _ in range(90):
+            take_err = ""
+            rescued_take = False
+            for _ in range(125):
                 time.sleep(2.0)
                 fj = block2_ai.get_flow_job()
                 _AP_STATE["stage_detail"] = f"Stage 2/5 (Take {take_idx}/{n_takes}): {fj.get('stage') or 'Rendering...'}"
                 if not fj.get("running"):
                     if fj.get("state") != "done" or not fj.get("file_path"):
-                        if take_idx == 1:
-                            raise RuntimeError(f"Flow generation did not download MP4: {fj.get('error') or fj.get('stage')}")
+                        take_err = str(fj.get("error") or fj.get("stage") or "Flow generation did not download MP4")
                         break
                     flow_mp4 = str(fj["file_path"])
+                    rescued_take = bool(fj.get("rescued_paid_credit"))
                     break
             if not flow_mp4:
-                if take_idx == 1:
-                    raise RuntimeError("Flow generation timed out after 3m")
-                break
+                reason = take_err or "Flow generation timed out after 250s"
+                failed_takes.append({"take_idx": take_idx, "reason": reason})
+                take_cr = 0 if "0 credits spent" in reason.lower() else FLOW_CLIP_COST
+                credits_spent_cycle += take_cr
+                emit("warn", "flow_take_failed", f"Take {take_idx}/{n_takes} failed ({reason}) — continuing tournament", credits_used=take_cr, page_key=pk)
+                continue
 
             credits_spent_cycle += FLOW_CLIP_COST
+            if rescued_take:
+                credits_rescued += FLOW_CLIP_COST
             emit("ok", "flow_done", f"Take {take_idx}/{n_takes} DONE (-{FLOW_CLIP_COST} cr): {Path(flow_mp4).name}", credits_used=FLOW_CLIP_COST, page_key=pk)
             qa_cand = block6_factory.score_video_candidate_qa(Path(flow_mp4), page_key=pk, hook_text=arm_a, use_ai=True)
             candidates.append({
@@ -1103,10 +1198,11 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
                 "passed": bool(qa_cand.get("passed")),
                 "reasons": qa_cand.get("reasons") or [],
                 "camera_cue": cue,
+                "rescued_paid_credit": rescued_take,
             })
 
         if not candidates:
-            raise RuntimeError("Best-of-N Tournament produced 0 valid takes")
+            raise RuntimeError(f"Best-of-{n_takes} Tournament produced 0 valid takes ({len(failed_takes)} failed)")
 
         winner = max(candidates, key=lambda c: (1 if c["passed"] else 0, c["score"], -c["take_idx"]))
         discarded_files: list[str] = []
@@ -1131,7 +1227,13 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             "page_key": pk,
             "page_name": pg_name,
             "title": title,
+            "draft_source": brief.get("draft_source") or "pocket_ai",
             "takes_count": len(candidates),
+            "takes_attempted": takes_attempted,
+            "takes_succeeded": len(candidates),
+            "takes_failed": len(failed_takes),
+            "failed_takes": failed_takes,
+            "credits_rescued": credits_rescued,
             "winner_file": winner["file_name"],
             "winner_score": winner["score"],
             "discarded": discarded_files,
@@ -1236,7 +1338,12 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             "title": title,
             "winner_score": winner["score"],
             "takes_count": len(candidates),
+            "takes_attempted": takes_attempted,
+            "takes_succeeded": len(candidates),
+            "takes_failed": len(failed_takes),
+            "credits_rescued": credits_rescued,
             "credits_used": credits_spent_cycle,
+            "draft_source": brief.get("draft_source") or "pocket_ai",
             **({"error": sched_err} if sched_err else {}),
         }
     except Exception as e:

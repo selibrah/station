@@ -141,6 +141,8 @@ _FLOW_JOB: dict[str, Any] = {
     "prompt": "",
     "file_path": "",
     "file_size_mb": 0.0,
+    "rescued_paid_credit": False,
+    "adaptive_grace_used": False,
     "error": "",
 }
 _FLOW_JOB_LOCK = threading.Lock() if "threading" in globals() else None
@@ -678,6 +680,71 @@ def _list_download_mp4s() -> dict[str, float]:
     return out
 
 
+_FLOW_RENDER_SIGNAL_TOKENS = (
+    "%",
+    "generating",
+    "rendering",
+    "creating",
+    "in progress",
+    "queued",
+    "generando",
+)
+
+
+def _detect_flow_render_progress(els: list[dict[str, Any]]) -> tuple[bool, str]:
+    """Detect active Google Flow rendering signals in UI snapshot elements."""
+    for e in (els or []):
+        if not isinstance(e, dict):
+            continue
+        rid = str(e.get("resource_id") or "").lower()
+        if rid.startswith("com.android.systemui"):
+            continue
+        for field in ("label", "text", "desc", "content_desc"):
+            raw = str(e.get(field) or "").strip()
+            if not raw:
+                continue
+            low = raw.lower()
+            for tok in _FLOW_RENDER_SIGNAL_TOKENS:
+                if tok in low:
+                    return True, raw[:80]
+    return False, ""
+
+
+def rescue_recent_flow_download(
+    before_files: dict[str, float],
+    *,
+    min_bytes: int = 100_000,
+    max_age_sec: float = 600.0,
+) -> tuple[str, float]:
+    """Rescue any newly-landed Flow MP4 (>min_bytes) in Downloads not present before generation."""
+    after_files = _list_download_mp4s()
+    if not after_files:
+        return "", 0.0
+    now = time.time()
+    best_path = ""
+    best_mtime = -1.0
+    best_size = 0
+    for p, mt in after_files.items():
+        prev_mt = before_files.get(p)
+        if prev_mt is not None and mt <= prev_mt:
+            continue
+        if max_age_sec > 0 and (now - mt) > max_age_sec:
+            continue
+        try:
+            sz = Path(p).stat().st_size
+        except Exception:
+            continue
+        if sz < min_bytes:
+            continue
+        if mt > best_mtime:
+            best_path = p
+            best_mtime = mt
+            best_size = sz
+    if not best_path:
+        return "", 0.0
+    return best_path, round(best_size / (1024 * 1024), 2)
+
+
 def _upload_ingredient_from_phone(filename: str) -> bool:
     """Auto-upload a required Rootation reference image into Google Flow (50ms direct CDP on PC; Picker on Android)."""
     if node_platform.IS_PC:
@@ -1161,12 +1228,18 @@ def _flow_generate_worker(
         _record_flow_credit_debit(24, page_key=page_key, source=source)
         log("ok", f"Flow Ingredients-locked job started in Chrome ({attached_cnt} refs: {', '.join(req_assets)} · 9:16 x1 · 24 cr)")
 
-        # Poll up to 150s for rendered thumbnail
+        # Poll up to 165.0s base (+ up to 60.0s adaptive grace = 225.0s max when Flow is actively rendering)
         thumb_ref = None
-        deadline = time.time() + 150.0
+        poll_start = time.time()
+        base_deadline = poll_start + 165.0
+        max_deadline = poll_start + 225.0
+        deadline = base_deadline
+        adaptive_grace_used = False
         while time.time() < deadline:
-            elapsed = int(time.time() - _FLOW_JOB["started_at"])
-            _set_flow_job(stage=f"Rendering Ingredients-locked 9:16 8s video in Google Flow ({elapsed}s)...")
+            started_at = float(_FLOW_JOB.get("started_at") or poll_start)
+            elapsed = int(time.time() - started_at)
+            grace_tag = " · adaptive grace" if adaptive_grace_used else ""
+            _set_flow_job(stage=f"Rendering Ingredients-locked 9:16 8s video in Google Flow ({elapsed}s{grace_tag})...")
             time.sleep(6.0)
             sc = _phone_snap()
             c_els = sc.get("elements") or []
@@ -1177,8 +1250,31 @@ def _flow_generate_worker(
                     break
             if thumb_ref:
                 break
+            now_t = time.time()
+            if not adaptive_grace_used and (deadline - now_t) <= 30.0:
+                active, sig = _detect_flow_render_progress(c_els)
+                if active:
+                    adaptive_grace_used = True
+                    deadline = max_deadline
+                    _set_flow_job(adaptive_grace_used=True)
+                    log("info", f"Flow still actively rendering ('{sig}') — granting +60s adaptive grace (225s max)")
 
         if not thumb_ref:
+            rescued_file, rescued_mb = rescue_recent_flow_download(before_files)
+            if rescued_file:
+                _set_flow_job(
+                    running=False,
+                    state="done",
+                    stage=f"Rescued paid MP4 {Path(rescued_file).name} ({rescued_mb} MB · 24 cr saved)",
+                    finished_at=time.time(),
+                    file_path=rescued_file,
+                    file_size_mb=rescued_mb,
+                    rescued_paid_credit=True,
+                    adaptive_grace_used=adaptive_grace_used,
+                    error="",
+                )
+                log("ok", f"Flow render poll timed out, but rescued already-paid MP4: {Path(rescued_file).name} ({rescued_mb} MB · 24 cr saved)")
+                return
             raise RuntimeError("Timed out waiting for Flow video render (check Chrome tab)")
 
         _set_flow_job(stage="Video ready — opening & downloading 720p MP4...")
@@ -1209,15 +1305,11 @@ def _flow_generate_worker(
         new_size_mb = 0.0
         dl_deadline = time.time() + 25.0
         while time.time() < dl_deadline:
-            after_files = _list_download_mp4s()
-            candidates = [p for p, mt in after_files.items() if p not in before_files or mt > before_files.get(p, 0)]
-            if candidates:
-                newest = max(candidates, key=lambda p: after_files[p])
-                sz = Path(newest).stat().st_size
-                if sz > 100_000:
-                    new_file = newest
-                    new_size_mb = round(sz / (1024 * 1024), 2)
-                    break
+            cand_file, cand_mb = rescue_recent_flow_download(before_files, min_bytes=100_000, max_age_sec=600.0)
+            if cand_file:
+                new_file = cand_file
+                new_size_mb = cand_mb
+                break
             time.sleep(2.0)
 
         _set_flow_job(
@@ -1227,6 +1319,8 @@ def _flow_generate_worker(
             finished_at=time.time(),
             file_path=new_file,
             file_size_mb=new_size_mb,
+            rescued_paid_credit=False,
+            adaptive_grace_used=adaptive_grace_used,
             error="",
         )
         log("ok", f"Flow Ingredients-locked video ready: {Path(new_file).name if new_file else 'rendered'} ({new_size_mb} MB)")
@@ -1275,6 +1369,8 @@ def start_flow_generate_job(
             "required_assets": req_assets,
             "file_path": "",
             "file_size_mb": 0.0,
+            "rescued_paid_credit": False,
+            "adaptive_grace_used": False,
             "error": "",
         })
 
