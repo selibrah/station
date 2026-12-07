@@ -3711,6 +3711,45 @@ def _detect_live_buyer_reply(
     return False, ""
 
 
+def _find_search_dropdown_match(snap: dict[str, Any], target_buyer: str) -> dict[str, Any] | None:
+    """Detect Meta Business Suite composite Search dropdown button ('... · PEOPLE · Messenger · <NamePrefix>')."""
+    els = snap.get("elements") or []
+    tgt_norm = buyer_memory.normalize_buyer_key(target_buyer)
+    if not tgt_norm:
+        return None
+    first_tok = tgt_norm.split()[0]
+    e_search_all = next(
+        (
+            el for el in els
+            if (el.get("label") or "").strip().lower() == "search in messenger and instagram conversations"
+            and len(el.get("bounds") or []) >= 4
+        ),
+        None,
+    )
+    for el in els:
+        lbl = (el.get("label") or "").strip()
+        b = el.get("bounds") or []
+        if not lbl or len(b) < 4 or not el.get("ref"):
+            continue
+        low = lbl.lower()
+        if "people" in low and ("messenger" in low or "instagram" in low):
+            # Extract trailing person prefix after the last '·'
+            tail = buyer_memory.normalize_buyer_key(lbl.rsplit("·", 1)[-1])
+            if tail and (tgt_norm.startswith(tail) or tail.startswith(first_tok)):
+                tx = (int(b[0]) + int(b[2])) // 2
+                if e_search_all and int(b[3]) > int(e_search_all["bounds"][3]) + 8:
+                    ty = (int(e_search_all["bounds"][3]) + int(b[3])) // 2
+                else:
+                    ty = max(int(b[1]) + 10, int(b[3]) - 24)
+                return {
+                    "buyer": target_buyer,
+                    "ref": f"@{str(el['ref']).lstrip('@')}",
+                    "tap_xy": (tx, ty),
+                    "search_all_ref": f"@{str(e_search_all['ref']).lstrip('@')}" if e_search_all and e_search_all.get("ref") else "",
+                }
+    return None
+
+
 def _open_verified_thread_for_nudge(
     target_buyer: str,
     *,
@@ -3761,6 +3800,8 @@ def _open_verified_thread_for_nudge(
             threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
             match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
             if not match:
+                match = _find_search_dropdown_match(snap, target_buyer)
+            if not match:
                 # Search result rows may omit Messenger icon / Move to Done; fall back to direct actor-name element
                 for el in snap.get("elements") or []:
                     lbl = (el.get("label") or "").strip()
@@ -3777,11 +3818,30 @@ def _open_verified_thread_for_nudge(
                         match = {"buyer": lbl, "ref": f"@{str(el['ref']).lstrip('@')}"}
                         break
         if match:
-            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
+            if match.get("tap_xy"):
+                tx, ty = match["tap_xy"]
+                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "x": tx, "y": ty}, timeout=8.0)
+            else:
+                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
             time.sleep(2.0)
             snap = _snap_brave(ensure_open=False)
             assert_brave_valid(snap)
             verified_aid = verify_asset_id(snap, aid)
+            # If tapping the PEOPLE dropdown row didn't dismiss the overlay, tap 'Search in Messenger...' to open full results
+            if match.get("search_all_ref") and _find_search_dropdown_match(snap, target_buyer):
+                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["search_all_ref"]}, timeout=8.0)
+                time.sleep(2.2)
+                snap = _snap_brave(ensure_open=False)
+                assert_brave_valid(snap)
+                verified_aid = verify_asset_id(snap, aid)
+                threads_s = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
+                match_s = next((t for t in threads_s if _actor_names_match(t["buyer"], target_buyer)), None)
+                if match_s:
+                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match_s["ref"]}, timeout=8.0)
+                    time.sleep(2.0)
+                    snap = _snap_brave(ensure_open=False)
+                    assert_brave_valid(snap)
+                    verified_aid = verify_asset_id(snap, aid)
 
         active = parse_active_thread(snap, pname)
         if _snapshot_is_truncated_right_pane(snap, active):

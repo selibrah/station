@@ -467,6 +467,24 @@ class TestBrick5RecoveryNudge(unittest.TestCase):
         self.assertEqual(calls[1]["value"], "Ramona Mendozca")
         self.assertEqual(out["elements"][1]["label"], "Ramona Mendozca")
 
+    def test_08_search_dropdown_people_messenger_match(self):
+        """Live S20 FE catch: Meta renders Search match as composite PEOPLE · Messenger · <Prefix> button e23."""
+        snap_dd = {
+            "ok": True,
+            "package": block3_closer.BRAVE_PKG,
+            "elements": [
+                {"ref": "e10", "role": "input", "label": "Lupe Heredia", "bounds": [238, 510, 713, 550]},
+                {"ref": "e23", "role": "button", "label": "Search in Messenger and Instagram conversations · PEOPLE · Messenger · Lupe Here", "bounds": [146, 1038, 974, 1224]},
+                {"ref": "e24", "role": "button", "label": "Search in Messenger and Instagram conversations", "bounds": [146, 1038, 974, 1162]},
+            ],
+        }
+        m = block3_closer._find_search_dropdown_match(snap_dd, "Lupe Heredia")
+        self.assertIsNotNone(m)
+        self.assertEqual(m["tap_xy"], (560, 1193))
+        self.assertEqual(m["search_all_ref"], "@e24")
+        # Must NOT match a completely different buyer
+        self.assertIsNone(block3_closer._find_search_dropdown_match(snap_dd, "Victor Menera"))
+
 
 if __name__ == "__main__":
     unittest.main()
