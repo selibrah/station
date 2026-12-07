@@ -186,6 +186,117 @@ class TestBrick12ContextQAScreenshots(unittest.TestCase):
         self.assertEqual(rec["extra"]["screen_mode"], "block3_messenger_inbox")
         self.assertEqual(rec["url_hint"], "business.facebook.com/latest/inbox/a")
 
+    def test_07_visual_qa_audit_passes_clean_captures(self) -> None:
+        qa_screenshots.capture_qa_evidence(
+            channel="direct_dm",
+            page_key="carlos",
+            actor_name="Carol Velasco",
+            stage="post_send_verified",
+            outcome="ok",
+            inbound_text="Okey grasias",
+            outbound_text="¡Con mucho gusto, Carol! Aquí ando al pendiente.",
+            allow_no_link=True,
+            evidence_dir=self.edir,
+            min_interval_sec=0.0,
+            screenshot_fetcher=_fake_fetcher,
+        )
+        qa_screenshots.capture_qa_evidence(
+            channel="direct_dm",
+            page_key="sofia",
+            actor_name="Elena Morales",
+            stage="post_send_verified",
+            outcome="ok",
+            inbound_text="Hola soy de Texas cuanto cuesta?",
+            outbound_text="Hola Elena, son 60 gomitas sin azúcar en Amazon EE. UU.: https://linktw.in/lpsneg",
+            evidence_dir=self.edir,
+            min_interval_sec=0.0,
+            screenshot_fetcher=_fake_fetcher,
+        )
+        rep = qa_screenshots.run_visual_qa_audit(
+            capture_live=True,
+            evidence_dir=self.edir,
+            snapshot_fetcher=lambda: {"ok": True, "elements": [{"ref": "e1", "label": "All messages"}, {"ref": "e2", "label": "Messenger"}]},
+            screenshot_fetcher=_fake_fetcher,
+        )
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["verdict"], "PASS")
+        self.assertEqual(rep["score"], 100)
+        self.assertEqual(rep["findings_count"], 0)
+        self.assertEqual(rep["audited_captures"], 2)
+        self.assertIsNotNone(qa_screenshots.load_last_visual_qa_audit(evidence_dir=self.edir))
+
+    def test_08_visual_qa_audit_catches_latam_leak_closing_spam_medical_and_meta_wall(self) -> None:
+        # 1. LatAm link leak
+        qa_screenshots.capture_qa_evidence(
+            channel="direct_dm",
+            page_key="carlos",
+            actor_name="Carol Velasco",
+            outcome="ok",
+            inbound_text="Hola soy del Salvador cuanto cuesta?",
+            outbound_text="Aqui esta https://linktwin.co/slgfhg",
+            evidence_dir=self.edir,
+            min_interval_sec=0.0,
+            screenshot_fetcher=_fake_fetcher,
+        )
+        # 2. Polite closing link spam
+        qa_screenshots.capture_qa_evidence(
+            channel="direct_dm",
+            page_key="carlos",
+            actor_name="Luis Perez",
+            outcome="ok",
+            inbound_text="Okey grasias",
+            outbound_text="Con gusto ~$32-$40 https://linktwin.co/slgfhg",
+            evidence_dir=self.edir,
+            min_interval_sec=0.0,
+            screenshot_fetcher=_fake_fetcher,
+        )
+        # 3. Public comment URL leak + medical claim
+        qa_screenshots.capture_qa_evidence(
+            channel="public_comment",
+            page_key="sofia",
+            actor_name="Ana Ruiz",
+            outcome="ok",
+            inbound_text="Sirve?",
+            outbound_text="Si cura la diabetes https://linktw.in/lpsneg",
+            evidence_dir=self.edir,
+            min_interval_sec=0.0,
+            screenshot_fetcher=_fake_fetcher,
+        )
+        # 4. Live Meta checkpoint wall on screen
+        rep = qa_screenshots.run_visual_qa_audit(
+            capture_live=True,
+            evidence_dir=self.edir,
+            snapshot_fetcher=lambda: {"ok": True, "elements": [{"ref": "e1", "label": "Account restricted — Confirm your identity"}]},
+            screenshot_fetcher=_fake_fetcher,
+        )
+        codes = {f["code"] for f in rep["findings"]}
+        self.assertEqual(rep["verdict"], "CRITICAL")
+        self.assertIn("META_WALL_OR_CHECKPOINT", codes)
+        self.assertIn("LATAM_LINK_LEAK", codes)
+        self.assertIn("CLOSING_LINK_SPAM", codes)
+        self.assertIn("PUBLIC_COMMENT_URL_LEAK", codes)
+        self.assertIn("MEDICAL_CLAIM_LEAK", codes)
+
+    def test_09_block10_full_safety_audit_includes_visual_qa_check(self) -> None:
+        import block10_safety
+
+        db_p = Path(self.tmp.name) / "state.db"
+        state_f = Path(self.tmp.name) / "b10_state.json"
+        with mock.patch.object(block10_safety, "_probe_http", return_value=(True, 10.0, {"a11y_connected": True, "device_locked": False, "cookies_ready": True})), \
+             mock.patch.object(block10_safety.block5_links, "verify_shortlink_zero_click", return_value={"ok": True, "method": "linktwin_api_zero_click"}):
+            audit = block10_safety.run_full_safety_audit(
+                state_file=state_f,
+                db_path=db_p,
+                include_visual_qa=True,
+                capture_live_qa=False,
+                evidence_dir=self.edir,
+            )
+        check_ids = [c["id"] for c in audit["checks"]]
+        self.assertIn("visual_qa", check_ids)
+        vqa_check = next(c for c in audit["checks"] if c["id"] == "visual_qa")
+        self.assertTrue(vqa_check["ok"])
+        self.assertEqual(audit["visual_qa"]["verdict"], "PASS")
+
 
 if __name__ == "__main__":
     unittest.main()

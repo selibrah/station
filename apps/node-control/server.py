@@ -1892,6 +1892,44 @@ def watchdog_loop() -> None:
                         )
                 except Exception:
                     pass
+
+            # 5. Automated Periodic Safety + Context-Aware Visual QA Audit (every 30 minutes, 90s boot warmup)
+            auto_qa_interval = float(os.environ.get("AUTO_VISUAL_QA_INTERVAL_SEC", "1800") or 1800)
+            last_qa_ts = float(_WATCHDOG_STATE.get("last_auto_qa_audit_ts") or 0.0)
+            if last_qa_ts == 0.0:
+                # Warmup 90s after boot so first automatic audit fires cleanly without slowing startup
+                _WATCHDOG_STATE["last_auto_qa_audit_ts"] = time.time() - max(0.0, auto_qa_interval - 90.0)
+            elif (time.time() - last_qa_ts) >= auto_qa_interval:
+                _WATCHDOG_STATE["last_auto_qa_audit_ts"] = time.time()
+                try:
+                    # Never disrupt an active DM/Comment/Reel send — skip live screenshot if Brave is busy, still audit stored evidence!
+                    brave_is_busy = block3_closer.is_brave_lock_held()
+                    audit_res = block10_safety.run_full_safety_audit(
+                        include_visual_qa=True,
+                        capture_live_qa=(not brave_is_busy),
+                    )
+                    vqa = audit_res.get("visual_qa") or {}
+                    verdict = str(vqa.get("verdict") or ("PASS" if audit_res.get("ok") else "WARN"))
+                    vqa_score = int(vqa.get("score") or 0)
+                    vqa_n = int(vqa.get("audited_captures") or 0)
+                    top_find = (vqa.get("findings") or [{}])[0].get("detail", "") if vqa.get("findings") else ""
+                    if verdict == "CRITICAL":
+                        append_event(
+                            "fault",
+                            f"CRITICAL Auto Visual QA ({vqa_score}/100 · {audit_res.get('passed')}/{audit_res.get('total')} checks): {top_find}",
+                        )
+                    elif verdict == "WARN" or not audit_res.get("ok"):
+                        append_event(
+                            "warn",
+                            f"Auto Safety+Visual QA WARN ({vqa_score}/100 · {audit_res.get('passed')}/{audit_res.get('total')} checks): {top_find or 'check Block 10'}",
+                        )
+                    else:
+                        append_event(
+                            "ok",
+                            f"Auto Safety+Visual QA PASS ({vqa_score}/100 · {vqa_n} captures · {audit_res.get('passed')}/{audit_res.get('total')} checks)",
+                        )
+                except Exception as qa_exc:
+                    append_event("warn", f"Auto Visual QA tick error: {str(qa_exc)[:120]}")
         except Exception as e:
             append_event("warn", f"Watchdog tick error: {str(e)[:120]}")
         time.sleep(30.0)
@@ -2153,6 +2191,18 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             self._send_json(HTTPStatus.OK, block8_insights.build_hook_revenue_attribution())
+            return
+        if path == "/api/v1/qa/audit":
+            if not self._require_auth():
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "last_audit": qa_screenshots.load_last_visual_qa_audit(),
+                    "evidence": qa_screenshots.list_qa_evidence(limit=10),
+                },
+            )
             return
         if path == "/api/v1/qa/evidence":
             if not self._require_auth():
@@ -2798,6 +2848,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             note = str(body.get("note") or "").strip()
             rec = qa_screenshots.capture_live_context_snapshot(note=note)
             self._send_json(HTTPStatus.OK, {"ok": bool(rec.get("ok")), "capture": rec})
+            return
+        if path == "/api/v1/qa/audit":
+            capture_live = bool(body.get("capture_live", True))
+            rep = qa_screenshots.run_visual_qa_audit(capture_live=capture_live)
+            self._send_json(HTTPStatus.OK, {"ok": bool(rep.get("ok")), "audit": rep})
             return
         if path == "/api/v1/block3/auto-sweep":
             pk = str(body.get("page_key") or "").strip()

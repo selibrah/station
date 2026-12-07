@@ -28,6 +28,7 @@ import block8_insights
 import block9_strategist
 import buyer_memory
 import pages_registry
+import qa_screenshots
 
 try:
     import engagement_ledger  # type: ignore[import-not-found]
@@ -165,8 +166,15 @@ def toggle_single_loop(loop_id: str, enabled: bool, *, on_event: Any = None) -> 
     return {"ok": True, "loop_id": lid, "enabled": en}
 
 
-def run_full_safety_audit(*, state_file: Path | None = None, db_path: Path | None = None) -> dict[str, Any]:
-    """Execute a live zero-trust system audit across hardware, endpoints, SQLite integrity, disk, and 150% link."""
+def run_full_safety_audit(
+    *,
+    state_file: Path | None = None,
+    db_path: Path | None = None,
+    include_visual_qa: bool = True,
+    capture_live_qa: bool | None = None,
+    evidence_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Execute a live zero-trust system audit across hardware, endpoints, SQLite integrity, disk, 150% link, and Visual QA."""
     t0 = time.monotonic()
     checks: list[dict[str, Any]] = []
 
@@ -256,6 +264,32 @@ def run_full_safety_audit(*, state_file: Path | None = None, db_path: Path | Non
         "detail": f"CONFLICT: running {', '.join(zombies)}" if zombies else (f"Legacy :8787 still up ({mon_ms}ms)" if mon_ok else "Clean — all legacy daemons retired"),
     })
 
+    # 7. Automated Context-Aware Visual QA Audit (live screenshot + recent send invariants)
+    visual_qa: dict[str, Any] | None = None
+    if include_visual_qa:
+        eff_live_qa = (db_path is None and evidence_dir is None) if capture_live_qa is None else bool(capture_live_qa)
+        try:
+            visual_qa = qa_screenshots.run_visual_qa_audit(
+                capture_live=eff_live_qa,
+                limit=20,
+                evidence_dir=evidence_dir,
+                db_path=db_path,
+            )
+            vqa_ok = (visual_qa.get("verdict") != "CRITICAL") and int(visual_qa.get("score") or 0) >= 80
+            checks.append({
+                "id": "visual_qa",
+                "name": "Automated Context Visual QA",
+                "ok": vqa_ok,
+                "detail": str(visual_qa.get("summary") or "Visual QA evaluated"),
+            })
+        except Exception as e:
+            checks.append({
+                "id": "visual_qa",
+                "name": "Automated Context Visual QA",
+                "ok": False,
+                "detail": f"Visual QA error: {str(e)[:120]}",
+            })
+
     passed = sum(1 for c in checks if c["ok"])
     audit = {
         "ok": passed == len(checks),
@@ -265,6 +299,7 @@ def run_full_safety_audit(*, state_file: Path | None = None, db_path: Path | Non
         "passed": passed,
         "total": len(checks),
         "checks": checks,
+        "visual_qa": visual_qa,
     }
     save_safety_state({"last_audit": audit}, state_file=state_file)
     return audit
@@ -530,6 +565,13 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
         "footer": f"Safety {score_info['score']}/100 · Active Loops {active_loops}/{len(loops)} · Kill-Switch Ready",
     }
 
+    try:
+        vqa_last = qa_screenshots.load_last_visual_qa_audit(db_path=db_path)
+        vqa_recent = qa_screenshots.list_qa_evidence(limit=5, db_path=db_path)
+    except Exception:
+        vqa_last = None
+        vqa_recent = {"ok": False, "total_stored": 0, "items": []}
+
     return {
         "ok": True,
         "block": 10,
@@ -544,5 +586,10 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
         "rate_gauges": rate_gauges,
         "per_page_quotas": per_page_quotas,
         "vip_alerts": vip_alerts,
+        "visual_qa": {
+            "last_audit": vqa_last,
+            "recent_count": int(vqa_recent.get("total_stored") or 0),
+            "recent_items": vqa_recent.get("items") or [],
+        },
         "humanized": humanized,
     }

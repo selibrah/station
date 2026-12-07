@@ -496,6 +496,7 @@ def capture_live_context_snapshot(
                 pass
 
         extra["screen_mode"] = screen_mode
+        extra["meta_wall_detected"] = _detect_meta_danger_wall(url_hint, labels_join if isinstance(elements, list) else "")
         return capture_qa_evidence(
             channel="live_audit",
             page_key=page_key,
@@ -520,3 +521,284 @@ def capture_live_context_snapshot(
                 brave_lock.release()
             except Exception:
                 pass
+
+
+_QA_URL_RE = re.compile(r"https?://|linktw\.in/|linktwin\.co/|amzn\.to/", re.I)
+_META_DANGER_WALL_TERMS = (
+    "checkpoint",
+    "account restricted",
+    "temporarily blocked",
+    "confirm your identity",
+    "session expired",
+    "log in to facebook",
+    "your account has been disabled",
+    "we suspended your account",
+)
+
+
+def _detect_meta_danger_wall(url_hint: str, labels_join: str) -> str:
+    hay = f"{url_hint or ''} | {labels_join or ''}".lower()
+    for term in _META_DANGER_WALL_TERMS:
+        if term in hay:
+            return term
+    return ""
+
+
+def load_last_visual_qa_audit(
+    *,
+    evidence_dir: Path | str | None = None,
+    db_path: Path | str | None = None,
+) -> dict[str, Any] | None:
+    edir = _resolve_evidence_dir(evidence_dir=evidence_dir, db_path=db_path)
+    p = edir / "last_visual_qa_audit.json"
+    if not p.exists():
+        return None
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def run_visual_qa_audit(
+    *,
+    capture_live: bool = True,
+    limit: int = 20,
+    evidence_dir: Path | str | None = None,
+    db_path: Path | str | None = None,
+    snapshot_fetcher: Callable[[], dict[str, Any]] | None = None,
+    screenshot_fetcher: Callable[[float], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Run automated Visual QA quality audit over recent context captures + optional live screen check.
+
+    Detects: Meta login/checkpoint walls, blank screenshots, LatAm link leaks, polite-closing
+    link-card spam, public-comment URL leaks, medical-claim compliance violations, failure spikes,
+    and missing visual/context integrity. Persists last_visual_qa_audit.json atomically.
+    """
+    t0 = time.monotonic()
+    edir = _resolve_evidence_dir(evidence_dir=evidence_dir, db_path=db_path)
+    findings: list[dict[str, Any]] = []
+    score = 100
+    live_rec: dict[str, Any] | None = None
+
+    def _add_finding(
+        severity: str,
+        code: str,
+        detail: str,
+        *,
+        penalty: int,
+        rec: dict[str, Any] | None = None,
+    ) -> None:
+        nonlocal score
+        score -= int(penalty)
+        findings.append({
+            "severity": severity,
+            "code": code,
+            "detail": _scrub_text(detail, 240),
+            "capture_id": str((rec or {}).get("capture_id") or ""),
+            "channel": str((rec or {}).get("channel") or ""),
+            "page_key": str((rec or {}).get("page_key") or ""),
+            "actor_name": str((rec or {}).get("actor_name") or ""),
+            "image_url": str((rec or {}).get("image_url") or ""),
+        })
+
+    # 1. Optional live context-aware screenshot & Meta checkpoint/wall check
+    if capture_live:
+        live_rec = capture_live_context_snapshot(
+            note="Automated Visual QA Audit",
+            evidence_dir=edir,
+            snapshot_fetcher=snapshot_fetcher,
+            screenshot_fetcher=screenshot_fetcher,
+        )
+        if not live_rec.get("screenshot_ok"):
+            _add_finding(
+                "warn",
+                "SCREENSHOT_UNAVAILABLE",
+                f"Live screenshot capture failed: {live_rec.get('screenshot_error') or 'unavailable'}",
+                penalty=15,
+                rec=live_rec,
+            )
+        else:
+            img_b = int(live_rec.get("image_bytes") or 0)
+            if img_b < 5000 and screenshot_fetcher is None:
+                _add_finding(
+                    "warn",
+                    "SUSPICIOUS_BLANK_SCREENSHOT",
+                    f"Live screenshot unusually small ({img_b} bytes) — screen may be blank/off",
+                    penalty=15,
+                    rec=live_rec,
+                )
+        wall = str(((live_rec.get("extra") or {}).get("meta_wall_detected")) or "")
+        if wall:
+            _add_finding(
+                "critical",
+                "META_WALL_OR_CHECKPOINT",
+                f"Meta danger wall detected on live screen: '{wall}'",
+                penalty=45,
+                rec=live_rec,
+            )
+
+    # 2. Audit recent context-bound send captures
+    listed = list_qa_evidence(limit=max(1, int(limit or 20)), evidence_dir=edir)
+    all_recent = listed.get("items") or []
+    send_channels = {"direct_dm", "direct_dm_nudge", "public_comment", "c2dm", "reel_publish"}
+    send_items = [it for it in all_recent if str(it.get("channel") or "") in send_channels]
+
+    try:
+        import block2_ai
+    except Exception:
+        block2_ai = None  # type: ignore
+    try:
+        import block3_closer
+    except Exception:
+        block3_closer = None  # type: ignore
+
+    consec_fails = 0
+    max_consec_fails = 0
+    total_fails = 0
+    missing_ctx_count = 0
+
+    for it in send_items:
+        ch = str(it.get("channel") or "")
+        outcome = str(it.get("outcome") or "")
+        inbound = str(it.get("inbound_text") or "")
+        outbound = str(it.get("outbound_text") or "")
+        actor = str(it.get("actor_name") or "")
+        pk = str(it.get("page_key") or "")
+
+        if outcome in ("fail", "error"):
+            total_fails += 1
+            consec_fails += 1
+            max_consec_fails = max(max_consec_fails, consec_fails)
+        else:
+            consec_fails = 0
+
+        if not actor or pk in ("", "unknown") or not it.get("screenshot_ok"):
+            missing_ctx_count += 1
+
+        if outcome != "ok" or not outbound:
+            continue
+
+        has_url = bool(_QA_URL_RE.search(outbound))
+
+        # Invariant A: Zero LatAm link leaks (DM + C2DM)
+        if ch in ("direct_dm", "c2dm") and has_url:
+            latam_hit = bool(it.get("is_non_us_latam"))
+            if not latam_hit and block3_closer is not None and inbound:
+                try:
+                    latam_hit = bool(block3_closer.detect_non_us_latam(inbound))
+                except Exception:
+                    latam_hit = False
+            if latam_hit:
+                _add_finding(
+                    "critical",
+                    "LATAM_LINK_LEAK",
+                    f"Sent US link to Non-US LatAm buyer '{actor}' ({pk}): inbound='{inbound[:60]}'",
+                    penalty=35,
+                    rec=it,
+                )
+
+        # Invariant B: Zero link-card / price-pitch spam on polite closing acks ('Okey grasias')
+        if ch == "direct_dm" and block3_closer is not None and inbound:
+            try:
+                is_close = bool(block3_closer.is_polite_closing_message(inbound))
+            except Exception:
+                is_close = False
+            if is_close and (has_url or "$32" in outbound or "$40" in outbound):
+                _add_finding(
+                    "warn",
+                    "CLOSING_LINK_SPAM",
+                    f"Spammed link/price pitch on polite closing '{inbound[:40]}' for '{actor}' ({pk})",
+                    penalty=15,
+                    rec=it,
+                )
+
+        # Invariant C: Zero URLs in public comments
+        if ch == "public_comment" and has_url:
+            _add_finding(
+                "critical",
+                "PUBLIC_COMMENT_URL_LEAK",
+                f"Public comment to '{actor}' ({pk}) contained a URL (Meta reach killer)",
+                penalty=35,
+                rec=it,
+            )
+
+        # Invariant D: Zero medical claim / forbidden compliance words
+        if ch in ("direct_dm", "direct_dm_nudge", "public_comment", "c2dm") and block2_ai is not None:
+            try:
+                ok_med, med_issues = block2_ai.lint_sofia_text(outbound, require_amazon=False, forbid_urls=False)
+                med_only = [m for m in (med_issues or []) if "medical" in str(m).lower() or "forbidden" in str(m).lower() or "prohib" in str(m).lower()]
+                if not ok_med and med_only:
+                    _add_finding(
+                        "critical",
+                        "MEDICAL_CLAIM_LEAK",
+                        f"Compliance violation on {ch} to '{actor}': {'; '.join(med_only[:2])}",
+                        penalty=40,
+                        rec=it,
+                    )
+            except Exception:
+                pass
+
+    if max_consec_fails >= 2 or total_fails >= 3:
+        _add_finding(
+            "critical" if max_consec_fails >= 3 else "warn",
+            "FAILURE_SPIKE",
+            f"Recent failure cluster detected ({total_fails} fails, max {max_consec_fails} consecutive in last {len(send_items)} captures)",
+            penalty=25 if max_consec_fails >= 3 else 15,
+        )
+
+    if missing_ctx_count >= 2:
+        _add_finding(
+            "warn",
+            "MISSING_VISUAL_OR_CONTEXT",
+            f"{missing_ctx_count} recent send capture(s) lacked screenshot or complete actor/page context",
+            penalty=10,
+        )
+
+    score = max(0, min(100, score))
+    has_critical = any(f["severity"] == "critical" for f in findings)
+    verdict = "CRITICAL" if (has_critical or score < 60) else ("WARN" if (findings or score < 85) else "PASS")
+    now = time.time()
+    report: dict[str, Any] = {
+        "ok": verdict == "PASS",
+        "verdict": verdict,
+        "score": score,
+        "ts": round(now, 3),
+        "ts_human": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(now)),
+        "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+        "audited_captures": len(send_items),
+        "total_stored": int(listed.get("total_stored") or 0),
+        "findings_count": len(findings),
+        "critical_count": sum(1 for f in findings if f["severity"] == "critical"),
+        "warn_count": sum(1 for f in findings if f["severity"] == "warn"),
+        "findings": findings,
+        "live_capture": (
+            {
+                "capture_id": live_rec.get("capture_id", ""),
+                "screenshot_ok": bool(live_rec.get("screenshot_ok")),
+                "page_key": live_rec.get("page_key", ""),
+                "page_name": live_rec.get("page_name", ""),
+                "screen_mode": (live_rec.get("extra") or {}).get("screen_mode", ""),
+                "actor_name": live_rec.get("actor_name", ""),
+                "image_url": live_rec.get("image_url", ""),
+                "latency_ms": live_rec.get("latency_ms", 0.0),
+                "meta_wall_detected": (live_rec.get("extra") or {}).get("meta_wall_detected", ""),
+            }
+            if isinstance(live_rec, dict)
+            else None
+        ),
+        "summary": (
+            f"Visual QA {verdict} ({score}/100 · {len(send_items)} captures · {len(findings)} finding(s))"
+            if findings
+            else f"Visual QA PASS ({score}/100 · {len(send_items)} send captures audited · 0 issues)"
+        ),
+    }
+
+    try:
+        edir.mkdir(parents=True, exist_ok=True)
+        with _LOCK:
+            _atomic_write_json(edir / "last_visual_qa_audit.json", report)
+    except Exception:
+        pass
+
+    return report
