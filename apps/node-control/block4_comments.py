@@ -675,6 +675,10 @@ def run_auto_comments_sweep(
         pk = _cur_page_key()
         if not force and _is_page_comments_paused(pk):
             return {"ok": True, "skipped": True, "reason": f"Comments paused for page '{pk}'", "page_key": pk}
+        mc_fn = getattr(pages_registry, "is_manychat_managed", None)
+        manychat_yield = bool(mc_fn(pk)) if callable(mc_fn) else False
+        if manychat_yield:
+            log("info", f"Auto-Comments C2DM yielded on '{pk}': ManyChat managed (Brave auto-DM yielded to prevent duplicates)")
 
         if not force and cfg.get("circadian_sleep_enabled", True) and block3_closer.is_us_sleep_window():
             _AUTO_STATE["state"] = "sleeping_circadian"
@@ -742,7 +746,7 @@ def run_auto_comments_sweep(
                 enrich_flags(comments),
                 min_score=cfg["min_score"],
                 max_per_sweep=cfg["max_per_sweep"],
-                send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"],
+                send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"] and (not manychat_yield),
                 recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
                 asset_id=_cur_aid(),
             )
@@ -770,7 +774,7 @@ def run_auto_comments_sweep(
                         enrich_flags(scan2.get("comments") or []),
                         min_score=cfg["min_score"],
                         max_per_sweep=cfg["max_per_sweep"],
-                        send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"] and not c2_breaker_open,
+                        send_c2dm=cfg["send_c2dm"] and rates["c2dm"]["allowed"] and not c2_breaker_open and (not manychat_yield),
                         recent_fail_authors=_AUTO_STATE["recent_fail_authors"],
                         asset_id=_cur_aid(),
                     )
@@ -878,6 +882,7 @@ def run_auto_comments_sweep(
                 c2_br_now, _ = (False, {}) if force else pipeline_guardrails.is_channel_open("c2dm")
                 wants_c2 = bool(
                     cfg["send_c2dm"]
+                    and not manychat_yield
                     and not c2_br_now
                     and cand.get("c2dm_eligible")
                     and cand.get("has_c2dm")
@@ -885,6 +890,8 @@ def run_auto_comments_sweep(
                     and draft.get("c2dm_lint_ok")
                 )
                 c2dm_deferred = False
+                if manychat_yield and cfg["send_c2dm"] and cand.get("c2dm_eligible") and cand.get("has_c2dm"):
+                    log("info", f"Auto-Comments C2DM skipped for {author}: ManyChat managed (Brave auto-DM yielded to prevent duplicates)")
                 if wants_c2:
                     if did_pub:
                         sched = schedule_deferred_c2dm(_cur_aid(), author, str(cand.get("text") or ""))

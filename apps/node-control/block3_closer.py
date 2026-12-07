@@ -706,6 +706,12 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
     if not force and _is_page_dm_paused(pk):
         _AUTO_STATE["last_summary"] = f"Skipped {pk}: page DM paused"
         return {"ok": True, "skipped": True, "reason": f"Page '{pk}' DM is paused"}
+    mc_fn = getattr(pages_registry, "is_manychat_managed", None)
+    if callable(mc_fn) and mc_fn(pk):
+        reason = "ManyChat managed (Brave auto-DM yielded to prevent duplicates)"
+        _AUTO_STATE["last_summary"] = f"Skipped {pk}: {reason}"
+        log("info", f"Auto-Closer yielded on {pk}: {reason}")
+        return {"ok": True, "skipped": True, "reason": reason, "page_key": pk}
 
     if not force:
         br_open, br_info = pipeline_guardrails.is_channel_open("direct_dm")
@@ -919,6 +925,7 @@ def auto_closer_daemon_loop(on_event: Any = None) -> None:
                 active_pages = [
                     p for p in pages_registry.get_active_pages()
                     if not _is_page_dm_paused(str(p.get("page_key") or "sofia"))
+                    and not (callable(getattr(pages_registry, "is_manychat_managed", None)) and pages_registry.is_manychat_managed(str(p.get("page_key") or "sofia")))
                 ]
                 if not active_pages:
                     _AUTO_STATE["last_summary"] = "All active pages have DM paused"
@@ -1196,15 +1203,82 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
         "Leads", "Message settings", "To-dos", "Ad replies", "Notifications", "Settings", "Inbox",
         "Planner", "Insights", "Content", "Business Feed", "Home", "Help", "Saved replies",
         "Instant reply", "Away message", "Frequently asked questions", "Activity", "Labels",
+        "Outcomes", "Lead stage", "Order status", "About", "Facebook profile", "Manage labels",
+        "Suggested labels", "Notes", "New customer", "Keep track of important customer interactions.",
     }
+    sidebar_markers = {
+        "Outcomes", "Activity", "Lead stage", "Order status", "Labels",
+        "Notes", "About", "Facebook profile", "Manage labels",
+    }
+    excluded_input_labels = {
+        "search", "buscar", "add label", "agregar etiqueta", "add note", "agregar nota", "filter", "filtrar",
+    }
+    composer_action_labels = {
+        "send a like", "attach a file", "post a sticker", "insert saved reply",
+        "send", "enviar", "send message", "enviar un me gusta", "adjuntar un archivo",
+    }
+
+    has_right_sidebar = any(
+        (el.get("bounds") or [0])[0] >= 800
+        and (el.get("label") or "").replace("\u200b", "").strip() in sidebar_markers
+        for el in els
+        if el.get("bounds")
+    )
+    composer_anchor_ys = [
+        (el.get("bounds") or [0, 0])[1]
+        for el in els
+        if el.get("bounds")
+        and len(el.get("bounds") or []) >= 2
+        and (el.get("label") or "").replace("\u200b", "").strip().lower() in composer_action_labels
+    ]
+
+    best_input_key: tuple[int, int, int] | None = None
+    best_input_bounds: list[int] = []
+    for idx, el in enumerate(els):
+        if el.get("role") != "input" or el.get("resource_id") == "url_bar":
+            continue
+        lbl = (el.get("label") or "").replace("\u200b", "").strip()
+        low_lbl = lbl.lower()
+        bounds = el.get("bounds") or []
+        if low_lbl in excluded_input_labels or any(k in low_lbl for k in ("add label", "agregar etiqueta", "add note", "agregar nota")):
+            continue
+        if bounds and len(bounds) >= 2 and bounds[0] >= 800 and bounds[1] < 1400:
+            continue
+        if bounds and len(bounds) >= 4 and bounds[2] <= 440 and bounds[1] < 1400:
+            continue
+
+        score = 0
+        y_pos = 0
+        if bounds and len(bounds) >= 2:
+            y_pos = int(bounds[1])
+            if 420 <= bounds[0] < 800:
+                score += 50
+            if bounds[1] >= 1200:
+                score += 40
+            if bounds[1] >= 1800:
+                score += 10
+            if any(0 <= (ay - bounds[1]) <= 120 or abs(ay - bounds[1]) <= 120 for ay in composer_anchor_ys):
+                score += 60
+        if any(k in low_lbl for k in ("reply", "message", "responder", "mensaje")):
+            score += 35
+        elif low_lbl == "":
+            score += 10
+
+        cand_key = (score, y_pos, idx)
+        if best_input_key is None or cand_key > best_input_key:
+            best_input_key = cand_key
+            reply_ref = f"@{el.get('ref')}"
+            best_input_bounds = list(bounds) if bounds else []
+
+    composer_y = int(best_input_bounds[1]) if len(best_input_bounds) >= 2 and best_input_bounds[1] >= 400 else 2500
 
     for el in els:
         role = el.get("role", "")
-        lbl = (el.get("label") or "").strip()
+        lbl = (el.get("label") or "").replace("\u200b", "").strip()
         rid = el.get("resource_id", "")
         bounds = el.get("bounds") or []
         if role == "input" and rid != "url_bar":
-            reply_ref = f"@{el.get('ref')}"
+            continue
         elif role == "image" and lbl.startswith("Seen by "):
             who = lbl.replace("Seen by ", "", 1).split(" at ")[0].strip()
             if _actor_names_match(who, page_name):
@@ -1217,9 +1291,6 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             and len(lbl) >= 3
             and bounds
             and len(bounds) >= 2
-            and bounds[0] >= 410
-            and bounds[0] < 1050
-            and 150 <= bounds[1] < 440
             and lbl not in skip_labels
             and not lbl.startswith((
                 "Open the home page",
@@ -1231,8 +1302,31 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
                 "Meta symbol",
                 "See ",
             ))
+            and (
+                (
+                    bounds[0] >= 410
+                    and bounds[0] < 1050
+                    and (150 <= bounds[1] < 250 or (role == "heading" and 150 <= bounds[1] < 440))
+                )
+                or (
+                    has_right_sidebar
+                    and bounds[0] >= 800
+                    and bounds[1] <= 265
+                    and lbl not in sidebar_markers
+                )
+                or (
+                    role == "button"
+                    and 440 <= bounds[0] <= 475
+                    and 150 <= bounds[1] < composer_y
+                    and len(lbl) <= 60
+                    and (len(bounds) < 4 or bounds[2] <= 520 or bounds[1] < 440)
+                )
+            )
         ):
-            header_candidates.append(lbl)
+            if lbl not in header_candidates:
+                header_candidates.append(lbl)
+        elif has_right_sidebar and bounds and len(bounds) >= 1 and bounds[0] >= 800:
+            continue
         elif (role == "button" or (role == "text" and bounds and bounds[0] >= 170)) and lbl and len(lbl) >= 3:
             if role == "button" and bounds and len(bounds) >= 1 and (bounds[0] < 440 or bounds[0] >= 1050):
                 continue
@@ -1241,6 +1335,8 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
                     continue
                 if len(bounds) >= 4 and bounds[2] <= 440:
                     continue
+            if bounds and len(bounds) >= 2 and bounds[1] >= composer_y:
+                continue
             clean_lbl = lbl.replace("\u200b", "").strip()
             if (
                 not clean_lbl
@@ -1260,15 +1356,20 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
                 or clean_lbl.startswith("Respondiendo a un comentario")
                 or clean_lbl.lower() in ("view profile", "ver perfil", "messenger", "facebook", "instagram")
                 or (seen_buyer and _actor_names_match(clean_lbl, seen_buyer))
+                or any(_actor_names_match(clean_lbl, hc) for hc in header_candidates if len(hc.split()) >= 2)
                 or (bounds and bounds[1] < 225)
                 or (bounds and bounds[0] < 170)
                 or re.match(r"^See \d+ tabs?$", clean_lbl)
                 or re.match(r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{1,2}:\d{2}$", clean_lbl)
+                or re.match(r"^Today's date\b", clean_lbl, re.I)
             ):
                 continue
             low = clean_lbl.lower()
             center_x = ((bounds[0] + bounds[2]) / 2.0) if len(bounds) >= 4 else 0.0
-            is_right_aligned = len(bounds) >= 4 and (bounds[2] >= 900 or center_x >= 680)
+            is_right_aligned = (
+                (len(bounds) >= 4 and (bounds[2] >= 900 or center_x >= 680))
+                or (has_right_sidebar and bounds and 515 <= bounds[0] < 800)
+            )
             is_outgoing = is_right_aligned or any(
                 sig in low
                 for sig in ("linktw.in/", "linktwin.co/", "amazon us", "amazon ee. uu.", "rootation berberine", "la página sale en inglés")
@@ -1288,6 +1389,71 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
         "buyer_messages": buyer_messages,
         "reply_ref": reply_ref,
     }
+
+
+def _snapshot_is_truncated_right_pane(snap: dict[str, Any], active: dict[str, Any]) -> bool:
+    """True when Android TreeCompressor capped /snapshot (~160 refs) before rendering right-pane Messenger thread."""
+    els = snap.get("elements") or []
+    if len(els) < 152:
+        return False
+    return bool(
+        not active.get("reply_ref")
+        and not active.get("seen_buyer")
+        and not active.get("buyer_messages")
+    )
+
+
+def _search_inbox_for_buyer(snap: dict[str, Any], target_buyer: str) -> dict[str, Any]:
+    """Type target_buyer's first token into left-pane Search so even read threads collapse to 1 row (<160 refs)."""
+    buyer_q = (target_buyer or "").strip()
+    if not buyer_q:
+        return snap
+    els = snap.get("elements") or []
+    search_el = next(
+        (
+            el for el in els
+            if el.get("role") == "input"
+            and el.get("resource_id") != "url_bar"
+            and (el.get("label") or "").strip().lower() in ("search", "buscar")
+            and (el.get("bounds") or [])
+            and len(el.get("bounds") or []) >= 1
+            and (el.get("bounds") or [999])[0] < 440
+            and el.get("ref")
+        ),
+        None,
+    )
+    if not search_el:
+        return snap
+    first_tok = buyer_q.split()[0] if buyer_q.split() else buyer_q
+    query = first_tok[:18]
+    target_ref = f"@{str(search_el['ref']).lstrip('@')}"
+    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": target_ref}, timeout=8.0)
+    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "type", "target": target_ref, "value": query, "submit": True}, timeout=10.0)
+    time.sleep(2.0)
+    return _snap_brave(ensure_open=False)
+
+
+def _filter_inbox_for_right_pane(snap: dict[str, Any], target_buyer: str = "") -> dict[str, Any]:
+    """Collapse noisy left-pane thread list (Unread filter, then buyer Search) so right chat pane fits under 160 refs."""
+    els = snap.get("elements") or []
+    unread_btn = next(
+        (
+            el for el in els
+            if el.get("role") == "button"
+            and (el.get("label") or "").strip().lower() == "unread"
+            and el.get("ref")
+        ),
+        None,
+    )
+    if unread_btn:
+        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": f"@{str(unread_btn['ref']).lstrip('@')}"}, timeout=8.0)
+        time.sleep(2.0)
+        snap = _snap_brave(ensure_open=False)
+        els = snap.get("elements") or []
+
+    if len(els) >= 152 and (target_buyer or "").strip():
+        snap = _search_inbox_for_buyer(snap, target_buyer)
+    return snap
 
 
 def verify_header_lock(thread: dict[str, Any], expected_buyer: str, expected_preview: str = "") -> str:
@@ -1559,7 +1725,12 @@ def verify_dm_post_send(post_els: list[dict[str, Any]], clean_text: str, bio_lin
             continue
         lbl = (e.get("label") or "").replace("\u200b", "").strip()
         low = lbl.lower()
-        if low in ("search", "buscar"):
+        bounds = e.get("bounds") or []
+        if low in ("search", "buscar", "add label", "agregar etiqueta", "add note", "agregar nota", "filter", "filtrar"):
+            continue
+        if any(k in low for k in ("add label", "agregar etiqueta", "add note", "agregar nota")):
+            continue
+        if bounds and len(bounds) >= 2 and bounds[0] >= 800 and bounds[1] < 1400:
             continue
         has_non_url_input = True
         if _is_placeholder_input_label(lbl):
@@ -1580,14 +1751,396 @@ def verify_dm_post_send(post_els: list[dict[str, Any]], clean_text: str, bio_lin
     }
 
 
-def _lint_dm_with_bio(text: str) -> tuple[bool, list[str]]:
+def _lint_dm_with_bio(
+    text: str,
+    *,
+    allow_no_link: bool = False,
+    required_link: str = "",
+) -> tuple[bool, list[str]]:
+    if allow_no_link:
+        return block2_ai.lint_sofia_text(text, require_amazon=False, forbid_urls=True)
     ok, issues = block2_ai.lint_sofia_text(text, require_amazon=True, forbid_urls=False)
-    bio = _cur_dm_link()
+    bio = (required_link or "").strip() or _cur_dm_link()
     bio_slug = bio.lower().split("://", 1)[-1].rstrip("/")
     if bio_slug and bio_slug not in (text or "").lower():
         issues = list(issues) + [f"Missing required bio link ({bio})"]
         ok = False
     return ok, issues
+
+
+_NON_US_LATAM_TERMS = (
+    "republica dominicana",
+    "costa rica",
+    "el salvador",
+    "guadalajara",
+    "monterrey",
+    "cajamarca",
+    "guatemala",
+    "argentina",
+    "venezuela",
+    "nicaragua",
+    "guayaquil",
+    "colombia",
+    "medellin",
+    "honduras",
+    "paraguay",
+    "ecuador",
+    "bolivia",
+    "uruguay",
+    "bogota",
+    "panama",
+    "mexico",
+    "espana",
+    "madrid",
+    "quito",
+    "chile",
+    "cdmx",
+    "lima",
+    "peru",
+)
+_US_LOCATION_TERMS = (
+    "estados unidos",
+    "nueva york",
+    "new york",
+    "california",
+    "carolina",
+    "illinois",
+    "arizona",
+    "georgia",
+    "florida",
+    "chicago",
+    "nevada",
+    "texas",
+    "ee. uu.",
+    "ee.uu.",
+    "eeuu",
+    "u.s.",
+    "usa",
+)
+
+
+def _fold_text(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    stripped = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", stripped).strip().lower()
+
+
+def detect_non_us_latam(text: str) -> str:
+    """Detect explicit non-US Spanish countries/cities unless a US location is also mentioned."""
+    norm = _fold_text(text)
+    if not norm:
+        return ""
+    for us_term in _US_LOCATION_TERMS:
+        if "." in us_term:
+            if us_term in norm:
+                return ""
+        elif re.search(rf"\b{re.escape(us_term)}\b", norm):
+            return ""
+    for loc in _NON_US_LATAM_TERMS:
+        if re.search(rf"\b{re.escape(loc)}\b", norm):
+            return loc
+    return ""
+
+
+def _first_name(buyer_name: str) -> str:
+    raw = re.sub(r"[^A-Za-zÁÉÍÓÚÑáéíóúñüÜ\s'-]", " ", (buyer_name or "").strip())
+    parts = [p for p in raw.split() if len(p) >= 2]
+    if not parts:
+        return ""
+    tok = parts[0]
+    return tok if any(c.isupper() for c in tok) else tok.capitalize()
+
+
+def _classify_dm_intent(inbound_text: str) -> str:
+    if detect_non_us_latam(inbound_text):
+        return "non_us_latam"
+    norm = _fold_text(inbound_text)
+    if any(k in norm for k in (
+        "no tengo tarjeta", "sin tarjeta", "tarjeta", "efectivo", "cash", "gift card",
+        "walmart", "walgreens", "cvs", "7-eleven", "oxxo", "pago",
+    )):
+        return "no_card_cash"
+    if any(k in norm for k in (
+        "como se toma", "cuantas", "dosis", "horario", "cena", "comida",
+        "desayuno", "instrucciones", "ingredientes", "sin azucar", "azucar",
+    )):
+        return "dosage_how"
+    if any(k in norm for k in (
+        "donde compro", "link", "enlace", "quiero comprar", "ordenar", "pedir",
+        "mandame", "amazon", "vivo en", "estoy en",
+    )) or any(
+        (us_t in norm if "." in us_t else bool(re.search(rf"\b{re.escape(us_t)}\b", norm)))
+        for us_t in _US_LOCATION_TERMS
+    ):
+        return "usa_hot"
+    return "price_info"
+
+
+def draft_deterministic_fallback(
+    buyer_name: str,
+    inbound_text: str,
+    page_key: str = "sofia",
+    dm_link: str = "",
+    persona_voice: str = "",
+) -> dict[str, Any]:
+    """Build a compliant, persona-adapted Spanish DM when Pocket AI fails or buyer is outside US."""
+    pk = (page_key or "sofia").strip().lower()
+    if pk not in ("sofia", "carlos", "lupita"):
+        pk = "sofia"
+    fn = _first_name(buyer_name)
+    hi = f"Hola {fn}" if fn else "Hola"
+    link = (dm_link or _cur_dm_link() or BIO_LINK).strip()
+    intent = _classify_dm_intent(inbound_text)
+
+    templates: dict[str, dict[str, list[str]]] = {
+        "non_us_latam": {
+            "sofia": [
+                f"{hi}, qué alegría saludarte. Por ahora las gomitas Rootation Berberine Gummies solo se consiguen en Amazon dentro de EE. UU.; si tienes familia en EE. UU., con gusto te paso el enlace.",
+                f"{hi}, gracias por escribirme, amiga. Ahorita mismo solo están disponibles en Amazon dentro de Estados Unidos, pero si tienes familia en EE. UU., con gusto te paso el enlace.",
+                f"{hi}, un abrazo. De momento este suplemento solo se vende en Amazon EE. UU. y no hacemos envíos directos fuera del país; si tienes familia en EE. UU., con gusto te paso el enlace.",
+            ],
+            "carlos": [
+                f"{hi}, qué tal compa. Ahorita las Rootation Berberine Gummies solo salen por Amazon en Estados Unidos; si tienes familia en EE. UU., con gusto te paso el enlace.",
+                f"{hi}, gracias por preguntar. Por ahora solo están en Amazon dentro de EE. UU., pero si tienes familia en EE. UU., con gusto te paso el enlace para que las pidan allá.",
+                f"{hi}, saludos. Te cuento claro: por el momento solo se venden en Amazon EE. UU. Si tienes familia en EE. UU., con gusto te paso el enlace.",
+            ],
+            "lupita": [
+                f"{hi}, mi vida, gracias por escribirme. Ahorita estas gomitas solo se venden en Amazon dentro de Estados Unidos; si tienes familia en EE. UU., con gusto te paso el enlace.",
+                f"{hi}, corazón, te cuento con cariño: por ahora solo están en Amazon EE. UU. Si tienes familia en EE. UU., con gusto te paso el enlace para que te las pidan.",
+                f"{hi}, un abrazo grande. Por ahora Rootation Berberine Gummies solo se consigue en Amazon de EE. UU.; si tienes familia en EE. UU., con gusto te paso el enlace.",
+            ],
+        },
+        "no_card_cash": {
+            "sofia": [
+                f"{hi}, amiga, solo se venden en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte). Si no usas tarjeta, puedes pagar en efectivo comprando una Amazon Gift Card en Walmart, CVS o Walgreens: {link}",
+                f"{hi}, qué gusto ayudarte. Se piden únicamente en Amazon EE. UU. (frasco de 60 gomitas sin azúcar, 2 al día con tu comida principal). Con efectivo basta comprar una tarjeta regalo de Amazon en Walmart o 7-Eleven: {link}",
+                f"{hi}, claro que sí se puede sin tarjeta: compra una Amazon Gift Card en efectivo en Walmart, Walgreens o CVS, cárgala a tu cuenta de Amazon y pide tu frasco de 60 gomitas (2 al día con la comida fuerte): {link}",
+            ],
+            "carlos": [
+                f"{hi}, compa, no necesitas tarjeta. Compra una Amazon Gift Card en efectivo en Walmart, CVS, Walgreens o 7-Eleven y con eso pides las 60 gomitas sin azúcar en Amazon EE. UU. (2 al día con la comida fuerte): {link}",
+                f"{hi}, fácil: solo se venden en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con tu comida principal). En cualquier Walmart o Walgreens agarras una tarjeta de regalo de Amazon en cash y listo: {link}",
+                f"{hi}, te paso el tip directo: con efectivo compras una Amazon Gift Card en Walmart o CVS y ordenas en Amazon EE. UU. el frasco de 60 gomitas (2 al día con la comida fuerte): {link}",
+            ],
+            "lupita": [
+                f"{hi}, mija, sin tarjeta también se puede. Ve a Walmart, CVS o Walgreens, compras una tarjeta de regalo de Amazon en efectivo y ahí pides tu frasco de 60 gomitas sin azúcar (2 al día con la comida fuerte): {link}",
+                f"{hi}, corazón, en Amazon EE. UU. es donde se consiguen (60 gomitas sin azúcar de berberina y canela, 2 al día con la comida fuerte). Si manejas efectivo, agarras una Amazon Gift Card en Walmart o 7-Eleven y listo: {link}",
+                f"{hi}, claro que sí: solo están en Amazon EE. UU., pero con una Amazon Gift Card comprada en efectivo en Walmart o Walgreens las pides facilito (2 gomitas al día con la comida): {link}",
+            ],
+        },
+        "dosage_how": {
+            "sofia": [
+                f"{hi}, amiga, son 2 gomitas al día con tu comida principal; cada frasco trae 60 gomitas sin azúcar de berberina con canela (1 mes) para apoyar tu rutina diaria. Solo están en Amazon EE. UU.: {link}",
+                f"{hi}, se toman 2 gomitas al día junto con la comida fuerte. El frasco trae 60 gomitas sin azúcar de berberina con canela y se pide únicamente en Amazon EE. UU.: {link}",
+                f"{hi}, es súper práctico: 2 gomitas diarias con tu comida principal (frasco de 60 gomitas sin azúcar con berberina y canela, rinde 1 mes). Se venden solo en Amazon EE. UU.: {link}",
+            ],
+            "carlos": [
+                f"{hi}, compa, son 2 gomitas al día con la comida fuerte. El frasco trae 60 gomitas sin azúcar de berberina con canela (para todo el mes) y se consigue solo en Amazon EE. UU.: {link}",
+                f"{hi}, directo al grano: 2 gomitas diarias con tu comida principal. Trae 60 gomitas sin azúcar de berberina con canela y solo se vende en Amazon EE. UU.: {link}",
+                f"{hi}, bien sencillo: 2 gomitas al día con la comida más fuerte, frasco de 60 gomitas sin azúcar de berberina y canela para 30 días. Aquí está en Amazon EE. UU.: {link}",
+            ],
+            "lupita": [
+                f"{hi}, mi vida, te tomas 2 gomitas al día con tu comida fuerte y listo, nada de pastillas amargas. El frasco trae 60 gomitas sin azúcar de berberina y canela, solo en Amazon EE. UU.: {link}",
+                f"{hi}, corazón, son 2 gomitas diarias con la comida principal; rinde un mes completo (60 gomitas sin azúcar con berberina y canela). Se pide solo en Amazon EE. UU.: {link}",
+                f"{hi}, facilito: 2 gomitas al día con la comida fuerte, 60 gomitas sin azúcar de berberina con canela para tu rutina diaria. Solo en Amazon EE. UU.: {link}",
+            ],
+        },
+        "usa_hot": {
+            "sofia": [
+                f"{hi}, amiga, qué bueno que estás acá. Se piden directo en Amazon EE. UU. como Rootation Berberine Gummies (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte): {link}",
+                f"{hi}, aquí tienes el enlace oficial de Amazon EE. UU. para las 60 gomitas sin azúcar de berberina con canela (2 al día con tu comida principal): {link}",
+                f"{hi}, claro que sí, están disponibles solo en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte). Aquí puedes verlas: {link}",
+            ],
+            "carlos": [
+                f"{hi}, compa, aquí tienes el enlace directo de Amazon EE. UU. (salen como Rootation Berberine Gummies: 60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte): {link}",
+                f"{hi}, súper bien, solo se venden en Amazon EE. UU. y llegan rápido. Son 60 gomitas sin azúcar de berberina y canela (2 diarias con tu comida principal): {link}",
+                f"{hi}, te paso el link de Amazon EE. UU. para el frasco de 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte): {link}",
+            ],
+            "lupita": [
+                f"{hi}, corazón, qué gusto. Solo se consiguen en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte). Aquí tienes el enlace directo: {link}",
+                f"{hi}, mi vida, aquí te dejo el enlace oficial en Amazon EE. UU. para pedir las 60 gomitas sin azúcar de berberina con canela (2 al día con la comida principal): {link}",
+                f"{hi}, claro que sí, llegan directo por Amazon EE. UU. (60 gomitas sin azúcar con berberina y canela, 2 diarias con tu comida fuerte): {link}",
+            ],
+        },
+        "price_info": {
+            "sofia": [
+                f"{hi}, amiga, el frasco de 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte, rinde 1 mes) ronda entre $32 y $40 en Amazon EE. UU., según oferta del día. Aquí lo ves: {link}",
+                f"{hi}, con gusto te cuento: son 60 gomitas sin azúcar de berberina con canela (2 diarias con la comida principal) y se venden solo en Amazon EE. UU. (~$32-$40): {link}",
+                f"{hi}, gracias por preguntar. Vienen 60 gomitas sin azúcar de berberina y canela (2 al día con la comida fuerte) y solo se consiguen en Amazon EE. UU. Aquí puedes ver el precio actual: {link}",
+            ],
+            "carlos": [
+                f"{hi}, compa, el frasco trae 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte, 1 mes) y sale alrededor de $32-$40 solo en Amazon EE. UU.: {link}",
+                f"{hi}, te paso el dato claro: solo se venden en Amazon EE. UU. (60 gomitas sin azúcar de berberina y canela, 2 diarias con tu comida principal). Ahí ves el precio exacto del día: {link}",
+                f"{hi}, son 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte), disponibles únicamente en Amazon EE. UU. (~$32-$40): {link}",
+            ],
+            "lupita": [
+                f"{hi}, mi vida, el frasco trae 60 gomitas sin azúcar de berberina y canela (2 al día con la comida fuerte, para un mes) y en Amazon EE. UU. anda por $32-$40. Aquí ves el precio de hoy: {link}",
+                f"{hi}, corazón, solo se venden en Amazon EE. UU. y salen alrededor de $32-$40 por 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte): {link}",
+                f"{hi}, gracias por escribirme. Trae 60 gomitas sin azúcar de berberina con canela para tu rutina diaria (2 con la comida principal) y se piden solo en Amazon EE. UU.: {link}",
+            ],
+        },
+    }
+    variants = templates[intent][pk]
+    idx = sum(ord(ch) for ch in f"{buyer_name}:{inbound_text}") % len(variants)
+    text = variants[idx]
+    is_latam = intent == "non_us_latam"
+    if not is_latam:
+        text = fit_reply_within_limit(text, link, max_chars=410)
+    lint_ok, issues = _lint_dm_with_bio(text, allow_no_link=is_latam, required_link=link)
+    return {
+        "ok": lint_ok,
+        "intent": intent,
+        "draft_text": text,
+        "lint_ok": lint_ok,
+        "lint_issues": issues,
+        "is_non_us_latam": is_latam,
+        "draft_source": "deterministic_fallback",
+    }
+
+
+def _generate_dm_draft(
+    *,
+    buyer_name: str,
+    msgs: list[str],
+    page_messages: list[str],
+    page_name: str,
+    page_key: str,
+    dm_link: str,
+    voice: str,
+    memory_block: str,
+    steps: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Generate a compliant DM via Pocket AI with non-US LatAm guard and zero-stall deterministic fallback."""
+    latest_inbound = " ".join(msgs[-2:]) if msgs else ""
+    non_us_loc = detect_non_us_latam(latest_inbound)
+    if non_us_loc:
+        fb = draft_deterministic_fallback(
+            buyer_name,
+            latest_inbound,
+            page_key=page_key,
+            dm_link=dm_link,
+            persona_voice=voice,
+        )
+        steps.append({
+            "step": "latam_polite_close",
+            "status": "ok" if fb["lint_ok"] else "warn",
+            "detail": f"non_us={non_us_loc} len={len(fb['draft_text'])} lint_ok={fb['lint_ok']}",
+            "ts": time.time(),
+        })
+        return {
+            "draft_text": fb["draft_text"],
+            "lint_ok": fb["lint_ok"],
+            "lint_issues": fb["lint_issues"],
+            "ai_provider": "deterministic-latam-guard",
+            "ai_latency_ms": 0.0,
+            "draft_source": "deterministic_latam_close",
+            "fallback_reason": f"non_us_latam:{non_us_loc}",
+            "is_non_us_latam": True,
+            "non_us_location": non_us_loc,
+        }
+
+    buyer_block = "\n".join(f"- Buyer: {m}" for m in msgs[-5:]) or "- (new inquiry)"
+    page_block = "\n".join(f"- {page_name} already sent: {m}" for m in (page_messages or [])[-2:]) or "- (none)"
+    prompt = (
+        f"You are {page_name} ({voice}) answering a Messenger DM.\n"
+        f"{memory_block}\n\n"
+        f"What {page_name} already sent earlier (DO NOT repeat verbatim):\n{page_block}\n"
+        f"Latest burst of messages from the buyer (reply to ALL points in ONE unified warm message):\n{buyer_block}\n\n"
+        "STRICT RULES:\n"
+        "1. Reply in natural, friendly US Spanish (2-3 short sentences max, <= 340 chars). Follow the PERSONA PLAYBOOK and OWNER HANDLING PLAYBOOK above.\n"
+        "2. NEVER make medical claims AND NEVER write the words 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', 'insulina', 'metformina', 'ozempic', 'enfermedad', 'presión arterial', 'glucosa', 'prediabetes', or 'colesterol' (not even in negation). Frame positively as 'un suplemento diario sin azúcar de berberina con canela de Ceilán (2 gomitas con la cena) para apoyar tu rutina de bienestar'.\n"
+        "3. Clarify it is sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, listed in English as 'Rootation Berberine Gummies'; if they mention no credit card, clearly explain Amazon Gift Cards bought with cash at Walmart/Walgreens/CVS/7-Eleven) and we do NOT sell by phone.\n"
+        f"4. Include the official raw URL cleanly (NO Markdown, NO brackets, NO bold asterisks): {dm_link}\n"
+        "5. Output ONLY the exact plain-text message to send."
+    )
+
+    fallback_reason = ""
+    ai_provider = "pocket-station"
+    ai_latency_ms: float = 0.0
+    try:
+        ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 180}, timeout=32.0)
+        ai_latency_ms = float(ms or 0.0)
+        if not ai_ok or not isinstance(ai_data, dict) or not ai_data.get("ok"):
+            fallback_reason = f"Pocket AI failed (HTTP {code}): {ai_data}"
+            steps.append({"step": "pocket_ai_draft", "status": "warn", "detail": f"fallback: {fallback_reason[:160]}", "ts": time.time()})
+        else:
+            ai_provider = str(ai_data.get("provider", "pocket-station"))
+            ai_latency_ms = float(ai_data.get("latency_ms", ms) or 0.0)
+            draft = block2_ai.sanitize_plain_text(str(ai_data.get("text") or ""))
+            if not draft:
+                fallback_reason = "Pocket AI returned empty draft"
+                steps.append({"step": "pocket_ai_draft", "status": "warn", "detail": fallback_reason, "ts": time.time()})
+            else:
+                lint_ok, lint_issues = _lint_dm_with_bio(draft, required_link=dm_link)
+                steps.append({"step": "pocket_ai_draft", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
+                needs_fit = any(
+                    ("too long" in str(i).lower())
+                    or ("missing required bio link" in str(i).lower())
+                    or ("url" in str(i).lower())
+                    or ("amazon" in str(i).lower())
+                    for i in lint_issues
+                )
+                if not lint_ok and needs_fit:
+                    if any("too long" in str(i).lower() for i in lint_issues):
+                        short_prompt = (
+                            f"Shorten this Spanish Messenger reply to STRICTLY <= 320 characters total (2 short sentences). "
+                            f"Mention Amazon EE. UU. and keep the exact URL {dm_link} at the end, warm and compliant (NO medical claims/words). "
+                            f"Output ONLY the shortened plain-text message:\n\n{draft}"
+                        )
+                        try:
+                            r_ok, _, _, r_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": short_prompt, "max_tokens": 130}, timeout=20.0)
+                            if r_ok and isinstance(r_data, dict) and r_data.get("ok"):
+                                cand_short = block2_ai.sanitize_plain_text(str(r_data.get("text") or ""))
+                                if cand_short:
+                                    draft = cand_short
+                        except Exception:
+                            pass
+                    if "amazon" not in draft.lower():
+                        draft = f"{draft.rstrip(' .!')} — disponible solo en Amazon EE. UU.".strip()
+                    draft = fit_reply_within_limit(draft, dm_link, max_chars=410)
+                    lint_ok, lint_issues = _lint_dm_with_bio(draft, required_link=dm_link)
+                    steps.append({"step": "auto_fit_lint", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
+
+                if lint_ok:
+                    return {
+                        "draft_text": draft,
+                        "lint_ok": True,
+                        "lint_issues": lint_issues,
+                        "ai_provider": ai_provider,
+                        "ai_latency_ms": ai_latency_ms,
+                        "draft_source": "pocket_ai",
+                        "fallback_reason": "",
+                        "is_non_us_latam": False,
+                        "non_us_location": "",
+                    }
+                fallback_reason = f"Pocket AI lint failed: {'; '.join(lint_issues)}"
+    except Exception as e:
+        fallback_reason = f"Pocket AI exception: {str(e)[:180]}"
+        steps.append({"step": "pocket_ai_draft", "status": "warn", "detail": fallback_reason, "ts": time.time()})
+
+    fb = draft_deterministic_fallback(
+        buyer_name,
+        latest_inbound,
+        page_key=page_key,
+        dm_link=dm_link,
+        persona_voice=voice,
+    )
+    steps.append({
+        "step": "deterministic_fallback",
+        "status": "ok" if fb["lint_ok"] else "fault",
+        "detail": f"intent={fb['intent']} len={len(fb['draft_text'])} reason={fallback_reason[:120]}",
+        "ts": time.time(),
+    })
+    return {
+        "draft_text": fb["draft_text"],
+        "lint_ok": fb["lint_ok"],
+        "lint_issues": fb["lint_issues"],
+        "ai_provider": "deterministic-fallback",
+        "ai_latency_ms": ai_latency_ms,
+        "draft_source": "deterministic_fallback",
+        "fallback_reason": fallback_reason,
+        "is_non_us_latam": False,
+        "non_us_location": "",
+    }
 
 
 def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> dict[str, Any]:
@@ -1628,6 +2181,31 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
                     verified_aid = verify_asset_id(snap, aid)
 
                 active = parse_active_thread(snap, pname)
+                if _snapshot_is_truncated_right_pane(snap, active):
+                    snap = _filter_inbox_for_right_pane(snap, target_buyer=target_buyer)
+                    assert_brave_valid(snap)
+                    verified_aid = verify_asset_id(snap, aid)
+                    active = parse_active_thread(snap, pname)
+                    try:
+                        verify_header_lock(active, target_buyer, expected_preview=preview)
+                    except CloserSafetyAbort:
+                        threads2 = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
+                        match2 = next((t for t in threads2 if _actor_names_match(t["buyer"], target_buyer)), None)
+                        if not match2:
+                            snap = _search_inbox_for_buyer(snap, target_buyer)
+                            assert_brave_valid(snap)
+                            verified_aid = verify_asset_id(snap, aid)
+                            threads2 = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
+                            match2 = next((t for t in threads2 if _actor_names_match(t["buyer"], target_buyer)), None)
+                        if match2:
+                            preview = preview or match2["preview"]
+                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match2["ref"]}, timeout=8.0)
+                            time.sleep(2.0)
+                            snap = _snap_brave(ensure_open=False)
+                            assert_brave_valid(snap)
+                            verified_aid = verify_asset_id(snap, aid)
+                            active = parse_active_thread(snap, pname)
+
                 if not active["reply_ref"] and not active["buyer_messages"]:
                     _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "left"}, timeout=6.0)
                     time.sleep(0.9)
@@ -1693,68 +2271,20 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
         )
         memory_block = buyer_memory.format_memory_and_persona_for_prompt(locked_buyer)
 
-        buyer_block = "\n".join(f"- Buyer: {m}" for m in msgs[-5:]) or "- (new inquiry)"
-        page_block = "\n".join(f"- {pname} already sent: {m}" for m in (active["page_messages"] or [])[-2:]) or "- (none)"
-
-        prompt = (
-            f"You are {pname} ({voice}) answering a Messenger DM.\n"
-            f"{memory_block}\n\n"
-            f"What {pname} already sent earlier (DO NOT repeat verbatim):\n{page_block}\n"
-            f"Latest burst of messages from the buyer (reply to ALL points in ONE unified warm message):\n{buyer_block}\n\n"
-            "STRICT RULES:\n"
-            "1. Reply in natural, friendly US Spanish (2-3 short sentences max, <= 340 chars). Follow the PERSONA PLAYBOOK and OWNER HANDLING PLAYBOOK above.\n"
-            "2. NEVER make medical claims AND NEVER write the words 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', 'insulina', 'metformina', 'ozempic', 'enfermedad', 'presión arterial', 'glucosa', 'prediabetes', or 'colesterol' (not even in negation). Frame positively as 'un suplemento diario sin azúcar de berberina con canela de Ceilán (2 gomitas con la cena) para apoyar tu rutina de bienestar'.\n"
-            "3. Clarify it is sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, listed in English as 'Rootation Berberine Gummies'; if they mention no credit card, clearly explain Amazon Gift Cards bought with cash at Walmart/Walgreens/CVS/7-Eleven) and we do NOT sell by phone.\n"
-            f"4. Include the official raw URL cleanly (NO Markdown, NO brackets, NO bold asterisks): {dm_link}\n"
-            "5. Output ONLY the exact plain-text message to send."
+        gen = _generate_dm_draft(
+            buyer_name=locked_buyer,
+            msgs=msgs,
+            page_messages=active["page_messages"],
+            page_name=pname,
+            page_key=pk,
+            dm_link=dm_link,
+            voice=voice,
+            memory_block=memory_block,
+            steps=steps,
         )
-
-        ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 180}, timeout=32.0)
-        if not ai_ok or not isinstance(ai_data, dict) or not ai_data.get("ok"):
-            err_msg = f"Pocket AI failed (HTTP {code}): {ai_data}"
-            steps.append({"step": "pocket_ai_draft", "status": "fault", "detail": err_msg[:180], "ts": time.time()})
-            _ledger_record_attempt_only(
-                page_key=pk,
-                asset_id=verified_aid,
-                channel="direct_dm",
-                actor_name=locked_buyer,
-                inbound_text=preview or (msgs[-1] if msgs else ""),
-                outcome="failed",
-                reason=err_msg,
-                steps=steps,
-                total_ms=round((time.monotonic() - t0) * 1000, 1),
-            )
-            return {"ok": False, "error": err_msg}
-
-        draft = block2_ai.sanitize_plain_text(str(ai_data.get("text") or ""))
-        lint_ok, lint_issues = _lint_dm_with_bio(draft)
-        steps.append({"step": "pocket_ai_draft", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
-
-        # Auto-recover from >420-char AI drafts OR missing bio URL / 'Amazon' mention instead of dropping hot buyers!
-        needs_fit = any(
-            ("too long" in str(i).lower())
-            or ("missing required bio link" in str(i).lower())
-            or ("url" in str(i).lower())
-            or ("amazon" in str(i).lower())
-            for i in lint_issues
-        )
-        if not lint_ok and needs_fit:
-            if any("too long" in str(i).lower() for i in lint_issues):
-                short_prompt = (
-                    f"Shorten this Spanish Messenger reply to STRICTLY <= 320 characters total (2 short sentences). "
-                    f"Mention Amazon EE. UU. and keep the exact URL {dm_link} at the end, warm and compliant (NO medical claims/words). "
-                    f"Output ONLY the shortened plain-text message:\n\n{draft}"
-                )
-                r_ok, _, _, r_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": short_prompt, "max_tokens": 130}, timeout=20.0)
-                if r_ok and isinstance(r_data, dict) and r_data.get("ok"):
-                    cand_short = block2_ai.sanitize_plain_text(str(r_data.get("text") or ""))
-                    if cand_short:
-                        draft = cand_short
-            if "amazon" not in draft.lower():
-                draft = f"{draft.rstrip(' .!')} — disponible solo en Amazon EE. UU.".strip()
-            draft = fit_reply_within_limit(draft, dm_link, max_chars=410)
-            lint_ok, lint_issues = _lint_dm_with_bio(draft)
-            steps.append({"step": "auto_fit_lint", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
+        draft = str(gen["draft_text"])
+        lint_ok = bool(gen["lint_ok"])
+        lint_issues = list(gen["lint_issues"])
 
         rates = get_rate_stats("direct_dm", asset_id=verified_aid)
         _ledger_record_attempt_only(
@@ -1786,8 +2316,12 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             "draft_text": draft,
             "lint_ok": lint_ok,
             "lint_issues": lint_issues,
-            "ai_provider": ai_data.get("provider", "pocket-station"),
-            "ai_latency_ms": ai_data.get("latency_ms", ms),
+            "ai_provider": gen["ai_provider"],
+            "ai_latency_ms": gen["ai_latency_ms"],
+            "draft_source": gen["draft_source"],
+            "fallback_reason": gen["fallback_reason"],
+            "is_non_us_latam": bool(gen["is_non_us_latam"]),
+            "non_us_location": gen["non_us_location"],
             "rate_allowed": rates["allowed"],
             "rate_reason": rates["reason"],
             "sent": False,
@@ -1797,7 +2331,14 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
         return draft_packet
 
 
-def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | None = None) -> dict[str, Any]:
+def send_approved_dm(
+    buyer: str,
+    text: str,
+    page_key: str = "",
+    db_path: Path | None = None,
+    *,
+    allow_no_link: bool = False,
+) -> dict[str, Any]:
     target_buyer = (buyer or "").strip()
     if not target_buyer:
         return {"ok": False, "sent": False, "error": "Buyer name is required"}
@@ -1810,9 +2351,23 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
         cache = _get_closer_cache(pk)
 
         clean_text = block2_ai.sanitize_plain_text(text)
-        lint_ok, lint_issues = _lint_dm_with_bio(clean_text)
+        active_draft_pre = cache.get("active_draft")
+        is_latam_draft = bool(
+            allow_no_link
+            or (
+                active_draft_pre
+                and _actor_names_match(active_draft_pre.get("header_lock_buyer", ""), target_buyer)
+                and active_draft_pre.get("is_non_us_latam")
+            )
+            or (
+                not re.search(r"https?://|linktw\.in|linktwin\.co", clean_text, re.I)
+                and "familia en ee. uu." in clean_text.lower()
+            )
+        )
+        lint_ok, lint_issues = _lint_dm_with_bio(clean_text, allow_no_link=is_latam_draft)
         if not lint_ok:
             return {"ok": False, "sent": False, "error": "Compliance lint failed: " + "; ".join(lint_issues), "lint_issues": lint_issues}
+        effective_verify_link = "" if is_latam_draft else dm_link
 
         t0 = time.monotonic()
         steps: list[dict[str, Any]] = []
@@ -1875,7 +2430,29 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
                 assert_brave_valid(snap)
                 verified_aid = verify_asset_id(snap, aid)
                 active = parse_active_thread(snap, pname)
-                locked_buyer = verify_header_lock(active, target_buyer, expected_preview=cached_preview)
+                try:
+                    locked_buyer = verify_header_lock(active, target_buyer, expected_preview=cached_preview)
+                except CloserSafetyAbort:
+                    if _snapshot_is_truncated_right_pane(snap, active):
+                        snap = _filter_inbox_for_right_pane(snap, target_buyer=target_buyer)
+                        assert_brave_valid(snap)
+                        verified_aid = verify_asset_id(snap, aid)
+                        active = parse_active_thread(snap, pname)
+                        try:
+                            verify_header_lock(active, target_buyer, expected_preview=cached_preview)
+                        except CloserSafetyAbort:
+                            threads2 = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
+                            match2 = next((t for t in threads2 if _actor_names_match(t["buyer"], target_buyer)), None)
+                            if match2:
+                                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match2["ref"]}, timeout=8.0)
+                                time.sleep(2.0)
+                                snap = _snap_brave(ensure_open=False)
+                                assert_brave_valid(snap)
+                                verified_aid = verify_asset_id(snap, aid)
+                                active = parse_active_thread(snap, pname)
+                        locked_buyer = verify_header_lock(active, target_buyer, expected_preview=cached_preview)
+                    else:
+                        raise
                 _add_step("header_lock", "ok", f"Locked {locked_buyer}")
 
                 if not active["reply_ref"]:
@@ -1910,11 +2487,18 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
                     filled = False
                     first_word = clean_text.split()[0].lower() if clean_text.split() else ""
                     draft_prefix = clean_text[:16].strip().lower()
-                    bio_slug = dm_link.lower().split("://", 1)[-1].rstrip("/") if dm_link else ""
+                    bio_slug = effective_verify_link.lower().split("://", 1)[-1].rstrip("/") if effective_verify_link else ""
                     for el in elements:
                         lbl = (el.get("label") or "").replace("\u200b", "").strip()
                         low = lbl.lower()
+                        bounds = el.get("bounds") or []
                         if el.get("role") == "input" and el.get("resource_id") != "url_bar":
+                            if low in ("search", "buscar", "add label", "agregar etiqueta", "add note", "agregar nota", "filter", "filtrar"):
+                                continue
+                            if any(k in low for k in ("add label", "agregar etiqueta", "add note", "agregar nota")):
+                                continue
+                            if bounds and len(bounds) >= 2 and bounds[0] >= 800 and bounds[1] < 1400:
+                                continue
                             if not _is_placeholder_input_label(lbl):
                                 if (
                                     (draft_prefix and draft_prefix in low)
@@ -2000,7 +2584,7 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
                     last_post_snap = post_snap
                     assert_brave_valid(post_snap)
                     post_els = post_snap.get("elements") or []
-                    sent_ok, v_meta = verify_dm_post_send(post_els, clean_text, dm_link)
+                    sent_ok, v_meta = verify_dm_post_send(post_els, clean_text, effective_verify_link)
                     _add_step("post_send_poll", "ok" if sent_ok else "pending", f"poll={poll_idx + 1}/4 meta={v_meta}")
                     if sent_ok:
                         break

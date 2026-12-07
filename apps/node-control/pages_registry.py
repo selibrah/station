@@ -32,6 +32,7 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "dm_link": "https://linktw.in/lpsneg",
         "dm_paused": False,
         "comments_paused": False,
+        "manychat_managed": False,
         "language": "es-US",
         "audience": "US Hispanic Women 45+ (warm friend tone)",
         "mode": "exploit",
@@ -65,6 +66,7 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "dm_link": "https://linktwin.co/slgfhg",
         "dm_paused": False,
         "comments_paused": False,
+        "manychat_managed": False,
         "language": "es-US",
         "audience": "US Hispanic Men 45+ (Costco/Walmart receipt checker)",
         "mode": "exploit",
@@ -97,6 +99,7 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "dm_link": "https://linktwin.co/zrpgtq",
         "dm_paused": False,
         "comments_paused": False,
+        "manychat_managed": False,
         "language": "es-US",
         "audience": "Viral Crazy Lab — 67yo Unfiltered Abuelita (all wild formats -> graduate winners)",
         "mode": "crazy_lab",
@@ -195,6 +198,9 @@ def _backfill_page_v28(pg: dict[str, Any]) -> bool:
         changed = True
     if "comments_paused" not in pg or pg["comments_paused"] is None:
         pg["comments_paused"] = bool((dp or {}).get("comments_paused", False))
+        changed = True
+    if "manychat_managed" not in pg or pg["manychat_managed"] is None:
+        pg["manychat_managed"] = bool((dp or {}).get("manychat_managed", False))
         changed = True
     if "dm_link" not in pg or not str(pg.get("dm_link") or "").strip():
         pg["dm_link"] = str(
@@ -466,6 +472,8 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
         target["dm_paused"] = bool(updates["dm_paused"])
     if "comments_paused" in updates and updates["comments_paused"] is not None:
         target["comments_paused"] = bool(updates["comments_paused"])
+    if "manychat_managed" in updates and updates["manychat_managed"] is not None:
+        target["manychat_managed"] = bool(updates["manychat_managed"])
     if "persona_asset" in updates and str(updates["persona_asset"]).strip():
         target["persona_asset"] = str(updates["persona_asset"]).strip()[:80]
     if "mode" in updates and str(updates["mode"]) in ("exploit", "crazy_lab"):
@@ -558,6 +566,7 @@ def create_page(payload: dict[str, Any], pages_file: Path | None = None) -> dict
         "dm_link": dm_link,
         "dm_paused": bool(payload.get("dm_paused", False)),
         "comments_paused": bool(payload.get("comments_paused", False)),
+        "manychat_managed": bool(payload.get("manychat_managed", False)),
         "language": str(payload.get("language") or "es-US").strip()[:20] or "es-US",
         "audience": audience,
         "mode": mode,
@@ -621,6 +630,25 @@ def is_page_block_paused(
         return bool(pg.get("comments_paused", False))
     if blk == "both":
         return bool(pg.get("dm_paused", False)) and bool(pg.get("comments_paused", False))
+    return False
+
+
+def is_manychat_managed(
+    page_key_or_asset_id: str,
+    pages_file: Path | None = None,
+) -> bool:
+    """Return True if a page is configured as ManyChat-managed (auto-DM/C2DM yield)."""
+    key = (page_key_or_asset_id or "").strip().lower()
+    if not key:
+        return False
+    pages = load_pages(pages_file)
+    for pg in pages:
+        if not isinstance(pg, dict):
+            continue
+        pk = str(pg.get("page_key") or "").strip().lower()
+        aid = str(pg.get("asset_id") or "").strip().lower()
+        if key == pk or (aid and key == aid):
+            return bool(pg.get("manychat_managed", False))
     return False
 
 

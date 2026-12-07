@@ -386,11 +386,11 @@ async function generateViaCookies(prompt, system = "", images = []) {
       const msg = String(err?.message || err || "");
       const isTimeoutOrRateLimit =
         err?.name === "TimeoutError" ||
-        /aborted due to timeout|error code 1155|too many requests/i.test(msg);
+        /aborted due to timeout|error code 1155|error code 1211|too many requests/i.test(msg);
       if (!isTimeoutOrRateLimit) {
         cachedSession = null;
       } else {
-        // Never tight-loop retry a 28s timeout or 1155 rate-limit!
+        // Never tight-loop retry a 28s timeout or 1155/1211 rate-limit!
         break;
       }
     }
