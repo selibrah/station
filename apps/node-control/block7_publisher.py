@@ -692,10 +692,15 @@ def _find_ref(els: list[dict[str, Any]], *, role: str | None = None, exact: str 
 
 
 def _pick_staged_video_android(els: list[dict[str, Any]], staged: Path) -> None:
-    """Tap 'Add video' and deterministically pick exact staged MP4 in Android chooser/photopicker/documentsui."""
-    add_ref = _find_ref(els, role="button", exact="Add video") or _find_ref(els, contains="Add video")
+    """Tap 'Add video' / 'Upload video' and deterministically pick exact staged MP4 in Android chooser/photopicker/documentsui."""
+    add_ref = (
+        _find_ref(els, role="button", exact="Add video")
+        or _find_ref(els, role="button", contains="Upload video")
+        or _find_ref(els, contains="Add video")
+        or _find_ref(els, contains="Upload video")
+    )
     if not add_ref:
-        raise RuntimeError("Could not find 'Add video' button")
+        raise RuntimeError("Could not find 'Add video' / 'Upload video' button")
     _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": add_ref}, timeout=10.0)
     time.sleep(2.5)
 
@@ -874,31 +879,24 @@ def start_publish_job(
             with block3_closer._BRAVE_LOCK:
                 if not node_platform.IS_PC and mode != "draft_only":
                     # Android Live Reels Publish via proven https://www.facebook.com/reels/create/
-                    def _open_fb_reels_create() -> dict[str, Any]:
-                        _http_json(
-                            "POST",
-                            f"{PHONE_STATION_URL}/act",
-                            {"action": "open_app", "package": BRAVE_PKG, "url": "https://www.facebook.com/reels/create/"},
-                            timeout=10.0,
+                    # Step 0: STRICT PAGE-LOCK via profile.php?id=<target_page_id> (since /reels/create/ modal hides active Page name)
+                    def _is_acting_as_page(elements: list[dict[str, Any]], page_name: str) -> bool:
+                        lbls = [(e.get("label") or "").strip().lower() for e in elements]
+                        has_name = any(page_name.lower() in l for l in lbls)
+                        has_manage = any(
+                            k in l
+                            for l in lbls
+                            for k in ("manage page", "edit profile", "business dashboard", "share a thought")
                         )
-                        deadline = time.time() + 10.0
-                        cur_snap = _snap()
-                        while time.time() < deadline:
-                            cur_els = cur_snap.get("elements") or []
-                            if _find_ref(cur_els, role="button", exact="Add video") or _find_ref(cur_els, contains="Add video"):
-                                return cur_snap
-                            time.sleep(1.5)
-                            cur_snap = _snap()
-                        return cur_snap
+                        has_switch = bool(
+                            _find_ref(elements, role="button", exact="Switch")
+                            or _find_ref(elements, role="button", exact="Switch Now")
+                        )
+                        return has_name and has_manage and not has_switch
 
-                    _PUB_JOB["stage"] = f"Opening facebook.com/reels/create/ for {target_page_name}..."
-                    snap = _open_fb_reels_create()
-                    block3_closer.assert_brave_valid(snap)
-                    els = snap.get("elements") or []
-
-                    has_page = any(target_page_name.lower() in (e.get("label") or "").lower() for e in els)
-                    if not has_page and target_page_id:
-                        _PUB_JOB["stage"] = f"Switching Facebook profile to {target_page_name}..."
+                    page_locked = False
+                    if target_page_id:
+                        _PUB_JOB["stage"] = f"Verifying Facebook Page-Lock for {target_page_name}..."
                         _http_json(
                             "POST",
                             f"{PHONE_STATION_URL}/act",
@@ -909,24 +907,68 @@ def start_publish_job(
                         sw_snap = _snap()
                         block3_closer.assert_brave_valid(sw_snap)
                         sw_els = sw_snap.get("elements") or []
-                        sw_ref = _find_ref(sw_els, role="button", exact="Switch") or _find_ref(sw_els, contains="Switch")
-                        if sw_ref:
-                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": sw_ref}, timeout=10.0)
-                            time.sleep(2.0)
-                            conf_snap = _snap()
-                            conf_els = conf_snap.get("elements") or []
-                            conf_ref = _find_ref(conf_els, role="button", exact="Switch") or _find_ref(conf_els, role="button", contains="Switch")
-                            if conf_ref:
-                                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": conf_ref}, timeout=10.0)
-                            time.sleep(5.0)
-                        snap = _open_fb_reels_create()
-                        block3_closer.assert_brave_valid(snap)
-                        els = snap.get("elements") or []
-                        has_page = any(target_page_name.lower() in (e.get("label") or "").lower() for e in els)
+                        if not _is_acting_as_page(sw_els, target_page_name):
+                            _PUB_JOB["stage"] = f"Switching Facebook profile to {target_page_name}..."
+                            sw_ref = (
+                                _find_ref(sw_els, role="button", exact="Switch")
+                                or _find_ref(sw_els, role="button", exact="Switch Now")
+                                or _find_ref(sw_els, role="button", contains="Switch")
+                            )
+                            if sw_ref:
+                                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": sw_ref}, timeout=10.0)
+                                time.sleep(2.5)
+                                conf_snap = _snap()
+                                conf_els = conf_snap.get("elements") or []
+                                conf_ref = (
+                                    _find_ref(conf_els, role="button", exact="Switch")
+                                    or _find_ref(conf_els, role="button", exact="Switch Now")
+                                    or _find_ref(conf_els, role="button", contains="Switch")
+                                )
+                                if conf_ref:
+                                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": conf_ref}, timeout=10.0)
+                                time.sleep(5.0)
+                                _http_json(
+                                    "POST",
+                                    f"{PHONE_STATION_URL}/act",
+                                    {"action": "open_app", "package": BRAVE_PKG, "url": f"https://www.facebook.com/profile.php?id={target_page_id}"},
+                                    timeout=10.0,
+                                )
+                                time.sleep(4.5)
+                                sw_snap = _snap()
+                                block3_closer.assert_brave_valid(sw_snap)
+                                sw_els = sw_snap.get("elements") or []
+                        page_locked = _is_acting_as_page(sw_els, target_page_name)
 
+                    def _open_fb_reels_create() -> dict[str, Any]:
+                        _http_json(
+                            "POST",
+                            f"{PHONE_STATION_URL}/act",
+                            {"action": "open_app", "package": BRAVE_PKG, "url": "https://www.facebook.com/reels/create/"},
+                            timeout=10.0,
+                        )
+                        deadline = time.time() + 12.0
+                        cur_snap = _snap()
+                        while time.time() < deadline:
+                            cur_els = cur_snap.get("elements") or []
+                            if (
+                                _find_ref(cur_els, role="button", exact="Add video")
+                                or _find_ref(cur_els, contains="Add video")
+                                or _find_ref(cur_els, contains="Upload video")
+                            ):
+                                return cur_snap
+                            time.sleep(1.5)
+                            cur_snap = _snap()
+                        return cur_snap
+
+                    _PUB_JOB["stage"] = f"Opening facebook.com/reels/create/ for {target_page_name}..."
+                    snap = _open_fb_reels_create()
+                    block3_closer.assert_brave_valid(snap)
+                    els = snap.get("elements") or []
+
+                    has_page = page_locked or any(target_page_name.lower() in (e.get("label") or "").lower() for e in els)
                     if not has_page:
                         raise block3_closer.CloserSafetyAbort(
-                            f"PAGE-LOCK ABORT: '{target_page_name}' not confirmed on facebook.com/reels/create/"
+                            f"PAGE-LOCK ABORT: '{target_page_name}' not confirmed active before facebook.com/reels/create/"
                         )
 
                     _PUB_JOB["stage"] = "Opening Android video picker & selecting staged Reel..."
@@ -934,19 +976,40 @@ def start_publish_job(
 
                     _PUB_JOB["stage"] = "Waiting 8s for Reel preview & upload..."
                     time.sleep(8.0)
+
+                    def _find_caption_ref(elements: list[dict[str, Any]]) -> str | None:
+                        return next(
+                            (
+                                f"@{e['ref']}"
+                                for e in elements
+                                if e.get("role") == "input"
+                                and e.get("resource_id") != "url_bar"
+                                and "search" not in (e.get("label") or "").lower()
+                            ),
+                            None,
+                        )
+
                     cap_snap = _snap()
                     block3_closer.assert_brave_valid(cap_snap)
                     cap_els = cap_snap.get("elements") or []
-                    cap_ref = next(
-                        (
-                            f"@{e['ref']}"
-                            for e in cap_els
-                            if e.get("role") == "input"
-                            and e.get("resource_id") != "url_bar"
-                            and "search" not in (e.get("label") or "").lower()
-                        ),
-                        None,
-                    )
+                    cap_ref = _find_caption_ref(cap_els)
+
+                    # Handle multi-step Create Reel flow (Upload -> Next [Trim/Edit] -> Next [Caption & Post])
+                    for _step in range(3):
+                        if cap_ref:
+                            break
+                        step_nxt = _find_ref(cap_els, role="button", exact="Next") or _find_ref(cap_els, role="button", contains="Next")
+                        if not step_nxt:
+                            time.sleep(2.5)
+                        else:
+                            _PUB_JOB["stage"] = f"Advancing Reels composer step {_step + 1} to caption screen..."
+                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": step_nxt}, timeout=10.0)
+                            time.sleep(3.5)
+                        cap_snap = _snap()
+                        block3_closer.assert_brave_valid(cap_snap)
+                        cap_els = cap_snap.get("elements") or []
+                        cap_ref = _find_caption_ref(cap_els)
+
                     if not cap_ref:
                         raise RuntimeError(
                             "FAIL-CLOSED: Caption input not found on facebook.com/reels/create/ — refusing to publish without #ad caption"
@@ -961,28 +1024,33 @@ def start_publish_job(
                     )
                     if not t_res[0] or (isinstance(t_res[3], dict) and t_res[3].get("ok") is False):
                         raise RuntimeError(f"Failed typing caption on reels/create: {t_res[3]}")
-                    time.sleep(1.0)
+                    time.sleep(1.2)
 
-                    _PUB_JOB["stage"] = "Clicking Next on facebook.com/reels/create/..."
-                    n_snap = _snap()
-                    nxt_ref = _find_ref(n_snap.get("elements") or [], role="button", exact="Next") or _find_ref(n_snap.get("elements") or [], contains="Next")
-                    if not nxt_ref:
-                        raise RuntimeError("Could not find 'Next' button on facebook.com/reels/create/")
-                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": nxt_ref}, timeout=10.0)
-                    time.sleep(4.0)
+                    def _find_publish_ref(elements: list[dict[str, Any]]) -> str | None:
+                        return (
+                            _find_ref(elements, role="button", exact="Publish")
+                            or _find_ref(elements, role="button", exact="Post")
+                            or _find_ref(elements, role="button", exact="Share reel")
+                            or _find_ref(elements, role="button", exact="Share now")
+                            or _find_ref(elements, role="button", exact="Share")
+                        )
 
-                    _PUB_JOB["stage"] = "Publishing Reel on Facebook..."
                     p_snap = _snap()
                     p_els = p_snap.get("elements") or []
-                    pub_ref = (
-                        _find_ref(p_els, role="button", exact="Publish")
-                        or _find_ref(p_els, role="button", exact="Post")
-                        or _find_ref(p_els, role="button", exact="Share")
-                        or _find_ref(p_els, role="button", exact="Share reel")
-                        or _find_ref(p_els, role="button", exact="Share now")
-                    )
+                    pub_ref = _find_publish_ref(p_els)
+                    if not pub_ref:
+                        _PUB_JOB["stage"] = "Clicking Next on facebook.com/reels/create/..."
+                        nxt_ref = _find_ref(p_els, role="button", exact="Next") or _find_ref(p_els, role="button", contains="Next")
+                        if nxt_ref:
+                            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": nxt_ref}, timeout=10.0)
+                            time.sleep(4.0)
+                            p_snap = _snap()
+                            p_els = p_snap.get("elements") or []
+                            pub_ref = _find_publish_ref(p_els)
                     if not pub_ref:
                         raise RuntimeError("Could not find 'Publish'/'Post'/'Share' button on facebook.com/reels/create/")
+
+                    _PUB_JOB["stage"] = "Publishing Reel on Facebook..."
                     _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": pub_ref}, timeout=10.0)
                     time.sleep(8.0)
 
