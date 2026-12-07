@@ -2718,6 +2718,145 @@
   }
 
   let b3FunnelActiveBucket = '';
+  let b3FunnelListCollapsed = false;
+
+  const B3_CLOSER_CHIPS = {
+    gomitas: 'Son 2 gomitas sin azúcar con la cena como parte de tu rutina diaria de bienestar.',
+    giftcard: 'Si no usas tarjeta, puedes pedirlas con una Gift Card de Amazon comprada en efectivo en Walmart, CVS o Walgreens.',
+    amazon: 'Se vende únicamente en Amazon EE. UU. (~$32–$40 por 60 gomitas, aparece como Rootation Berberine Gummies).',
+  };
+
+  function detectB3BuyerIntents(lead) {
+    if (!lead || typeof lead !== 'object') return [];
+    const txt = [lead.preview, lead.last_message, lead.reason, lead.persona_badge, lead.vip_alert]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    const intents = [];
+    if (lead.vip_alert || /\b(vip|mayoreo|mayorista|distribui|reembolso|queja|estafa)\b/i.test(txt)) {
+      intents.push({ label: 'VIP', tone: 'fault' });
+    }
+    if (/\b(sin tarjeta|no tengo tarjeta|efectivo|cash|gift\s*card|tarjeta|d[eé]bito|pago|pagar)\b/i.test(txt)) {
+      intents.push({ label: 'Sin Tarjeta', tone: 'warn' });
+    }
+    if (/\b(precio|cuesta|cu[aá]nto|vale|costo|d[oó]lar|\$)\b/i.test(txt)) {
+      intents.push({ label: 'Precio', tone: 'accent' });
+    }
+    if (/\b(link|enlace|amazon|d[oó]nde|c[oó]mo compro|como compro|pedir|comprar|tienda|p[aá]gina)\b/i.test(txt)) {
+      intents.push({ label: 'Link', tone: 'ok' });
+    }
+    if (/(\?|ingredient|gomitas?|sirve|funciona|tomo|toma|c[oó]mo se|ingl[eé]s|espa[nñ]ol|env[ií]o|ayuda|duda)/i.test(txt)) {
+      intents.push({ label: 'Duda', tone: 'neutral' });
+    }
+    return intents.slice(0, 3);
+  }
+
+  function renderB3IntentPills(lead) {
+    const intents = detectB3BuyerIntents(lead);
+    if (!intents.length) return null;
+    return safeEl(
+      'div',
+      { className: 'b3-intent-strip' },
+      ...intents.map((it) => safeEl('span', { className: `b3-intent-pill is-${it.tone}`, textContent: it.label }))
+    );
+  }
+
+  function renderB3ScoreMeter(score, tier) {
+    const num = Math.max(0, Math.min(100, Math.round(Number(score || 0))));
+    const tone = tier === 'hot' ? 'is-hot' : tier === 'replied' ? 'is-replied' : 'is-warm';
+    return safeEl(
+      'div',
+      { className: 'b3-score-meter', title: `Lead score ${num}/100` },
+      safeEl('div', { className: `b3-score-fill ${tone}`, style: { width: `${Math.max(6, num)}%` } })
+    );
+  }
+
+  function renderB3ChatBubbles(container, draft) {
+    if (!container) return;
+    container.classList.add('b3-chat-thread');
+    container.replaceChildren();
+    const buyerName = draft?.header_lock_buyer || 'Buyer';
+    const pageShort = engAccountShort(draft?.page_key || getEngPageKey('b3') || 'sofia');
+    const pageMsgs = Array.isArray(draft?.page_messages) ? draft.page_messages.filter(Boolean).slice(-3) : [];
+    const buyerMsgs = Array.isArray(draft?.buyer_messages) ? draft.buyer_messages.filter(Boolean).slice(-5) : [];
+
+    if (!pageMsgs.length && !buyerMsgs.length) {
+      container.appendChild(safeEl('div', { className: 'b3-chat-empty', textContent: 'No message preview captured yet.' }));
+      return;
+    }
+
+    for (const msg of pageMsgs) {
+      container.appendChild(
+        safeEl(
+          'div',
+          { className: 'b3-chat-row is-page' },
+          safeEl(
+            'div',
+            { className: 'b3-chat-bubble is-page' },
+            safeEl('span', { className: 'b3-chat-sender', textContent: `${pageShort} ` }),
+            safeEl('span', { className: 'b3-chat-text', textContent: String(msg) })
+          )
+        )
+      );
+    }
+    for (const msg of buyerMsgs) {
+      container.appendChild(
+        safeEl(
+          'div',
+          { className: 'b3-chat-row is-buyer' },
+          safeEl(
+            'div',
+            { className: 'b3-chat-bubble is-buyer' },
+            safeEl('span', { className: 'b3-chat-sender', textContent: `${buyerName} ` }),
+            safeEl('span', { className: 'b3-chat-text', textContent: String(msg) })
+          )
+        )
+      );
+    }
+  }
+
+  function updateB3DraftCharCounter(textareaId, counterId) {
+    const ta = document.getElementById(textareaId);
+    const out = document.getElementById(counterId);
+    if (!ta || !out) return;
+    const len = (ta.value || '').length;
+    out.textContent = len > 410 ? `${len} / 340 ideal · 410 max (over)` : `${len} / 340 ideal · 410 max`;
+    out.classList.remove('is-ok', 'is-warn', 'is-fault');
+    if (len > 410) out.classList.add('is-fault');
+    else if (len > 340) out.classList.add('is-warn');
+    else if (len > 0) out.classList.add('is-ok');
+  }
+
+  function syncAllB3DraftCounters() {
+    updateB3DraftCharCounter('b3-peek-draft-text', 'b3-peek-draft-count');
+    updateB3DraftCharCounter('b3-ctrl-draft-text', 'b3-ctrl-draft-count');
+  }
+
+  function appendB3CloserChip(chipKey, targetId) {
+    const ta = document.getElementById(targetId);
+    if (!ta) return;
+    let phrase = '';
+    if (chipKey === 'link') {
+      const dmLink = String(latestBlock3?.active_draft?.dm_link || latestBlock3?.dm_link || '').trim();
+      if (!dmLink) {
+        notify('Active page DM link not loaded yet — scan or refresh first');
+        return;
+      }
+      if ((ta.value || '').includes(dmLink)) {
+        notify('Active page link is already in this draft');
+        return;
+      }
+      phrase = `Aquí tienes el enlace directo en Amazon EE. UU.: ${dmLink}`;
+    } else {
+      phrase = B3_CLOSER_CHIPS[chipKey] || '';
+    }
+    if (!phrase) return;
+    const cur = (ta.value || '').trimEnd();
+    ta.value = cur ? `${cur} ${phrase}` : phrase;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    syncAllB3DraftCounters();
+    ta.focus();
+  }
 
   function renderBlock3(b3) {
     latestBlock3 = b3;
@@ -2784,53 +2923,48 @@
       vipBanner.hidden = true;
     }
 
-    // Easy Peek Hot Buyers Mini-List (with Persona + City + Returning badges)
+    // Easy Peek Hot Buyers Mini-List (with Persona + City + Intent pills + Score bar)
     const hotPanel = document.getElementById('b3-peek-hot-panel');
     const hotList = document.getElementById('b3-peek-hot-list');
     if (pending.length) {
       hotPanel.hidden = false;
       document.getElementById('b3-peek-hot-count').textContent = `${hot.length} hot · ${pending.length} waiting`;
-      hotList.innerHTML = '';
+      hotList.replaceChildren();
       for (const ld of pending.slice(0, 6)) {
-        const card = document.createElement('div');
-        card.className = 'hot-lead-card';
         const lvl = ld.tier === 'hot' ? 'warn' : 'ok';
-        card.innerHTML = `
-          <div class="hot-lead-top">
-            <strong class="svc-name"></strong>
-            <span class="state-chip ${lvl}"></span>
-          </div>
-          <div class="hot-lead-badges"></div>
-          <p class="hot-lead-msg"></p>
-          <button type="button" class="btn btn-sm btn-primary" data-b3-draft="1">Draft $0 reply</button>
-        `;
-        card.querySelector('.svc-name').textContent = ld.buyer;
-        card.querySelector('.state-chip').textContent = `${ld.tier.toUpperCase()} ${ld.score}`;
-        const bRow = card.querySelector('.hot-lead-badges');
-        if (ld.persona_badge) {
-          const sp = document.createElement('span');
-          sp.className = 'state-chip ok';
-          sp.textContent = ld.persona_badge;
-          bRow.appendChild(sp);
-        }
-        if (ld.city_state) {
-          const sp = document.createElement('span');
-          sp.className = 'state-chip';
-          sp.textContent = ld.city_state;
-          bRow.appendChild(sp);
-        }
-        if (ld.human_muted) {
-          const sp = document.createElement('span');
-          sp.className = 'state-chip warn';
-          sp.textContent = 'Human Muted';
-          bRow.appendChild(sp);
-        }
-        card.querySelector('.hot-lead-msg').textContent = `"${ld.preview}"`;
+        const bRow = safeEl('div', { className: 'hot-lead-badges' });
+        if (ld.persona_badge) bRow.appendChild(safeEl('span', { className: 'state-chip ok', textContent: ld.persona_badge }));
+        if (ld.city_state) bRow.appendChild(safeEl('span', { className: 'state-chip', textContent: ld.city_state }));
+        if (ld.human_muted) bRow.appendChild(safeEl('span', { className: 'state-chip warn', textContent: 'Human Muted' }));
+        const intentStrip = renderB3IntentPills(ld);
+        const msgEl = safeEl('p', { className: 'hot-lead-msg', textContent: `"${ld.preview || ''}"` });
         const b3HotTr = renderTranslateBar(ld.preview);
-        if (b3HotTr) card.querySelector('.hot-lead-msg').insertAdjacentElement('afterend', b3HotTr);
-        const btn = card.querySelector('button');
-        btn.dataset.buyer = ld.buyer;
-        btn.dataset.preview = ld.preview;
+        const draftBtn = safeEl('button', {
+          type: 'button',
+          className: 'btn btn-sm btn-primary',
+          dataset: { b3Draft: '1', buyer: ld.buyer, preview: ld.preview || '' },
+          textContent: 'Draft $0 reply',
+        });
+        const card = safeEl(
+          'div',
+          { className: 'hot-lead-card' },
+          safeEl(
+            'div',
+            { className: 'hot-lead-top' },
+            safeEl('strong', { className: 'svc-name', textContent: ld.buyer }),
+            safeEl(
+              'div',
+              { className: 'b3-score-stack' },
+              safeEl('span', { className: `state-chip ${lvl}`, textContent: `${String(ld.tier || '').toUpperCase()} ${ld.score}` }),
+              renderB3ScoreMeter(ld.score, ld.tier)
+            )
+          ),
+          bRow,
+          intentStrip,
+          msgEl,
+          b3HotTr,
+          draftBtn
+        );
         hotList.appendChild(card);
       }
     } else {
@@ -2870,7 +3004,9 @@
       const pLint = document.getElementById('b3-peek-draft-lint');
       pLint.textContent = d.lint_ok ? 'Compliance PASS' : 'Needs edit';
       pLint.className = `state-chip ${d.lint_ok ? 'ok' : 'warn'}`;
-      document.getElementById('b3-peek-draft-quote').textContent = (d.buyer_messages || []).map((m) => `Buyer: ${m}`).join('\n');
+      renderB3ChatBubbles(document.getElementById('b3-peek-draft-quote'), d);
+      const pLabel = document.querySelector('label[for="b3-peek-draft-text"]');
+      if (pLabel) pLabel.textContent = `${engAccountShort(d.page_key || 'sofia')}'s reply (editable before sending)`;
       const pTxt = document.getElementById('b3-peek-draft-text');
       if (pTxt.dataset.buyer !== d.header_lock_buyer || !pTxt.value) {
         pTxt.value = d.draft_text;
@@ -2907,12 +3043,13 @@
         memStrip.hidden = true;
       }
 
-      document.getElementById('b3-ctrl-draft-msgs').textContent = (d.buyer_messages || []).map((m) => `Buyer: ${m}`).join('\n');
+      renderB3ChatBubbles(document.getElementById('b3-ctrl-draft-msgs'), d);
       const cTxt = document.getElementById('b3-ctrl-draft-text');
       if (cTxt.dataset.buyer !== d.header_lock_buyer || !cTxt.value) {
         cTxt.value = d.draft_text;
         cTxt.dataset.buyer = d.header_lock_buyer;
       }
+      syncAllB3DraftCounters();
       const issUl = document.getElementById('b3-ctrl-draft-issues');
       if (d.lint_issues && d.lint_issues.length) {
         issUl.hidden = false;
@@ -2994,7 +3131,21 @@
         },
       ];
 
-      container.innerHTML = '';
+      const totalBuyers = Math.max(0, Number(c.total || 0));
+      const activeItems = Array.isArray(buckets[b3FunnelActiveBucket]) ? buckets[b3FunnelActiveBucket] : [];
+
+      container.replaceChildren();
+      const collapseBtn = safeEl('button', {
+        type: 'button',
+        className: 'btn btn-sm b3-funnel-collapse-btn',
+        'aria-expanded': String(!b3FunnelListCollapsed),
+        textContent: b3FunnelListCollapsed ? `Show list (${activeItems.length})` : `Hide list (${activeItems.length})`,
+      });
+      collapseBtn.addEventListener('click', () => {
+        b3FunnelListCollapsed = !b3FunnelListCollapsed;
+        renderBlock3Funnel(b3);
+      });
+
       const head = safeEl(
         'div',
         { className: 'panel-head b3-funnel-head' },
@@ -3004,19 +3155,26 @@
           safeEl('h2', { textContent: 'DM Sales Funnel & Recovery Radar' }),
           safeEl('span', {
             className: 'panel-sub',
-            textContent: `${c.total || 0} tracked buyers (${(funnel.scope_page_key || pageScope || 'all').toUpperCase()}) · Tap any stage to inspect & mark Won/Follow-Up`,
+            textContent: `${totalBuyers} tracked buyers (${(funnel.scope_page_key || pageScope || 'all').toUpperCase()}) · Tap any stage to inspect & mark Won/Follow-Up`,
           })
         ),
-        safeEl('span', {
-          className: `state-chip ${c.stalled_24h > 0 ? 'warn' : 'ok'}`,
-          textContent: c.stalled_24h > 0 ? `${c.stalled_24h} need follow-up` : 'Funnel clear',
-        })
+        safeEl(
+          'div',
+          { className: 'b3-funnel-head-actions' },
+          safeEl('span', {
+            className: `state-chip ${c.stalled_24h > 0 ? 'warn' : 'ok'}`,
+            textContent: c.stalled_24h > 0 ? `${c.stalled_24h} need follow-up` : 'Funnel clear',
+          }),
+          collapseBtn
+        )
       );
       container.appendChild(head);
 
       const grid = safeEl('div', { className: 'b3-funnel-grid', role: 'tablist', 'aria-label': 'DM sales funnel stages' });
       for (const st of stages) {
         const isActive = b3FunnelActiveBucket === st.key;
+        const sharePct = totalBuyers > 0 ? Math.round((st.count / totalBuyers) * 100) : 0;
+        const barWidth = st.count > 0 ? Math.max(6, Math.min(100, sharePct)) : 0;
         const btn = safeEl(
           'button',
           {
@@ -3026,7 +3184,13 @@
             className: `b3-funnel-tile ${st.tone ? `is-${st.tone}` : ''} ${isActive ? 'is-active' : ''}`.trim(),
           },
           safeEl('div', { className: 'b3-funnel-tile-top' }, safeEl('span', { textContent: `${st.icon} ${st.label}` }), safeEl('strong', { className: 'b3-funnel-count', textContent: String(st.count) })),
-          safeEl('div', { className: 'b3-funnel-sub', textContent: st.sub })
+          safeEl('div', { className: 'b3-funnel-sub', textContent: st.sub }),
+          safeEl(
+            'div',
+            { className: 'b3-funnel-share-row' },
+            safeEl('div', { className: 'b3-funnel-share-track' }, safeEl('div', { className: 'b3-funnel-share-fill', style: { width: `${barWidth}%` } })),
+            safeEl('span', { className: 'b3-funnel-share-pct', textContent: `${sharePct}%` })
+          )
         );
         btn.addEventListener('click', () => {
           b3FunnelActiveBucket = st.key;
@@ -3035,6 +3199,37 @@
         grid.appendChild(btn);
       }
       container.appendChild(grid);
+
+      const perPage = funnel.per_page || {};
+      const pageMeta = [
+        { key: 'sofia', label: 'Sofía' },
+        { key: 'carlos', label: 'Carlos' },
+        { key: 'lupita', label: 'Doña Lupita' },
+      ];
+      const activePageScope = funnel.scope_page_key || pageScope || 'all';
+      const pageStrip = safeEl(
+        'div',
+        { className: 'b3-funnel-pages', role: 'group', 'aria-label': 'Per-page waiting and stalled breakdown' },
+        ...pageMeta.map((pg) => {
+          const stats = perPage[pg.key] || { waiting_hot: 0, stalled_24h: 0, total: 0 };
+          const wCount = Number(stats.waiting_hot || 0);
+          const sCount = Number(stats.stalled_24h || 0);
+          return safeEl(
+            'button',
+            {
+              type: 'button',
+              className: `b3-page-mini${activePageScope === pg.key ? ' is-active' : ''}${sCount > 0 ? ' has-stalled' : ''}`,
+              dataset: { engBlock: 'b3', engSelectPage: pg.key },
+              title: `Filter Block 3 to ${pg.label} (${stats.total || 0} tracked)`,
+            },
+            safeEl('span', { className: `eng-dot eng-dot--${pg.key}`, 'aria-hidden': 'true' }),
+            safeEl('span', { className: 'b3-page-mini-name', textContent: pg.label }),
+            safeEl('span', { className: 'b3-page-mini-stat', textContent: `${wCount} wait` }),
+            safeEl('span', { className: `b3-page-mini-stat${sCount > 0 ? ' is-warn' : ''}`, textContent: `${sCount} stall` })
+          );
+        })
+      );
+      container.appendChild(pageStrip);
 
       const pulse = safeEl(
         'div',
@@ -3049,8 +3244,7 @@
       );
       container.appendChild(pulse);
 
-      const activeItems = Array.isArray(buckets[b3FunnelActiveBucket]) ? buckets[b3FunnelActiveBucket] : [];
-      const listWrap = safeEl('div', { className: 'b3-funnel-list' });
+      const listWrap = safeEl('div', { className: 'b3-funnel-list', hidden: b3FunnelListCollapsed });
       if (!activeItems.length) {
         listWrap.appendChild(safeEl('div', { className: 'eng-empty', textContent: 'No buyers currently in this stage.' }));
       } else {
@@ -3083,6 +3277,8 @@
             titleLine.appendChild(safeEl('span', { className: 'state-chip fault', textContent: buyer.vip_alert }));
           }
           left.appendChild(titleLine);
+          const fIntents = renderB3IntentPills(buyer);
+          if (fIntents) left.appendChild(fIntents);
           if (buyer.last_message) {
             left.appendChild(safeEl('div', { className: 'b3-funnel-msg', textContent: buyer.last_message }));
           }
@@ -3167,48 +3363,62 @@
 
     // Queue Table
     const qBody = document.getElementById('b3-queue-tbody');
-    qBody.innerHTML = '';
+    qBody.replaceChildren();
     document.getElementById('b3-queue-count').textContent = `${leads.length} threads`;
     if (!leads.length) {
-      const tr = document.createElement('tr');
-      tr.innerHTML = '<td colspan="4" style="color:var(--ink-muted)">Tap Scan Brave Inbox to load waiting buyers.</td>';
-      qBody.appendChild(tr);
+      qBody.appendChild(
+        safeEl('tr', {}, safeEl('td', { colspan: '4', style: { color: 'var(--ink-muted)' }, textContent: 'Tap Scan Brave Inbox to load waiting buyers.' }))
+      );
     } else {
       for (const ld of leads) {
-        const tr = document.createElement('tr');
         const chipLvl = ld.tier === 'hot' ? 'warn' : ld.tier === 'replied' ? 'ok' : '';
-        tr.innerHTML = `
-          <th scope="row"><button type="button" class="svc-name btn-link" data-open-buyer-crm="1"></button><span class="svc-role"></span></th>
-          <td data-label="Message"></td>
-          <td data-label="Score"><span class="state-chip ${chipLvl}"></span></td>
-          <td class="actions-cell"><div class="row-actions"><button type="button" class="btn btn-sm btn-primary" data-b3-draft="1">Open &amp; Draft</button></div></td>
-        `;
-        const bBtn = tr.querySelector('.svc-name');
-        bBtn.textContent = ld.buyer;
-        bBtn.dataset.actor = ld.buyer;
-        bBtn.dataset.pageKey = ld.page_key || getEngPageKey('b3');
-        tr.querySelector('.svc-role').textContent = `${ld.persona_badge || 'General'}${ld.city_state ? ' · ' + ld.city_state : ''} · ${ld.reason}`;
-        const msgCell = tr.children[1];
-        msgCell.textContent = '';
-        msgCell.appendChild(safeEl('div', { className: 'q-msg-text', textContent: ld.preview || '' }));
-        if (!ld.needs_reply) {
-          msgCell.appendChild(renderSkipReasonBox({
-            reason: ld.skip_reason || ld.reason || 'Already answered or waiting on buyer',
-            status: 'skipped',
-          }, { compact: true }));
-        }
-        const qTr = renderTranslateBar(ld.preview);
-        if (qTr) msgCell.appendChild(qTr);
-        tr.querySelector('.state-chip').textContent = `${ld.tier.toUpperCase()} ${ld.score}`;
-        const btn = tr.querySelector('[data-b3-draft="1"]');
-        if (btn) {
-          btn.dataset.buyer = ld.buyer;
-          btn.dataset.preview = ld.preview;
-          if (!ld.needs_reply) {
-            btn.className = 'btn btn-sm';
-            btn.textContent = 'Re-open';
-          }
-        }
+        const bBtn = safeEl('button', {
+          type: 'button',
+          className: 'svc-name btn-link',
+          dataset: { openBuyerCrm: '1', actor: ld.buyer, pageKey: ld.page_key || getEngPageKey('b3') },
+          textContent: ld.buyer,
+        });
+        const roleEl = safeEl('span', {
+          className: 'svc-role',
+          textContent: `${ld.persona_badge || 'General'}${ld.city_state ? ' · ' + ld.city_state : ''} · ${ld.reason || ''}`,
+        });
+        const msgCell = safeEl(
+          'td',
+          { 'data-label': 'Message' },
+          safeEl('div', { className: 'q-msg-text', textContent: ld.preview || '' }),
+          renderB3IntentPills(ld),
+          !ld.needs_reply
+            ? renderSkipReasonBox({
+                reason: ld.skip_reason || ld.reason || 'Already answered or waiting on buyer',
+                status: 'skipped',
+              }, { compact: true })
+            : null,
+          renderTranslateBar(ld.preview)
+        );
+        const scoreCell = safeEl(
+          'td',
+          { 'data-label': 'Score' },
+          safeEl(
+            'div',
+            { className: 'b3-score-stack' },
+            safeEl('span', { className: `state-chip ${chipLvl}`.trim(), textContent: `${String(ld.tier || '').toUpperCase()} ${ld.score}` }),
+            renderB3ScoreMeter(ld.score, ld.tier)
+          )
+        );
+        const draftBtn = safeEl('button', {
+          type: 'button',
+          className: ld.needs_reply ? 'btn btn-sm btn-primary' : 'btn btn-sm',
+          dataset: { b3Draft: '1', buyer: ld.buyer, preview: ld.preview || '' },
+          textContent: ld.needs_reply ? 'Open & Draft' : 'Re-open',
+        });
+        const tr = safeEl(
+          'tr',
+          {},
+          safeEl('th', { scope: 'row' }, bBtn, roleEl),
+          msgCell,
+          scoreCell,
+          safeEl('td', { className: 'actions-cell' }, safeEl('div', { className: 'row-actions' }, draftBtn))
+        );
         qBody.appendChild(tr);
       }
     }
@@ -3385,6 +3595,7 @@
         activeB3DraftPageKey = res.result.page_key || res.block3?.active_draft?.page_key || (pk !== 'all' ? pk : '');
         document.getElementById('b3-peek-draft-text').value = res.result.draft_text;
         document.getElementById('b3-ctrl-draft-text').value = res.result.draft_text;
+        syncAllB3DraftCounters();
         notify(`Header-Lock OK (${res.result.header_lock_buyer}) — review draft before sending`);
       } else {
         const msg = res.result.error || 'Brave / Phone Station offline';
@@ -3847,6 +4058,21 @@
 
   document.getElementById('b3-peek-dismiss-draft')?.addEventListener('click', () => {
     document.getElementById('b3-peek-draft-card').hidden = true;
+  });
+
+  ['b3-peek-draft-text', 'b3-ctrl-draft-text'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', () => {
+      syncAllB3DraftCounters();
+      const card = document.getElementById(id)?.closest('#b3-peek-draft-card, #b3-ctrl-draft-body');
+      if (card) syncTargetTranslateBoxes(card);
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    const chipBtn = e.target.closest('[data-b3-chip][data-b3-target]');
+    if (chipBtn) {
+      appendB3CloserChip(chipBtn.dataset.b3Chip, chipBtn.dataset.b3Target);
+    }
   });
 
   // Block 2 actions
