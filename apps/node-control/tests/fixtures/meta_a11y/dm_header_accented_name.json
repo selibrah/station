@@ -1,0 +1,104 @@
+{
+  "button_header_accented": {
+    "ok": true,
+    "package": "com.brave.browser",
+    "elements": [
+      {
+        "ref": "e1",
+        "role": "input",
+        "resource_id": "url_bar",
+        "label": "business.facebook.com/latest/inbox/all?asset_id=1538603465993151",
+        "bounds": [
+          140,
+          80,
+          920,
+          145
+        ]
+      },
+      {
+        "ref": "e20",
+        "role": "button",
+        "label": "Mariano Cholán Vázques",
+        "bounds": [
+          455,
+          240,
+          790,
+          295
+        ]
+      },
+      {
+        "ref": "e21",
+        "role": "text",
+        "label": "Hola, quiero saber el precio por favor",
+        "bounds": [
+          470,
+          540,
+          820,
+          600
+        ]
+      },
+      {
+        "ref": "e22",
+        "role": "input",
+        "label": "Reply in Messenger...",
+        "bounds": [
+          460,
+          1780,
+          960,
+          1860
+        ]
+      }
+    ]
+  },
+  "truncated_header_accented": {
+    "ok": true,
+    "package": "com.brave.browser",
+    "elements": [
+      {
+        "ref": "e1",
+        "role": "input",
+        "resource_id": "url_bar",
+        "label": "business.facebook.com/latest/inbox/all?asset_id=1538603465993151",
+        "bounds": [
+          140,
+          80,
+          920,
+          145
+        ]
+      },
+      {
+        "ref": "e20",
+        "role": "heading",
+        "label": "Mariano Cholan...",
+        "bounds": [
+          455,
+          390,
+          760,
+          430
+        ]
+      },
+      {
+        "ref": "e21",
+        "role": "text",
+        "label": "Precio?",
+        "bounds": [
+          470,
+          540,
+          620,
+          590
+        ]
+      },
+      {
+        "ref": "e22",
+        "role": "input",
+        "label": "Reply in Messenger...",
+        "bounds": [
+          460,
+          1780,
+          960,
+          1860
+        ]
+      }
+    ]
+  }
+}

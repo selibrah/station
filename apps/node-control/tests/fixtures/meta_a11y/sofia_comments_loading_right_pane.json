@@ -1,0 +1,2267 @@
+{
+  "ok": true,
+  "package": "com.brave.browser",
+  "elements": [
+    {
+      "ref": "e1",
+      "role": "text",
+      "label": "Inbox",
+      "bounds": [
+        65,
+        252,
+        110,
+        273
+      ],
+      "center": [
+        87,
+        262
+      ]
+    },
+    {
+      "ref": "e2",
+      "role": "button",
+      "label": "Messages",
+      "bounds": [
+        127,
+        247,
+        225,
+        279
+      ],
+      "center": [
+        176,
+        263
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e3",
+      "role": "button",
+      "label": "Leads",
+      "bounds": [
+        230,
+        247,
+        307,
+        279
+      ],
+      "center": [
+        268,
+        263
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e4",
+      "role": "button",
+      "label": "Create messaging ad",
+      "bounds": [
+        568,
+        247,
+        725,
+        279
+      ],
+      "center": [
+        646,
+        263
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e5",
+      "role": "button",
+      "label": "Automations ​",
+      "bounds": [
+        730,
+        247,
+        764,
+        279
+      ],
+      "center": [
+        747,
+        263
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e6",
+      "role": "button",
+      "label": "Messaging insights ​",
+      "bounds": [
+        770,
+        247,
+        807,
+        279
+      ],
+      "center": [
+        788,
+        263
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e7",
+      "role": "view",
+      "label": "Availability status",
+      "resource_id": "js_37",
+      "bounds": [
+        818,
+        247,
+        917,
+        264
+      ],
+      "center": [
+        867,
+        255
+      ]
+    },
+    {
+      "ref": "e8",
+      "role": "button",
+      "label": "​ Available",
+      "resource_id": "js_36",
+      "bounds": [
+        820,
+        247,
+        931,
+        279
+      ],
+      "center": [
+        875,
+        263
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e9",
+      "role": "button",
+      "label": "To-dos",
+      "bounds": [
+        943,
+        247,
+        1025,
+        279
+      ],
+      "center": [
+        984,
+        263
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e10",
+      "role": "button",
+      "label": "",
+      "bounds": [
+        1029,
+        247,
+        1060,
+        279
+      ],
+      "center": [
+        1044,
+        263
+      ],
+      "clickable": true,
+      "unlabeled": true
+    },
+    {
+      "ref": "e11",
+      "role": "button",
+      "label": "All messages",
+      "bounds": [
+        78,
+        298,
+        169,
+        329
+      ],
+      "center": [
+        123,
+        313
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e12",
+      "role": "button",
+      "label": "Messenger",
+      "bounds": [
+        175,
+        298,
+        255,
+        329
+      ],
+      "center": [
+        215,
+        313
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e13",
+      "role": "button",
+      "label": "Instagram",
+      "bounds": [
+        260,
+        298,
+        337,
+        329
+      ],
+      "center": [
+        298,
+        313
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e14",
+      "role": "button",
+      "label": "WhatsApp",
+      "bounds": [
+        341,
+        298,
+        458,
+        329
+      ],
+      "center": [
+        399,
+        313
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e15",
+      "role": "button",
+      "label": "Facebook comments",
+      "bounds": [
+        464,
+        298,
+        618,
+        329
+      ],
+      "center": [
+        541,
+        313
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e16",
+      "role": "button",
+      "label": "Instagram comments",
+      "bounds": [
+        623,
+        298,
+        759,
+        329
+      ],
+      "center": [
+        691,
+        313
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e17",
+      "role": "view",
+      "label": "Search",
+      "resource_id": "js_2o",
+      "bounds": [
+        77,
+        349,
+        116,
+        367
+      ],
+      "center": [
+        96,
+        358
+      ]
+    },
+    {
+      "ref": "e18",
+      "role": "input",
+      "label": "Search",
+      "resource_id": "js_2n",
+      "bounds": [
+        105,
+        357,
+        414,
+        374
+      ],
+      "center": [
+        259,
+        365
+      ],
+      "clickable": true,
+      "editable": true
+    },
+    {
+      "ref": "e19",
+      "role": "button",
+      "label": "Unread",
+      "bounds": [
+        78,
+        387,
+        132,
+        411
+      ],
+      "center": [
+        105,
+        399
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e20",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        133,
+        387,
+        199,
+        411
+      ],
+      "center": [
+        166,
+        399
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e21",
+      "role": "button",
+      "label": "Page comments",
+      "bounds": [
+        200,
+        387,
+        302,
+        411
+      ],
+      "center": [
+        251,
+        399
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e22",
+      "role": "button",
+      "label": "Group comments",
+      "bounds": [
+        303,
+        387,
+        365,
+        411
+      ],
+      "center": [
+        334,
+        399
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e23",
+      "role": "button",
+      "label": "Filters",
+      "bounds": [
+        368,
+        387,
+        402,
+        414
+      ],
+      "center": [
+        385,
+        400
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e24",
+      "role": "image",
+      "label": "Facebook",
+      "bounds": [
+        101,
+        458,
+        115,
+        473
+      ],
+      "center": [
+        108,
+        465
+      ]
+    },
+    {
+      "ref": "e25",
+      "role": "text",
+      "label": "4 frascos en Costco y Walmart vs 2 gomitas cero azúcar 🍓🇺🇸 👇 Comenta \"PRECIO\" y te mando el enla",
+      "bounds": [
+        127,
+        430,
+        385,
+        447
+      ],
+      "center": [
+        256,
+        438
+      ]
+    },
+    {
+      "ref": "e26",
+      "role": "text",
+      "label": "Araceli Rivera, Lilian Tulipanes and 294 others commented on your post",
+      "bounds": [
+        127,
+        446,
+        340,
+        463
+      ],
+      "center": [
+        233,
+        454
+      ]
+    },
+    {
+      "ref": "e27",
+      "role": "text",
+      "label": "Today",
+      "bounds": [
+        395,
+        430,
+        422,
+        444
+      ],
+      "center": [
+        408,
+        437
+      ]
+    },
+    {
+      "ref": "e28",
+      "role": "button",
+      "label": "Move to Done · Move to Done · Move to Done · Follow up · Follow up · Follow up",
+      "bounds": [
+        404,
+        420,
+        438,
+        487
+      ],
+      "center": [
+        421,
+        453
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e29",
+      "role": "button",
+      "label": "Move to Done",
+      "bounds": [
+        404,
+        420,
+        438,
+        454
+      ],
+      "center": [
+        421,
+        437
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e30",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        404,
+        453,
+        438,
+        487
+      ],
+      "center": [
+        421,
+        470
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e31",
+      "role": "image",
+      "label": "Facebook",
+      "bounds": [
+        101,
+        524,
+        115,
+        539
+      ],
+      "center": [
+        108,
+        531
+      ]
+    },
+    {
+      "ref": "e32",
+      "role": "text",
+      "label": "Lo único que sí mantuve cada noche con mi cena (nunca en ayunas) 🍓🇺🇸 👇 Comenta \"PRECIO\" y te man",
+      "bounds": [
+        127,
+        495,
+        385,
+        513
+      ],
+      "center": [
+        256,
+        504
+      ]
+    },
+    {
+      "ref": "e33",
+      "role": "text",
+      "label": "Buyer Uno - Precio cómo lo puedo comprar?",
+      "bounds": [
+        127,
+        512,
+        340,
+        528
+      ],
+      "center": [
+        233,
+        520
+      ]
+    },
+    {
+      "ref": "e34",
+      "role": "text",
+      "label": "Today",
+      "bounds": [
+        395,
+        495,
+        422,
+        510
+      ],
+      "center": [
+        408,
+        502
+      ]
+    },
+    {
+      "ref": "e35",
+      "role": "button",
+      "label": "Move to Done · Move to Done · Move to Done · Follow up · Follow up · Follow up",
+      "bounds": [
+        404,
+        486,
+        438,
+        553
+      ],
+      "center": [
+        421,
+        519
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e36",
+      "role": "button",
+      "label": "Move to Done",
+      "bounds": [
+        404,
+        486,
+        438,
+        520
+      ],
+      "center": [
+        421,
+        503
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e37",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        404,
+        518,
+        438,
+        553
+      ],
+      "center": [
+        421,
+        535
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e38",
+      "role": "image",
+      "label": "Facebook",
+      "bounds": [
+        101,
+        591,
+        115,
+        605
+      ],
+      "center": [
+        108,
+        598
+      ]
+    },
+    {
+      "ref": "e39",
+      "role": "text",
+      "label": "\"Amiga, ¿esas gomitas para qué son?\" La rutina de 2 gomitas cero azúcar con tu cena para no caer en ",
+      "bounds": [
+        127,
+        562,
+        385,
+        580
+      ],
+      "center": [
+        256,
+        571
+      ]
+    },
+    {
+      "ref": "e40",
+      "role": "text",
+      "label": "Mario Villalta, Esperanza Reyes and 7 others commented on your post",
+      "bounds": [
+        127,
+        578,
+        340,
+        594
+      ],
+      "center": [
+        233,
+        586
+      ]
+    },
+    {
+      "ref": "e41",
+      "role": "text",
+      "label": "Today",
+      "bounds": [
+        395,
+        562,
+        422,
+        576
+      ],
+      "center": [
+        408,
+        569
+      ]
+    },
+    {
+      "ref": "e42",
+      "role": "button",
+      "label": "Move to Done · Move to Done · Move to Done · Follow up · Follow up · Follow up",
+      "bounds": [
+        404,
+        552,
+        438,
+        619
+      ],
+      "center": [
+        421,
+        585
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e43",
+      "role": "button",
+      "label": "Move to Done",
+      "bounds": [
+        404,
+        552,
+        438,
+        586
+      ],
+      "center": [
+        421,
+        569
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e44",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        404,
+        585,
+        438,
+        619
+      ],
+      "center": [
+        421,
+        602
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e45",
+      "role": "image",
+      "label": "Facebook",
+      "bounds": [
+        101,
+        657,
+        115,
+        671
+      ],
+      "center": [
+        108,
+        664
+      ]
+    },
+    {
+      "ref": "e46",
+      "role": "text",
+      "label": "Calificando 4 cosas que probé de Costco y Walmart para los antojos nocturnos — del 1 al 10 👀🇺🇸 👇",
+      "bounds": [
+        127,
+        627,
+        385,
+        646
+      ],
+      "center": [
+        256,
+        636
+      ]
+    },
+    {
+      "ref": "e47",
+      "role": "text",
+      "label": "Sofía Bienestar - Alba Vargas ¡Hola Alba! Son 2 gomitas sin azúcar de berberina y canela de Ceilán c",
+      "bounds": [
+        127,
+        643,
+        340,
+        660
+      ],
+      "center": [
+        233,
+        651
+      ]
+    },
+    {
+      "ref": "e48",
+      "role": "text",
+      "label": "Sunday",
+      "bounds": [
+        403,
+        627,
+        422,
+        642
+      ],
+      "center": [
+        412,
+        634
+      ]
+    },
+    {
+      "ref": "e49",
+      "role": "button",
+      "label": "Move to Done · Move to Done · Move to Done · Follow up · Follow up · Follow up",
+      "bounds": [
+        404,
+        618,
+        438,
+        685
+      ],
+      "center": [
+        421,
+        651
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e50",
+      "role": "button",
+      "label": "Move to Done",
+      "bounds": [
+        404,
+        618,
+        438,
+        652
+      ],
+      "center": [
+        421,
+        635
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e51",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        404,
+        650,
+        438,
+        685
+      ],
+      "center": [
+        421,
+        667
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e52",
+      "role": "image",
+      "label": "Facebook",
+      "bounds": [
+        101,
+        723,
+        115,
+        737
+      ],
+      "center": [
+        108,
+        730
+      ]
+    },
+    {
+      "ref": "e53",
+      "role": "text",
+      "label": "Antes compraba berberina, canela, vinagre y cardo mariano por separado en Walmart... ahora todo vien",
+      "bounds": [
+        127,
+        694,
+        385,
+        712
+      ],
+      "center": [
+        256,
+        703
+      ]
+    },
+    {
+      "ref": "e54",
+      "role": "text",
+      "label": "Sofía Bienestar - Chuy Hernande ¡Hola Chuy! Son gomitas sin azúcar de berberina y canela de Ceilán (",
+      "bounds": [
+        127,
+        711,
+        340,
+        726
+      ],
+      "center": [
+        233,
+        718
+      ]
+    },
+    {
+      "ref": "e55",
+      "role": "text",
+      "label": "Sunday",
+      "bounds": [
+        403,
+        694,
+        422,
+        708
+      ],
+      "center": [
+        412,
+        701
+      ]
+    },
+    {
+      "ref": "e56",
+      "role": "button",
+      "label": "Move to Done · Move to Done · Move to Done · Follow up · Follow up · Follow up",
+      "bounds": [
+        404,
+        684,
+        438,
+        751
+      ],
+      "center": [
+        421,
+        717
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e57",
+      "role": "button",
+      "label": "Move to Done",
+      "bounds": [
+        404,
+        684,
+        438,
+        718
+      ],
+      "center": [
+        421,
+        701
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e58",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        404,
+        717,
+        438,
+        751
+      ],
+      "center": [
+        421,
+        734
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e59",
+      "role": "image",
+      "label": "Facebook",
+      "bounds": [
+        101,
+        789,
+        115,
+        803
+      ],
+      "center": [
+        108,
+        796
+      ]
+    },
+    {
+      "ref": "e60",
+      "role": "text",
+      "label": "¿Dejaste la berberina por cápsulas amargas o dolor de estómago? 2 gomitas cero azúcar con tu cena lo",
+      "bounds": [
+        127,
+        759,
+        385,
+        778
+      ],
+      "center": [
+        256,
+        768
+      ]
+    },
+    {
+      "ref": "e61",
+      "role": "text",
+      "label": "Sofía Bienestar - Tania Abreu ¡Hola Tania! Son 2 gomitas sin azúcar de berberina con canela de Ceilá",
+      "bounds": [
+        127,
+        776,
+        340,
+        792
+      ],
+      "center": [
+        233,
+        784
+      ]
+    },
+    {
+      "ref": "e62",
+      "role": "text",
+      "label": "Sunday",
+      "bounds": [
+        403,
+        759,
+        422,
+        775
+      ],
+      "center": [
+        412,
+        767
+      ]
+    },
+    {
+      "ref": "e63",
+      "role": "button",
+      "label": "Move to Done · Move to Done · Move to Done · Follow up · Follow up · Follow up",
+      "bounds": [
+        404,
+        749,
+        438,
+        818
+      ],
+      "center": [
+        421,
+        783
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e64",
+      "role": "button",
+      "label": "Move to Done",
+      "bounds": [
+        404,
+        749,
+        438,
+        785
+      ],
+      "center": [
+        421,
+        767
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e65",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        404,
+        782,
+        438,
+        818
+      ],
+      "center": [
+        421,
+        800
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e66",
+      "role": "image",
+      "label": "Facebook",
+      "bounds": [
+        101,
+        855,
+        115,
+        869
+      ],
+      "center": [
+        108,
+        862
+      ]
+    },
+    {
+      "ref": "e67",
+      "role": "text",
+      "label": "2 gomitas cero azúcar con mi cena y adiós antojos nocturnos 🍓🇺🇸 👇 Comenta \"PRECIO\" y te mando el",
+      "bounds": [
+        127,
+        825,
+        385,
+        844
+      ],
+      "center": [
+        256,
+        834
+      ]
+    },
+    {
+      "ref": "e68",
+      "role": "text",
+      "label": "Sofía Bienestar - Ana Maria Mar¡Hola Ana María! Qué alegría verte por aquí, se consiguen en Amazon E",
+      "bounds": [
+        127,
+        843,
+        340,
+        858
+      ],
+      "center": [
+        233,
+        850
+      ]
+    },
+    {
+      "ref": "e69",
+      "role": "text",
+      "label": "Sunday",
+      "bounds": [
+        403,
+        825,
+        422,
+        841
+      ],
+      "center": [
+        412,
+        833
+      ]
+    },
+    {
+      "ref": "e70",
+      "role": "button",
+      "label": "Move to Done · Move to Done · Move to Done · Follow up · Follow up · Follow up",
+      "bounds": [
+        404,
+        816,
+        438,
+        884
+      ],
+      "center": [
+        421,
+        850
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e71",
+      "role": "button",
+      "label": "Move to Done",
+      "bounds": [
+        404,
+        816,
+        438,
+        851
+      ],
+      "center": [
+        421,
+        833
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e72",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        404,
+        850,
+        438,
+        884
+      ],
+      "center": [
+        421,
+        867
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e73",
+      "role": "image",
+      "label": "Facebook",
+      "bounds": [
+        101,
+        921,
+        115,
+        936
+      ],
+      "center": [
+        108,
+        928
+      ]
+    },
+    {
+      "ref": "e74",
+      "role": "text",
+      "label": "Casi pago $100 por 4 frascos en Costco hasta que encontré estas 2 gomitas cero azúcar 4-en-1 con can",
+      "bounds": [
+        127,
+        891,
+        385,
+        910
+      ],
+      "center": [
+        256,
+        900
+      ]
+    },
+    {
+      "ref": "e75",
+      "role": "text",
+      "label": "Sofía Bienestar - Rose Fuentes ¡Hola Rose! Son gomitas de berberina sin azúcar con canela de Ceilán ",
+      "bounds": [
+        127,
+        908,
+        340,
+        925
+      ],
+      "center": [
+        233,
+        916
+      ]
+    },
+    {
+      "ref": "e76",
+      "role": "text",
+      "label": "Friday",
+      "bounds": [
+        410,
+        891,
+        422,
+        907
+      ],
+      "center": [
+        416,
+        899
+      ]
+    },
+    {
+      "ref": "e77",
+      "role": "button",
+      "label": "Move to Done · Move to Done · Move to Done · Follow up · Follow up · Follow up",
+      "bounds": [
+        404,
+        882,
+        438,
+        950
+      ],
+      "center": [
+        421,
+        916
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e78",
+      "role": "button",
+      "label": "Move to Done",
+      "bounds": [
+        404,
+        882,
+        438,
+        917
+      ],
+      "center": [
+        421,
+        899
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e79",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        404,
+        915,
+        438,
+        950
+      ],
+      "center": [
+        421,
+        932
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e80",
+      "role": "image",
+      "label": "Facebook",
+      "bounds": [
+        101,
+        987,
+        115,
+        1002
+      ],
+      "center": [
+        108,
+        994
+      ]
+    },
+    {
+      "ref": "e81",
+      "role": "text",
+      "label": "🔥 20% OFF Cyber Monday en Amazon ($31.99 en lugar de $39.99 — ¡termina mañana!) 👇 Link directo en ",
+      "bounds": [
+        127,
+        958,
+        385,
+        976
+      ],
+      "center": [
+        256,
+        967
+      ]
+    },
+    {
+      "ref": "e82",
+      "role": "text",
+      "label": "Sofía Bienestar, Sofía Bienestar and 2 others commented on your post",
+      "bounds": [
+        127,
+        975,
+        340,
+        991
+      ],
+      "center": [
+        233,
+        983
+      ]
+    },
+    {
+      "ref": "e83",
+      "role": "text",
+      "label": "Wednesday",
+      "bounds": [
+        401,
+        958,
+        422,
+        973
+      ],
+      "center": [
+        411,
+        965
+      ]
+    },
+    {
+      "ref": "e84",
+      "role": "button",
+      "label": "Move to Done · Move to Done · Move to Done · Follow up · Follow up · Follow up",
+      "bounds": [
+        404,
+        949,
+        438,
+        1016
+      ],
+      "center": [
+        421,
+        982
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e85",
+      "role": "button",
+      "label": "Move to Done",
+      "bounds": [
+        404,
+        949,
+        438,
+        983
+      ],
+      "center": [
+        421,
+        966
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e86",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        404,
+        981,
+        438,
+        1016
+      ],
+      "center": [
+        421,
+        998
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e87",
+      "role": "image",
+      "label": "Facebook",
+      "bounds": [
+        101,
+        1053,
+        115,
+        1068
+      ],
+      "center": [
+        108,
+        1060
+      ]
+    },
+    {
+      "ref": "e88",
+      "role": "text",
+      "label": "¿Haces todo bien y a las 9 PM los antojos ganan? No es tu culpa — es el subibaja de azúcar 🍓🇺🇸 👇",
+      "bounds": [
+        127,
+        1024,
+        385,
+        1042
+      ],
+      "center": [
+        256,
+        1033
+      ]
+    },
+    {
+      "ref": "e89",
+      "role": "text",
+      "label": "Martha Martinez, Sofía Bienestar and 2 others commented on your post",
+      "bounds": [
+        127,
+        1040,
+        340,
+        1057
+      ],
+      "center": [
+        233,
+        1048
+      ]
+    },
+    {
+      "ref": "e90",
+      "role": "text",
+      "label": "30 November",
+      "bounds": [
+        389,
+        1024,
+        422,
+        1039
+      ],
+      "center": [
+        405,
+        1031
+      ]
+    },
+    {
+      "ref": "e91",
+      "role": "button",
+      "label": "Move to Done · Move to Done · Move to Done · Follow up · Follow up · Follow up",
+      "bounds": [
+        404,
+        1014,
+        438,
+        1082
+      ],
+      "center": [
+        421,
+        1048
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e92",
+      "role": "button",
+      "label": "Move to Done",
+      "bounds": [
+        404,
+        1014,
+        438,
+        1049
+      ],
+      "center": [
+        421,
+        1031
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e93",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        404,
+        1047,
+        438,
+        1082
+      ],
+      "center": [
+        421,
+        1064
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e94",
+      "role": "button",
+      "label": "Meta AI business assistant",
+      "bounds": [
+        1016,
+        2080,
+        1064,
+        2129
+      ],
+      "center": [
+        1040,
+        2104
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e95",
+      "role": "button",
+      "label": "Meta AI business assistant",
+      "bounds": [
+        1016,
+        2080,
+        1064,
+        2129
+      ],
+      "center": [
+        1040,
+        2104
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e96",
+      "role": "button",
+      "label": "Meta Business Suite",
+      "bounds": [
+        5,
+        240,
+        40,
+        290
+      ],
+      "center": [
+        22,
+        265
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e97",
+      "role": "button",
+      "label": "Switch account",
+      "bounds": [
+        0,
+        295,
+        47,
+        329
+      ],
+      "center": [
+        23,
+        312
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e98",
+      "role": "button",
+      "label": "Home",
+      "bounds": [
+        5,
+        328,
+        40,
+        362
+      ],
+      "center": [
+        22,
+        345
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e99",
+      "role": "text",
+      "label": "Home",
+      "bounds": [
+        38,
+        336,
+        72,
+        355
+      ],
+      "center": [
+        55,
+        345
+      ]
+    },
+    {
+      "ref": "e100",
+      "role": "button",
+      "label": "Notifications",
+      "bounds": [
+        5,
+        365,
+        40,
+        399
+      ],
+      "center": [
+        22,
+        382
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e101",
+      "role": "text",
+      "label": "Notifications",
+      "bounds": [
+        38,
+        372,
+        110,
+        390
+      ],
+      "center": [
+        74,
+        381
+      ]
+    },
+    {
+      "ref": "e102",
+      "role": "button",
+      "label": "Ads Manager",
+      "bounds": [
+        5,
+        401,
+        40,
+        435
+      ],
+      "center": [
+        22,
+        418
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e103",
+      "role": "text",
+      "label": "Ads Manager",
+      "bounds": [
+        38,
+        409,
+        110,
+        427
+      ],
+      "center": [
+        74,
+        418
+      ]
+    },
+    {
+      "ref": "e104",
+      "role": "button",
+      "label": "Inbox",
+      "bounds": [
+        5,
+        437,
+        40,
+        471
+      ],
+      "center": [
+        22,
+        454
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e105",
+      "role": "text",
+      "label": "Inbox",
+      "bounds": [
+        38,
+        445,
+        69,
+        464
+      ],
+      "center": [
+        53,
+        454
+      ]
+    },
+    {
+      "ref": "e106",
+      "role": "button",
+      "label": "Content",
+      "bounds": [
+        5,
+        474,
+        40,
+        508
+      ],
+      "center": [
+        22,
+        491
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e107",
+      "role": "text",
+      "label": "Content",
+      "bounds": [
+        38,
+        481,
+        84,
+        499
+      ],
+      "center": [
+        61,
+        490
+      ]
+    },
+    {
+      "ref": "e108",
+      "role": "button",
+      "label": "Creator Marketing",
+      "bounds": [
+        5,
+        510,
+        40,
+        544
+      ],
+      "center": [
+        22,
+        527
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e109",
+      "role": "text",
+      "label": "Creator Marketing",
+      "bounds": [
+        38,
+        518,
+        137,
+        537
+      ],
+      "center": [
+        87,
+        527
+      ]
+    },
+    {
+      "ref": "e110",
+      "role": "button",
+      "label": "Planner",
+      "bounds": [
+        5,
+        546,
+        40,
+        581
+      ],
+      "center": [
+        22,
+        563
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e111",
+      "role": "text",
+      "label": "Planner",
+      "bounds": [
+        38,
+        554,
+        81,
+        572
+      ],
+      "center": [
+        59,
+        563
+      ]
+    },
+    {
+      "ref": "e112",
+      "role": "button",
+      "label": "Ads",
+      "bounds": [
+        5,
+        583,
+        40,
+        617
+      ],
+      "center": [
+        22,
+        600
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e113",
+      "role": "text",
+      "label": "Ads",
+      "bounds": [
+        38,
+        591,
+        60,
+        609
+      ],
+      "center": [
+        49,
+        600
+      ]
+    },
+    {
+      "ref": "e114",
+      "role": "button",
+      "label": "Insights",
+      "bounds": [
+        5,
+        618,
+        40,
+        653
+      ],
+      "center": [
+        22,
+        635
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e115",
+      "role": "text",
+      "label": "Insights",
+      "bounds": [
+        38,
+        627,
+        83,
+        645
+      ],
+      "center": [
+        60,
+        636
+      ]
+    },
+    {
+      "ref": "e116",
+      "role": "button",
+      "label": "Monetisation",
+      "bounds": [
+        5,
+        656,
+        40,
+        690
+      ],
+      "center": [
+        22,
+        673
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e117",
+      "role": "text",
+      "label": "Monetisation",
+      "bounds": [
+        38,
+        663,
+        111,
+        681
+      ],
+      "center": [
+        74,
+        672
+      ]
+    },
+    {
+      "ref": "e118",
+      "role": "button",
+      "label": "All tools",
+      "bounds": [
+        5,
+        692,
+        40,
+        726
+      ],
+      "center": [
+        22,
+        709
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e119",
+      "role": "text",
+      "label": "All tools",
+      "bounds": [
+        38,
+        700,
+        83,
+        718
+      ],
+      "center": [
+        60,
+        709
+      ]
+    },
+    {
+      "ref": "e120",
+      "role": "button",
+      "label": "Billing & payments",
+      "bounds": [
+        5,
+        751,
+        40,
+        786
+      ],
+      "center": [
+        22,
+        768
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e121",
+      "role": "text",
+      "label": "Billing & payments",
+      "bounds": [
+        38,
+        759,
+        139,
+        778
+      ],
+      "center": [
+        88,
+        768
+      ]
+    },
+    {
+      "ref": "e122",
+      "role": "button",
+      "label": "Audiences",
+      "bounds": [
+        5,
+        788,
+        40,
+        822
+      ],
+      "center": [
+        22,
+        805
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e123",
+      "role": "text",
+      "label": "Audiences",
+      "bounds": [
+        38,
+        797,
+        95,
+        814
+      ],
+      "center": [
+        66,
+        805
+      ]
+    },
+    {
+      "ref": "e124",
+      "role": "button",
+      "label": "Events Manager",
+      "bounds": [
+        5,
+        824,
+        40,
+        858
+      ],
+      "center": [
+        22,
+        841
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e125",
+      "role": "text",
+      "label": "Events Manager",
+      "bounds": [
+        38,
+        832,
+        126,
+        851
+      ],
+      "center": [
+        82,
+        841
+      ]
+    },
+    {
+      "ref": "e126",
+      "role": "button",
+      "label": "Edit sidebar navigation",
+      "bounds": [
+        5,
+        874,
+        40,
+        905
+      ],
+      "center": [
+        22,
+        889
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e127",
+      "role": "button",
+      "label": "Search",
+      "bounds": [
+        5,
+        2149,
+        40,
+        2149
+      ],
+      "center": [
+        22,
+        2149
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e128",
+      "role": "text",
+      "label": "Search",
+      "bounds": [
+        38,
+        2149,
+        110,
+        2149
+      ],
+      "center": [
+        74,
+        2149
+      ]
+    },
+    {
+      "ref": "e129",
+      "role": "button",
+      "label": "Get Started",
+      "bounds": [
+        5,
+        2149,
+        40,
+        2149
+      ],
+      "center": [
+        22,
+        2149
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e130",
+      "role": "text",
+      "label": "Get Started",
+      "bounds": [
+        38,
+        2149,
+        103,
+        2149
+      ],
+      "center": [
+        70,
+        2149
+      ]
+    },
+    {
+      "ref": "e131",
+      "role": "button",
+      "label": "Settings",
+      "bounds": [
+        5,
+        2149,
+        40,
+        2149
+      ],
+      "center": [
+        22,
+        2149
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e132",
+      "role": "text",
+      "label": "Settings",
+      "bounds": [
+        38,
+        2149,
+        85,
+        2149
+      ],
+      "center": [
+        61,
+        2149
+      ]
+    },
+    {
+      "ref": "e133",
+      "role": "button",
+      "label": "Help",
+      "bounds": [
+        5,
+        2149,
+        38,
+        2149
+      ],
+      "center": [
+        21,
+        2149
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e134",
+      "role": "text",
+      "label": "Help",
+      "bounds": [
+        38,
+        2149,
+        155,
+        2149
+      ],
+      "center": [
+        96,
+        2149
+      ]
+    },
+    {
+      "ref": "e135",
+      "role": "input",
+      "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&mailbox_id=1538603465993151&se",
+      "resource_id": "url_bar",
+      "bounds": [
+        42,
+        88,
+        844,
+        235
+      ],
+      "center": [
+        443,
+        161
+      ],
+      "clickable": true,
+      "editable": true
+    },
+    {
+      "ref": "e136",
+      "role": "button",
+      "label": "Enable/Disable Brave Shields",
+      "resource_id": "brave_shields_button",
+      "bounds": [
+        823,
+        109,
+        941,
+        214
+      ],
+      "center": [
+        882,
+        161
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e137",
+      "role": "button",
+      "label": "Manage Brave Rewards",
+      "resource_id": "brave_rewards_button",
+      "bounds": [
+        941,
+        109,
+        1059,
+        214
+      ],
+      "center": [
+        1000,
+        161
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e138",
+      "role": "button",
+      "label": "Open the home page · Bookmark this page · Search · Customize and control Google",
+      "resource_id": "tab_group_ui_container",
+      "bounds": [
+        0,
+        2127,
+        1080,
+        2274
+      ],
+      "center": [
+        540,
+        2200
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e139",
+      "role": "button",
+      "label": "Open the home page",
+      "resource_id": "bottom_home_button",
+      "bounds": [
+        32,
+        2148,
+        179,
+        2274
+      ],
+      "center": [
+        105,
+        2211
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e140",
+      "role": "button",
+      "label": "Bookmark this page",
+      "resource_id": "bottom_bookmark_button",
+      "bounds": [
+        238,
+        2148,
+        385,
+        2274
+      ],
+      "center": [
+        311,
+        2211
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e141",
+      "role": "button",
+      "label": "Search",
+      "resource_id": "search_accelerator",
+      "bounds": [
+        455,
+        2163,
+        623,
+        2258
+      ],
+      "center": [
+        539,
+        2210
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e142",
+      "role": "button",
+      "label": "Customize and control Google Chrome",
+      "resource_id": "bottom_tab_switcher_button",
+      "bounds": [
+        694,
+        2148,
+        841,
+        2274
+      ],
+      "center": [
+        767,
+        2211
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e143",
+      "role": "button",
+      "label": "Customize and control Google Chrome",
+      "resource_id": "menu_button_wrapper",
+      "bounds": [
+        901,
+        2148,
+        1048,
+        2274
+      ],
+      "center": [
+        974,
+        2211
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e144",
+      "role": "button",
+      "label": "",
+      "resource_id": "menu_button",
+      "bounds": [
+        901,
+        2148,
+        1048,
+        2274
+      ],
+      "center": [
+        974,
+        2211
+      ],
+      "clickable": true,
+      "unlabeled": true
+    }
+  ]
+}

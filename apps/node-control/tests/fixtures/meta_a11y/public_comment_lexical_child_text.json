@@ -1,0 +1,84 @@
+{
+  "ok": true,
+  "package": "com.brave.browser",
+  "elements": [
+    {
+      "ref": "e1",
+      "role": "input",
+      "resource_id": "url_bar",
+      "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&selected_item_id=100000000000999",
+      "bounds": [
+        140,
+        80,
+        920,
+        145
+      ]
+    },
+    {
+      "ref": "e10",
+      "role": "button",
+      "label": "Alberto Mamani",
+      "bounds": [
+        500,
+        420,
+        740,
+        465
+      ]
+    },
+    {
+      "ref": "e11",
+      "role": "text",
+      "label": "Precio y donde las consigo?",
+      "bounds": [
+        500,
+        470,
+        880,
+        515
+      ]
+    },
+    {
+      "ref": "e12",
+      "role": "button",
+      "label": "Reply",
+      "bounds": [
+        560,
+        520,
+        640,
+        555
+      ]
+    },
+    {
+      "ref": "e13",
+      "role": "input",
+      "label": "Reply to Alberto Mamani...",
+      "bounds": [
+        540,
+        580,
+        950,
+        660
+      ]
+    },
+    {
+      "ref": "e14",
+      "role": "text",
+      "label": "Hola Alberto, son 2 gomitas con la cena en Amazon EE. UU. Te dejé el enlace en Messenger.",
+      "bounds": [
+        555,
+        595,
+        930,
+        645
+      ]
+    },
+    {
+      "ref": "e15",
+      "role": "button",
+      "label": "Comment",
+      "bounds": [
+        960,
+        590,
+        1030,
+        650
+      ]
+    }
+  ]
+}

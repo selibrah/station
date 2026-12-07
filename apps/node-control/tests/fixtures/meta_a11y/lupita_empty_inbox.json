@@ -1,0 +1,1569 @@
+{
+  "ok": true,
+  "package": "com.brave.browser",
+  "elements": [
+    {
+      "ref": "e1",
+      "role": "text",
+      "label": "Inbox",
+      "bounds": [
+        65,
+        247,
+        346,
+        269
+      ],
+      "center": [
+        205,
+        258
+      ]
+    },
+    {
+      "ref": "e2",
+      "role": "text",
+      "label": "Respond to messages, set up automations and more.",
+      "bounds": [
+        65,
+        266,
+        346,
+        285
+      ],
+      "center": [
+        205,
+        275
+      ]
+    },
+    {
+      "ref": "e3",
+      "role": "button",
+      "label": "Create messaging ad",
+      "bounds": [
+        530,
+        250,
+        685,
+        282
+      ],
+      "center": [
+        607,
+        266
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e4",
+      "role": "button",
+      "label": "Automations ​",
+      "bounds": [
+        691,
+        250,
+        725,
+        282
+      ],
+      "center": [
+        708,
+        266
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e5",
+      "role": "button",
+      "label": "Messaging insights ​",
+      "bounds": [
+        730,
+        250,
+        768,
+        282
+      ],
+      "center": [
+        749,
+        266
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e6",
+      "role": "view",
+      "label": "Availability status",
+      "resource_id": "js_5o",
+      "bounds": [
+        779,
+        250,
+        877,
+        268
+      ],
+      "center": [
+        828,
+        259
+      ]
+    },
+    {
+      "ref": "e7",
+      "role": "button",
+      "label": "​ Available",
+      "resource_id": "js_5n",
+      "bounds": [
+        780,
+        250,
+        890,
+        282
+      ],
+      "center": [
+        835,
+        266
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e8",
+      "role": "button",
+      "label": "Message settings ​",
+      "bounds": [
+        896,
+        250,
+        931,
+        282
+      ],
+      "center": [
+        913,
+        266
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e9",
+      "role": "button",
+      "label": "To-dos",
+      "bounds": [
+        943,
+        250,
+        1025,
+        282
+      ],
+      "center": [
+        984,
+        266
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e10",
+      "role": "button",
+      "label": "",
+      "bounds": [
+        1029,
+        250,
+        1060,
+        282
+      ],
+      "center": [
+        1044,
+        266
+      ],
+      "clickable": true,
+      "unlabeled": true
+    },
+    {
+      "ref": "e11",
+      "role": "button",
+      "label": "All messages",
+      "bounds": [
+        78,
+        305,
+        169,
+        336
+      ],
+      "center": [
+        123,
+        320
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e12",
+      "role": "button",
+      "label": "Messenger",
+      "bounds": [
+        175,
+        305,
+        255,
+        336
+      ],
+      "center": [
+        215,
+        320
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e13",
+      "role": "button",
+      "label": "Instagram",
+      "bounds": [
+        260,
+        305,
+        337,
+        336
+      ],
+      "center": [
+        298,
+        320
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e14",
+      "role": "button",
+      "label": "WhatsApp",
+      "bounds": [
+        341,
+        305,
+        458,
+        336
+      ],
+      "center": [
+        399,
+        320
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e15",
+      "role": "button",
+      "label": "Facebook comments",
+      "bounds": [
+        464,
+        305,
+        597,
+        336
+      ],
+      "center": [
+        530,
+        320
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e16",
+      "role": "button",
+      "label": "Instagram comments",
+      "bounds": [
+        602,
+        305,
+        738,
+        336
+      ],
+      "center": [
+        670,
+        320
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e17",
+      "role": "view",
+      "label": "Search",
+      "resource_id": "js_4k",
+      "bounds": [
+        77,
+        356,
+        116,
+        373
+      ],
+      "center": [
+        96,
+        364
+      ]
+    },
+    {
+      "ref": "e18",
+      "role": "input",
+      "label": "Search",
+      "resource_id": "js_4j",
+      "bounds": [
+        105,
+        362,
+        316,
+        381
+      ],
+      "center": [
+        210,
+        371
+      ],
+      "clickable": true,
+      "editable": true
+    },
+    {
+      "ref": "e19",
+      "role": "button",
+      "label": "Manage",
+      "bounds": [
+        335,
+        357,
+        422,
+        388
+      ],
+      "center": [
+        378,
+        372
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e20",
+      "role": "button",
+      "label": "Unread",
+      "bounds": [
+        78,
+        389,
+        132,
+        414
+      ],
+      "center": [
+        105,
+        401
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e21",
+      "role": "button",
+      "label": "Priority",
+      "bounds": [
+        133,
+        389,
+        188,
+        414
+      ],
+      "center": [
+        160,
+        401
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e22",
+      "role": "button",
+      "label": "Ad replies",
+      "bounds": [
+        189,
+        389,
+        256,
+        414
+      ],
+      "center": [
+        222,
+        401
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e23",
+      "role": "button",
+      "label": "Follow up",
+      "bounds": [
+        259,
+        389,
+        324,
+        414
+      ],
+      "center": [
+        291,
+        401
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e24",
+      "role": "button",
+      "label": "Filters",
+      "bounds": [
+        368,
+        389,
+        402,
+        417
+      ],
+      "center": [
+        385,
+        403
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e25",
+      "role": "text",
+      "label": "Connect to Instagram",
+      "bounds": [
+        110,
+        433,
+        376,
+        451
+      ],
+      "center": [
+        243,
+        442
+      ]
+    },
+    {
+      "ref": "e26",
+      "role": "button",
+      "label": "Open ​",
+      "bounds": [
+        382,
+        426,
+        416,
+        457
+      ],
+      "center": [
+        399,
+        441
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e27",
+      "role": "text",
+      "label": "Connect an Instagram profile to manage comments and direct messages in Inbox. When you connect an In",
+      "bounds": [
+        110,
+        456,
+        405,
+        539
+      ],
+      "center": [
+        257,
+        497
+      ]
+    },
+    {
+      "ref": "e28",
+      "role": "button",
+      "label": "Learn more",
+      "bounds": [
+        264,
+        522,
+        326,
+        539
+      ],
+      "center": [
+        295,
+        530
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e29",
+      "role": "button",
+      "label": "Not now",
+      "bounds": [
+        110,
+        544,
+        184,
+        576
+      ],
+      "center": [
+        147,
+        560
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e30",
+      "role": "button",
+      "label": "Connect",
+      "bounds": [
+        188,
+        544,
+        262,
+        576
+      ],
+      "center": [
+        225,
+        560
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e31",
+      "role": "text",
+      "label": "No messages",
+      "bounds": [
+        212,
+        740,
+        285,
+        759
+      ],
+      "center": [
+        248,
+        749
+      ]
+    },
+    {
+      "ref": "e32",
+      "role": "text",
+      "label": "Messages sent to you will appear here.",
+      "bounds": [
+        146,
+        764,
+        350,
+        781
+      ],
+      "center": [
+        248,
+        772
+      ]
+    },
+    {
+      "ref": "e33",
+      "role": "button",
+      "label": "Create messaging ad",
+      "bounds": [
+        170,
+        793,
+        326,
+        824
+      ],
+      "center": [
+        248,
+        808
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e34",
+      "role": "text",
+      "label": "Connect with people who are interested in your business by using ads that click to message.",
+      "bounds": [
+        65,
+        831,
+        432,
+        863
+      ],
+      "center": [
+        248,
+        847
+      ]
+    },
+    {
+      "ref": "e35",
+      "role": "button",
+      "label": "Learn more",
+      "bounds": [
+        276,
+        847,
+        338,
+        863
+      ],
+      "center": [
+        307,
+        855
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e36",
+      "role": "text",
+      "label": "You don't have any messages at the moment.",
+      "bounds": [
+        512,
+        1423,
+        717,
+        1456
+      ],
+      "center": [
+        614,
+        1439
+      ]
+    },
+    {
+      "ref": "e37",
+      "role": "text",
+      "label": "Connect an Instagram profile so that you can manage those messages in Inbox.",
+      "bounds": [
+        483,
+        1461,
+        746,
+        1510
+      ],
+      "center": [
+        614,
+        1485
+      ]
+    },
+    {
+      "ref": "e38",
+      "role": "button",
+      "label": "Connect Instagram",
+      "bounds": [
+        542,
+        1514,
+        688,
+        1546
+      ],
+      "center": [
+        615,
+        1530
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e39",
+      "role": "text",
+      "label": "About",
+      "bounds": [
+        821,
+        367,
+        860,
+        384
+      ],
+      "center": [
+        840,
+        375
+      ]
+    },
+    {
+      "ref": "e40",
+      "role": "text",
+      "label": "Labels",
+      "bounds": [
+        821,
+        488,
+        863,
+        506
+      ],
+      "center": [
+        842,
+        497
+      ]
+    },
+    {
+      "ref": "e41",
+      "role": "button",
+      "label": "",
+      "bounds": [
+        821,
+        562,
+        848,
+        584
+      ],
+      "center": [
+        834,
+        573
+      ],
+      "clickable": true,
+      "unlabeled": true
+    },
+    {
+      "ref": "e42",
+      "role": "checkbox",
+      "label": "",
+      "resource_id": "js_5u",
+      "bounds": [
+        821,
+        562,
+        843,
+        584
+      ],
+      "center": [
+        832,
+        573
+      ],
+      "clickable": true,
+      "unlabeled": true
+    },
+    {
+      "ref": "e43",
+      "role": "button",
+      "label": "",
+      "bounds": [
+        821,
+        591,
+        848,
+        611
+      ],
+      "center": [
+        834,
+        601
+      ],
+      "clickable": true,
+      "unlabeled": true
+    },
+    {
+      "ref": "e44",
+      "role": "checkbox",
+      "label": "",
+      "resource_id": "js_60",
+      "bounds": [
+        821,
+        591,
+        843,
+        611
+      ],
+      "center": [
+        832,
+        601
+      ],
+      "clickable": true,
+      "unlabeled": true
+    },
+    {
+      "ref": "e45",
+      "role": "button",
+      "label": "",
+      "bounds": [
+        821,
+        618,
+        848,
+        640
+      ],
+      "center": [
+        834,
+        629
+      ],
+      "clickable": true,
+      "unlabeled": true
+    },
+    {
+      "ref": "e46",
+      "role": "checkbox",
+      "label": "",
+      "resource_id": "js_66",
+      "bounds": [
+        821,
+        618,
+        843,
+        640
+      ],
+      "center": [
+        832,
+        629
+      ],
+      "clickable": true,
+      "unlabeled": true
+    },
+    {
+      "ref": "e47",
+      "role": "text",
+      "label": "Notes",
+      "bounds": [
+        821,
+        665,
+        859,
+        683
+      ],
+      "center": [
+        840,
+        674
+      ]
+    },
+    {
+      "ref": "e48",
+      "role": "button",
+      "label": "Meta AI business assistant",
+      "bounds": [
+        1016,
+        2080,
+        1064,
+        2129
+      ],
+      "center": [
+        1040,
+        2104
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e49",
+      "role": "button",
+      "label": "Meta AI business assistant",
+      "bounds": [
+        1016,
+        2080,
+        1064,
+        2129
+      ],
+      "center": [
+        1040,
+        2104
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e50",
+      "role": "button",
+      "label": "Meta Business Suite",
+      "bounds": [
+        5,
+        240,
+        40,
+        290
+      ],
+      "center": [
+        22,
+        265
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e51",
+      "role": "button",
+      "label": "Switch account",
+      "bounds": [
+        0,
+        295,
+        47,
+        329
+      ],
+      "center": [
+        23,
+        312
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e52",
+      "role": "button",
+      "label": "Home",
+      "bounds": [
+        5,
+        328,
+        40,
+        362
+      ],
+      "center": [
+        22,
+        345
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e53",
+      "role": "text",
+      "label": "Home",
+      "bounds": [
+        38,
+        336,
+        72,
+        355
+      ],
+      "center": [
+        55,
+        345
+      ]
+    },
+    {
+      "ref": "e54",
+      "role": "button",
+      "label": "Notifications",
+      "bounds": [
+        5,
+        365,
+        40,
+        399
+      ],
+      "center": [
+        22,
+        382
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e55",
+      "role": "text",
+      "label": "Notifications",
+      "bounds": [
+        38,
+        372,
+        110,
+        390
+      ],
+      "center": [
+        74,
+        381
+      ]
+    },
+    {
+      "ref": "e56",
+      "role": "button",
+      "label": "Ads Manager",
+      "bounds": [
+        5,
+        401,
+        40,
+        435
+      ],
+      "center": [
+        22,
+        418
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e57",
+      "role": "text",
+      "label": "Ads Manager",
+      "bounds": [
+        38,
+        409,
+        110,
+        427
+      ],
+      "center": [
+        74,
+        418
+      ]
+    },
+    {
+      "ref": "e58",
+      "role": "button",
+      "label": "Inbox",
+      "bounds": [
+        5,
+        437,
+        40,
+        471
+      ],
+      "center": [
+        22,
+        454
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e59",
+      "role": "text",
+      "label": "Inbox",
+      "bounds": [
+        38,
+        445,
+        69,
+        464
+      ],
+      "center": [
+        53,
+        454
+      ]
+    },
+    {
+      "ref": "e60",
+      "role": "button",
+      "label": "Content",
+      "bounds": [
+        5,
+        474,
+        40,
+        508
+      ],
+      "center": [
+        22,
+        491
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e61",
+      "role": "text",
+      "label": "Content",
+      "bounds": [
+        38,
+        481,
+        84,
+        499
+      ],
+      "center": [
+        61,
+        490
+      ]
+    },
+    {
+      "ref": "e62",
+      "role": "button",
+      "label": "Creator Marketing",
+      "bounds": [
+        5,
+        510,
+        40,
+        544
+      ],
+      "center": [
+        22,
+        527
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e63",
+      "role": "text",
+      "label": "Creator Marketing",
+      "bounds": [
+        38,
+        518,
+        137,
+        537
+      ],
+      "center": [
+        87,
+        527
+      ]
+    },
+    {
+      "ref": "e64",
+      "role": "button",
+      "label": "Planner",
+      "bounds": [
+        5,
+        546,
+        40,
+        581
+      ],
+      "center": [
+        22,
+        563
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e65",
+      "role": "text",
+      "label": "Planner",
+      "bounds": [
+        38,
+        554,
+        81,
+        572
+      ],
+      "center": [
+        59,
+        563
+      ]
+    },
+    {
+      "ref": "e66",
+      "role": "button",
+      "label": "Ads",
+      "bounds": [
+        5,
+        583,
+        40,
+        617
+      ],
+      "center": [
+        22,
+        600
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e67",
+      "role": "text",
+      "label": "Ads",
+      "bounds": [
+        38,
+        591,
+        60,
+        609
+      ],
+      "center": [
+        49,
+        600
+      ]
+    },
+    {
+      "ref": "e68",
+      "role": "button",
+      "label": "Insights",
+      "bounds": [
+        5,
+        618,
+        40,
+        653
+      ],
+      "center": [
+        22,
+        635
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e69",
+      "role": "text",
+      "label": "Insights",
+      "bounds": [
+        38,
+        627,
+        83,
+        645
+      ],
+      "center": [
+        60,
+        636
+      ]
+    },
+    {
+      "ref": "e70",
+      "role": "button",
+      "label": "Monetisation",
+      "bounds": [
+        5,
+        656,
+        40,
+        690
+      ],
+      "center": [
+        22,
+        673
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e71",
+      "role": "text",
+      "label": "Monetisation",
+      "bounds": [
+        38,
+        663,
+        111,
+        681
+      ],
+      "center": [
+        74,
+        672
+      ]
+    },
+    {
+      "ref": "e72",
+      "role": "button",
+      "label": "All tools",
+      "bounds": [
+        5,
+        692,
+        40,
+        726
+      ],
+      "center": [
+        22,
+        709
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e73",
+      "role": "text",
+      "label": "All tools",
+      "bounds": [
+        38,
+        700,
+        83,
+        718
+      ],
+      "center": [
+        60,
+        709
+      ]
+    },
+    {
+      "ref": "e74",
+      "role": "button",
+      "label": "Billing & payments",
+      "bounds": [
+        5,
+        751,
+        40,
+        786
+      ],
+      "center": [
+        22,
+        768
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e75",
+      "role": "text",
+      "label": "Billing & payments",
+      "bounds": [
+        38,
+        759,
+        139,
+        778
+      ],
+      "center": [
+        88,
+        768
+      ]
+    },
+    {
+      "ref": "e76",
+      "role": "button",
+      "label": "Audiences",
+      "bounds": [
+        5,
+        788,
+        40,
+        822
+      ],
+      "center": [
+        22,
+        805
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e77",
+      "role": "text",
+      "label": "Audiences",
+      "bounds": [
+        38,
+        797,
+        95,
+        814
+      ],
+      "center": [
+        66,
+        805
+      ]
+    },
+    {
+      "ref": "e78",
+      "role": "button",
+      "label": "Events Manager",
+      "bounds": [
+        5,
+        824,
+        40,
+        858
+      ],
+      "center": [
+        22,
+        841
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e79",
+      "role": "text",
+      "label": "Events Manager",
+      "bounds": [
+        38,
+        832,
+        126,
+        851
+      ],
+      "center": [
+        82,
+        841
+      ]
+    },
+    {
+      "ref": "e80",
+      "role": "button",
+      "label": "Edit sidebar navigation",
+      "bounds": [
+        5,
+        874,
+        40,
+        905
+      ],
+      "center": [
+        22,
+        889
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e81",
+      "role": "button",
+      "label": "Search",
+      "bounds": [
+        5,
+        2149,
+        40,
+        2149
+      ],
+      "center": [
+        22,
+        2149
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e82",
+      "role": "text",
+      "label": "Search",
+      "bounds": [
+        38,
+        2149,
+        110,
+        2149
+      ],
+      "center": [
+        74,
+        2149
+      ]
+    },
+    {
+      "ref": "e83",
+      "role": "button",
+      "label": "Get Started",
+      "bounds": [
+        5,
+        2149,
+        40,
+        2149
+      ],
+      "center": [
+        22,
+        2149
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e84",
+      "role": "text",
+      "label": "Get Started",
+      "bounds": [
+        38,
+        2149,
+        103,
+        2149
+      ],
+      "center": [
+        70,
+        2149
+      ]
+    },
+    {
+      "ref": "e85",
+      "role": "button",
+      "label": "Settings",
+      "bounds": [
+        5,
+        2149,
+        40,
+        2149
+      ],
+      "center": [
+        22,
+        2149
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e86",
+      "role": "text",
+      "label": "Settings",
+      "bounds": [
+        38,
+        2149,
+        85,
+        2149
+      ],
+      "center": [
+        61,
+        2149
+      ]
+    },
+    {
+      "ref": "e87",
+      "role": "button",
+      "label": "Help",
+      "bounds": [
+        5,
+        2149,
+        38,
+        2149
+      ],
+      "center": [
+        21,
+        2149
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e88",
+      "role": "text",
+      "label": "Help",
+      "bounds": [
+        38,
+        2149,
+        155,
+        2149
+      ],
+      "center": [
+        96,
+        2149
+      ]
+    },
+    {
+      "ref": "e89",
+      "role": "input",
+      "label": "business.facebook.com/latest/inbox/all?asset_id=1538148346050856",
+      "resource_id": "url_bar",
+      "bounds": [
+        42,
+        88,
+        844,
+        235
+      ],
+      "center": [
+        443,
+        161
+      ],
+      "clickable": true,
+      "editable": true
+    },
+    {
+      "ref": "e90",
+      "role": "button",
+      "label": "Enable/Disable Brave Shields",
+      "resource_id": "brave_shields_button",
+      "bounds": [
+        823,
+        109,
+        941,
+        214
+      ],
+      "center": [
+        882,
+        161
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e91",
+      "role": "button",
+      "label": "Manage Brave Rewards",
+      "resource_id": "brave_rewards_button",
+      "bounds": [
+        941,
+        109,
+        1059,
+        214
+      ],
+      "center": [
+        1000,
+        161
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e92",
+      "role": "button",
+      "label": "Open the home page · Bookmark this page · Search · Customize and control Google",
+      "resource_id": "tab_group_ui_container",
+      "bounds": [
+        0,
+        2127,
+        1080,
+        2274
+      ],
+      "center": [
+        540,
+        2200
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e93",
+      "role": "button",
+      "label": "Open the home page",
+      "resource_id": "bottom_home_button",
+      "bounds": [
+        32,
+        2148,
+        179,
+        2274
+      ],
+      "center": [
+        105,
+        2211
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e94",
+      "role": "button",
+      "label": "Bookmark this page",
+      "resource_id": "bottom_bookmark_button",
+      "bounds": [
+        238,
+        2148,
+        385,
+        2274
+      ],
+      "center": [
+        311,
+        2211
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e95",
+      "role": "button",
+      "label": "Search",
+      "resource_id": "search_accelerator",
+      "bounds": [
+        455,
+        2163,
+        623,
+        2258
+      ],
+      "center": [
+        539,
+        2210
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e96",
+      "role": "button",
+      "label": "Customize and control Google Chrome",
+      "resource_id": "bottom_tab_switcher_button",
+      "bounds": [
+        694,
+        2148,
+        841,
+        2274
+      ],
+      "center": [
+        767,
+        2211
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e97",
+      "role": "button",
+      "label": "Customize and control Google Chrome",
+      "resource_id": "menu_button_wrapper",
+      "bounds": [
+        901,
+        2148,
+        1048,
+        2274
+      ],
+      "center": [
+        974,
+        2211
+      ],
+      "clickable": true
+    },
+    {
+      "ref": "e98",
+      "role": "button",
+      "label": "",
+      "resource_id": "menu_button",
+      "bounds": [
+        901,
+        2148,
+        1048,
+        2274
+      ],
+      "center": [
+        974,
+        2211
+      ],
+      "clickable": true,
+      "unlabeled": true
+    }
+  ]
+}

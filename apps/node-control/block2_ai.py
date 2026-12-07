@@ -282,12 +282,20 @@ def inspect_pocket_ai() -> dict[str, Any]:
 
     cookies_ready = bool(info.get("cookies_ready"))
     api_key_ready = bool(info.get("api_key_ready"))
+    bridge_ready = bool(info.get("ready", True))
+    bridge_degraded = bool(info.get("degraded", False))
+    consec_fails = int(info.get("consecutive_failures") or 0)
+    last_err = str(info.get("last_error") or "")
     stale = c_age_sec is not None and c_age_sec > (48 * 3600)
 
     if not ok:
         state, label = "fault", "Stopped"
     elif not cookies_ready and not api_key_ready:
         state, label = "fault", "Auth Missing"
+    elif not bridge_ready:
+        state, label = "fault", f"Failing ({consec_fails} errs)"
+    elif bridge_degraded:
+        state, label = "warn", f"Degraded ({consec_fails} errs)"
     elif stale:
         state, label = "warn", "Cookies Aging"
     else:
@@ -295,11 +303,17 @@ def inspect_pocket_ai() -> dict[str, Any]:
 
     return {
         "reachable": ok,
+        "ready": bool(ok and (cookies_ready or api_key_ready) and bridge_ready),
+        "degraded": bridge_degraded,
+        "consecutive_failures": consec_fails,
+        "last_generate_ok_ts": int(info.get("last_generate_ok_ts") or 0),
+        "last_latency_ms": int(info.get("last_latency_ms") or 0),
+        "last_error": last_err,
         "http_status": code,
         "latency_ms": ms,
         "state": state,
         "label": label,
-        "model": str(info.get("model") or "gemini-2.5-flash"),
+        "model": str(info.get("model") or "auto"),
         "cost_mode": "$0 Cookies Stream" if cookies_ready else ("API Key" if api_key_ready else "Unconfigured"),
         "cookies_ready": cookies_ready,
         "api_key_ready": api_key_ready,

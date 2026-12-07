@@ -36,11 +36,104 @@ DEFAULT_DB_PATH = Path(
 )
 
 PERMANENT_LOCK_STATUSES = ("sending", "replied", "unconfirmed_locked", "locked_never")
+CANONICAL_DEDUPE_WINDOW_SEC = 48.0 * 3600.0
+DM_GHOST_SUPERSEDE_WINDOW_SEC = 24.0 * 3600.0
 _PRUNE_INTERVAL_SEC = 300.0
+
+LEGAL_FSM_TRANSITIONS: dict[str, frozenset[str]] = {
+    "waiting": frozenset({"waiting", "sending", "skipped", "failed_before_send", "locked_never", "replied"}),
+    "failed_before_send": frozenset({"waiting", "sending", "skipped", "failed_before_send", "locked_never", "replied"}),
+    "skipped": frozenset({"skipped", "waiting", "sending", "failed_before_send", "locked_never", "replied"}),
+    "sending": frozenset({"replied", "unconfirmed_locked", "failed_before_send", "skipped", "locked_never"}),
+    "replied": frozenset({"replied", "locked_never"}),
+    "unconfirmed_locked": frozenset({"unconfirmed_locked", "replied", "locked_never"}),
+    "locked_never": frozenset({"locked_never"}),
+}
+
+_STATUS_PRECEDENCE: dict[str, int] = {
+    "replied": 0,
+    "unconfirmed_locked": 1,
+    "locked_never": 2,
+    "sending": 3,
+    "failed_before_send": 4,
+    "waiting": 5,
+    "skipped": 6,
+}
+
+_SELECTED_ITEM_ID_RE = re.compile(r"(?:[?&]|^)selected_item_id=(\d{5,32})(?:&|$)")
+_CANONICAL_POST_ID_RE = re.compile(r"^post:(\d{5,32})$", re.IGNORECASE)
 
 _LEDGER_LOCK = threading.RLock()
 _INIT_PATHS: set[str] = set()
 _LAST_PRUNE_TS: float = 0.0
+
+
+def can_transition(
+    current_status: str,
+    target_status: str,
+    *,
+    operator: bool = False,
+) -> bool:
+    """Return True iff FSM transition current_status -> target_status is legal."""
+    cur = str(current_status or "").strip().lower()
+    tgt = str(target_status or "").strip().lower()
+    if not tgt:
+        return False
+    if operator:
+        return tgt in LEGAL_FSM_TRANSITIONS
+    if not cur:
+        return tgt in LEGAL_FSM_TRANSITIONS
+    allowed = LEGAL_FSM_TRANSITIONS.get(cur)
+    if allowed is None:
+        return False
+    return tgt in allowed
+
+
+def extract_selected_item_id(url: str) -> str:
+    """Extract canonical 'post:<digits>' identifier from Meta Business Suite URL."""
+    m = _SELECTED_ITEM_ID_RE.search(str(url or "").strip())
+    return f"post:{m.group(1)}" if m else ""
+
+
+def normalize_steps(
+    steps: list[dict[str, Any]] | None,
+    *,
+    default_ts: float | None = None,
+) -> list[dict[str, Any]]:
+    """Normalize Block 3 & Block 4 attempt steps to a single canonical contract."""
+    if not steps:
+        return []
+    now = float(default_ts if default_ts is not None else time.time())
+    out: list[dict[str, Any]] = []
+    for raw in steps:
+        if not isinstance(raw, dict):
+            continue
+        step_name = str(raw.get("step") or "step").strip() or "step"
+        if "ok" in raw and raw["ok"] is not None:
+            ok_val = bool(raw["ok"])
+        else:
+            st_str = str(raw.get("status") or "ok").strip().lower()
+            ok_val = st_str in ("ok", "pass", "passed", "sent", "confirmed", "true", "1", "")
+        try:
+            ms_val = round(float(raw.get("ms") or 0.0), 1)
+        except (TypeError, ValueError):
+            ms_val = 0.0
+        note_val = str(raw.get("note") if raw.get("note") not in (None, "") else raw.get("detail") or "").strip()
+        try:
+            ts_val = float(raw.get("ts") or now)
+        except (TypeError, ValueError):
+            ts_val = now
+        out.append(
+            {
+                "step": step_name,
+                "ok": ok_val,
+                "ms": ms_val,
+                "note": note_val,
+                "detail": note_val,
+                "ts": round(ts_val, 3),
+            }
+        )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -63,8 +156,12 @@ def normalize_actor(name: str) -> str:
 
 
 def normalize_post_key(title: str) -> str:
-    """Normalize a post/Reel title to its first 64 canonical chars ('' for DMs)."""
-    s = _strip_noise_and_fold(title)
+    """Normalize a post/Reel key: preserve canonical 'post:<selected_item_id>', else 64 folded chars."""
+    raw = str(title or "").strip()
+    m = _CANONICAL_POST_ID_RE.match(raw)
+    if m:
+        return f"post:{m.group(1)}"
+    s = _strip_noise_and_fold(raw)
     s = re.sub(r"[\s]*(?:\.{2,}|…)+$", "", s).strip()
     return s.lower()[:64]
 
@@ -240,6 +337,8 @@ def init_ledger_db(db_path: Path | None = None) -> sqlite3.Connection:
                 );
                 CREATE INDEX IF NOT EXISTS idx_engagement_items_actor
                     ON engagement_items(asset_id, channel, actor_norm, post_key);
+                CREATE INDEX IF NOT EXISTS idx_engagement_items_inbound
+                    ON engagement_items(asset_id, channel, actor_norm, inbound_hash, updated_ts DESC);
                 CREATE INDEX IF NOT EXISTS idx_engagement_items_queue
                     ON engagement_items(page_key, channel, status, updated_ts DESC);
 
@@ -353,6 +452,63 @@ def _maybe_prune_attempts(conn: sqlite3.Connection) -> None:
 # Idempotency & Write-Ahead Intent Protocol
 # ---------------------------------------------------------------------------
 
+def _is_permanently_skipped_row(row: sqlite3.Row | dict[str, Any]) -> bool:
+    st = str(row["status"] or "").strip().lower()
+    if st != "skipped":
+        return False
+    if str(row["locked_by"] or "").strip().lower() == "operator":
+        return True
+    rsn = str(row["reason"] or "").lower()
+    return "no 'send message'" in rsn
+
+
+def _find_canonical_existing_conn(
+    conn: sqlite3.Connection,
+    asset_id: str,
+    channel: str,
+    actor_norm: str,
+    *,
+    idem_key: str,
+    inbound_hash: str,
+    now: float,
+    window_sec: float = CANONICAL_DEDUPE_WINDOW_SEC,
+) -> sqlite3.Row | None:
+    """Find an existing canonical row by exact idem_key OR 48h (asset, channel, actor, inbound_hash)."""
+    exact = conn.execute(
+        "SELECT * FROM engagement_items WHERE idem_key = ? LIMIT 1",
+        (idem_key,),
+    ).fetchone()
+    if exact is not None:
+        return exact
+    if not inbound_hash:
+        return None
+    cutoff = now - max(0.0, float(window_sec))
+    rows = conn.execute(
+        """
+        SELECT * FROM engagement_items
+        WHERE asset_id = ?
+          AND channel = ?
+          AND actor_norm = ?
+          AND inbound_hash = ?
+          AND updated_ts >= ?
+        ORDER BY updated_ts DESC, id ASC
+        LIMIT 10
+        """,
+        (asset_id, channel, actor_norm, inbound_hash, cutoff),
+    ).fetchall()
+    if not rows:
+        return None
+    return min(
+        rows,
+        key=lambda r: (
+            _STATUS_PRECEDENCE.get(str(r["status"] or "").lower(), 9),
+            0 if str(r["post_key"] or "").startswith("post:") else (1 if str(r["post_key"] or "") else 2),
+            -int(r["attempt_count"] or 0),
+            int(r["id"]),
+        ),
+    )
+
+
 def _check_blocked_conn(
     conn: sqlite3.Connection,
     asset_id: str,
@@ -366,14 +522,19 @@ def _check_blocked_conn(
     ch = str(channel or "").strip().lower()
     act_norm = normalize_actor(actor_name)
     pkey = "" if ch == "direct_dm" else normalize_post_key(post_key)
+    ihash = hash_inbound(inbound_text)
     idem = make_idem_key(aid, ch, actor_name, post_key=pkey, inbound_text=inbound_text)
+    now = time.time()
 
     # Match 1: exact idem_key in a permanently blocking state
     row = conn.execute(
         """
-        SELECT id, status, reason FROM engagement_items
+        SELECT id, status, reason, locked_by FROM engagement_items
         WHERE idem_key = ?
-          AND status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+          AND (
+              status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+              OR (status = 'skipped' AND locked_by = 'operator')
+          )
         LIMIT 1
         """,
         (idem,),
@@ -382,7 +543,7 @@ def _check_blocked_conn(
         return True, f"Permanent lock ({row['status']}): {row['reason']}", int(row["id"])
 
     if ch in ("public_comment", "c2dm"):
-        # Match 2: same (asset_id, channel, actor_norm) and same post_key OR migrated post_key='' OR locked_never
+        # Match 2a: same (asset_id, channel, actor_norm) and same post_key OR migrated post_key='' OR locked_never
         row2 = conn.execute(
             """
             SELECT id, status, reason FROM engagement_items
@@ -403,6 +564,39 @@ def _check_blocked_conn(
         ).fetchone()
         if row2:
             return True, f"Permanent lock ({row2['status']}): {row2['reason']}", int(row2["id"])
+
+        # Match 2b (v3.2.2 Invariant 1): 48h canonical guard on (asset_id, channel, actor_norm, inbound_hash)
+        # Blocks duplicate send even if Meta mutates post titles or returns a stale right-pane.
+        if ihash:
+            row2b = conn.execute(
+                """
+                SELECT id, status, reason, locked_by FROM engagement_items
+                WHERE asset_id = ?
+                  AND channel = ?
+                  AND actor_norm = ?
+                  AND inbound_hash = ?
+                  AND updated_ts >= ?
+                  AND (
+                      status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+                      OR (status = 'skipped' AND locked_by = 'operator')
+                  )
+                ORDER BY CASE status
+                    WHEN 'locked_never' THEN 0
+                    WHEN 'sending' THEN 1
+                    WHEN 'unconfirmed_locked' THEN 2
+                    WHEN 'replied' THEN 3
+                    ELSE 4
+                END, updated_ts DESC
+                LIMIT 1
+                """,
+                (aid, ch, act_norm, ihash, now - CANONICAL_DEDUPE_WINDOW_SEC),
+            ).fetchone()
+            if row2b:
+                return (
+                    True,
+                    f"Canonical 48h lock ({row2b['status']}): {row2b['reason']}",
+                    int(row2b["id"]),
+                )
     elif ch == "direct_dm":
         # Match 3: exact idem_key (already checked) OR active/locked thread status
         row3 = conn.execute(
@@ -424,20 +618,20 @@ def _check_blocked_conn(
         if row3:
             return True, f"Permanent lock ({row3['status']}): {row3['reason']}", int(row3["id"])
 
-    # Special c2dm guard: no 'Send message' button on same post prevents infinite loops (e.g., Elvia Ruiz)
+    # Special c2dm guard: no 'Send message' button on same post (or same inbound within 48h) prevents infinite loops
     if ch == "c2dm":
         skip_rows = conn.execute(
             """
-            SELECT id, reason FROM engagement_items
+            SELECT id, reason, post_key, inbound_hash, updated_ts FROM engagement_items
             WHERE asset_id = ?
               AND channel = 'c2dm'
               AND actor_norm = ?
-              AND post_key = ?
               AND status = 'skipped'
+              AND (post_key = ? OR (? != '' AND inbound_hash = ? AND updated_ts >= ?))
             ORDER BY updated_ts DESC
             LIMIT 5
             """,
-            (aid, act_norm, pkey),
+            (aid, act_norm, pkey, ihash, ihash, now - CANONICAL_DEDUPE_WINDOW_SEC),
         ).fetchall()
         for sr in skip_rows:
             if "no 'send message'" in str(sr["reason"] or "").lower():
@@ -479,6 +673,7 @@ def begin_send_intent(
     channel: str,
     actor_name: str,
     post_title: str = "",
+    post_key: str = "",
     inbound_text: str = "",
     draft_text: str = "",
     score: int = 0,
@@ -495,12 +690,12 @@ def begin_send_intent(
     actor = str(actor_name or "").strip()
     act_norm = normalize_actor(actor)
     ptitle = "" if ch == "direct_dm" else str(post_title or "").strip()
-    pkey = "" if ch == "direct_dm" else normalize_post_key(ptitle)
+    pkey = "" if ch == "direct_dm" else normalize_post_key(post_key or ptitle)
     inb = str(inbound_text or "").strip()
     ihash = hash_inbound(inb)
     idem = make_idem_key(aid, ch, actor, post_key=pkey, inbound_text=inb)
-    steps_json = json.dumps(steps or [], ensure_ascii=False)
     now = time.time()
+    steps_json = json.dumps(normalize_steps(steps, default_ts=now), ensure_ascii=False)
 
     with _LEDGER_LOCK:
         conn = init_ledger_db(db_path)
@@ -546,59 +741,137 @@ def begin_send_intent(
                         "attempt_id": "",
                     }
 
-                conn.execute(
-                    """
-                    INSERT INTO engagement_items(
-                        idem_key, page_key, asset_id, channel, actor_name, actor_norm,
-                        post_key, post_title, inbound_text, inbound_hash,
-                        outbound_text, draft_text, score, tier, status, reason,
-                        attempt_count, locked_by, first_seen_ts, last_attempt_ts,
-                        replied_ts, updated_ts
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 'sending',
-                              'Send intent locked', 1, '', ?, ?, 0, ?)
-                    ON CONFLICT(idem_key) DO UPDATE SET
-                        page_key = excluded.page_key,
-                        asset_id = excluded.asset_id,
-                        actor_name = excluded.actor_name,
-                        actor_norm = excluded.actor_norm,
-                        post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE engagement_items.post_key END,
-                        post_title = CASE WHEN excluded.post_title != '' THEN excluded.post_title ELSE engagement_items.post_title END,
-                        inbound_text = CASE WHEN excluded.inbound_text != '' THEN excluded.inbound_text ELSE engagement_items.inbound_text END,
-                        inbound_hash = CASE WHEN excluded.inbound_hash != '' THEN excluded.inbound_hash ELSE engagement_items.inbound_hash END,
-                        draft_text = excluded.draft_text,
-                        score = CASE WHEN excluded.score > 0 THEN excluded.score ELSE engagement_items.score END,
-                        tier = CASE WHEN excluded.tier != '' THEN excluded.tier ELSE engagement_items.tier END,
-                        status = 'sending',
-                        reason = 'Send intent locked',
-                        attempt_count = engagement_items.attempt_count + 1,
-                        locked_by = '',
-                        last_attempt_ts = excluded.last_attempt_ts,
-                        updated_ts = excluded.updated_ts
-                    """,
-                    (
-                        idem,
-                        pk,
-                        aid,
-                        ch,
-                        actor,
-                        act_norm,
-                        pkey,
-                        ptitle,
-                        inb,
-                        ihash,
-                        str(draft_text or ""),
-                        int(score or 0),
-                        str(tier or ""),
-                        now,
-                        now,
-                        now,
-                    ),
+                existing = _find_canonical_existing_conn(
+                    conn,
+                    aid,
+                    ch,
+                    act_norm,
+                    idem_key=idem,
+                    inbound_hash=ihash,
+                    now=now,
                 )
-                item_row = conn.execute(
-                    "SELECT id FROM engagement_items WHERE idem_key = ?",
-                    (idem,),
-                ).fetchone()
-                item_id = int(item_row["id"])
+                if existing is not None:
+                    cur_status = str(existing["status"] or "").lower()
+                    if not can_transition(cur_status, "sending") or _is_permanently_skipped_row(existing):
+                        att_id = f"att_{int(now * 1000)}_{uuid.uuid4().hex[:8]}"
+                        conn.execute(
+                            """
+                            INSERT INTO engagement_attempts(
+                                attempt_id, item_id, idem_key, page_key, asset_id,
+                                channel, actor_name, post_title, sweep_id, trigger,
+                                outcome, error_code, total_ms, steps_json, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'blocked_duplicate', 'ILLEGAL_FSM_TRANSITION', 0, ?, ?)
+                            """,
+                            (
+                                att_id,
+                                int(existing["id"]),
+                                str(existing["idem_key"]),
+                                pk,
+                                aid,
+                                ch,
+                                actor,
+                                ptitle,
+                                str(sweep_id or ""),
+                                str(trigger or "auto"),
+                                steps_json,
+                                now,
+                            ),
+                        )
+                        return {
+                            "allowed": False,
+                            "reason": f"FSM lock ({cur_status}): {existing['reason']}",
+                            "item_id": int(existing["id"]),
+                            "attempt_id": "",
+                        }
+                    item_id = int(existing["id"])
+                    idem = str(existing["idem_key"])
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET page_key = ?,
+                            asset_id = ?,
+                            actor_name = ?,
+                            actor_norm = ?,
+                            post_key = CASE
+                                WHEN ? LIKE 'post:%' THEN ?
+                                WHEN post_key = '' AND ? != '' THEN ?
+                                ELSE post_key
+                            END,
+                            post_title = CASE WHEN ? != '' THEN ? ELSE post_title END,
+                            inbound_text = CASE WHEN ? != '' THEN ? ELSE inbound_text END,
+                            inbound_hash = CASE WHEN ? != '' THEN ? ELSE inbound_hash END,
+                            draft_text = ?,
+                            score = CASE WHEN ? > 0 THEN ? ELSE score END,
+                            tier = CASE WHEN ? != '' THEN ? ELSE tier END,
+                            status = 'sending',
+                            reason = 'Send intent locked',
+                            attempt_count = attempt_count + 1,
+                            locked_by = '',
+                            last_attempt_ts = ?,
+                            updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            pk,
+                            aid,
+                            actor,
+                            act_norm,
+                            pkey,
+                            pkey,
+                            pkey,
+                            pkey,
+                            ptitle,
+                            ptitle,
+                            inb,
+                            inb,
+                            ihash,
+                            ihash,
+                            str(draft_text or ""),
+                            int(score or 0),
+                            int(score or 0),
+                            str(tier or ""),
+                            str(tier or ""),
+                            now,
+                            now,
+                            item_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO engagement_items(
+                            idem_key, page_key, asset_id, channel, actor_name, actor_norm,
+                            post_key, post_title, inbound_text, inbound_hash,
+                            outbound_text, draft_text, score, tier, status, reason,
+                            attempt_count, locked_by, first_seen_ts, last_attempt_ts,
+                            replied_ts, updated_ts
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 'sending',
+                                  'Send intent locked', 1, '', ?, ?, 0, ?)
+                        """,
+                        (
+                            idem,
+                            pk,
+                            aid,
+                            ch,
+                            actor,
+                            act_norm,
+                            pkey,
+                            ptitle,
+                            inb,
+                            ihash,
+                            str(draft_text or ""),
+                            int(score or 0),
+                            str(tier or ""),
+                            now,
+                            now,
+                            now,
+                        ),
+                    )
+                    item_row = conn.execute(
+                        "SELECT id FROM engagement_items WHERE idem_key = ?",
+                        (idem,),
+                    ).fetchone()
+                    item_id = int(item_row["id"])
                 attempt_id = f"att_{int(now * 1000)}_{uuid.uuid4().hex[:8]}"
                 conn.execute(
                     """
@@ -643,12 +916,21 @@ def finalize_send_confirmed(
     total_ms: float = 0.0,
     db_path: Path | None = None,
 ) -> None:
-    """Mark an in-flight send as confirmed delivered ('replied')."""
+    """Mark an in-flight send as confirmed delivered ('replied') and close DM ghost drafts."""
     now = time.time()
+    norm_steps = normalize_steps(steps, default_ts=now) if steps is not None else None
     with _LEDGER_LOCK:
         conn = init_ledger_db(db_path)
         try:
             with _immediate_tx(conn):
+                row = conn.execute(
+                    "SELECT id, asset_id, channel, actor_norm, status FROM engagement_items WHERE id = ?",
+                    (int(item_id),),
+                ).fetchone()
+                if row is not None and not can_transition(str(row["status"] or ""), "replied"):
+                    raise ValueError(
+                        f"Illegal FSM transition {row['status']!r} -> 'replied' for item {item_id}"
+                    )
                 conn.execute(
                     """
                     UPDATE engagement_items
@@ -662,7 +944,30 @@ def finalize_send_confirmed(
                     """,
                     (str(outbound_text or ""), now, now, int(item_id)),
                 )
-                if steps is not None:
+                # v3.2.2 Invariant 1: Auto-resolve sibling ghost waiting/draft DM rows for same buyer within 24h
+                if row is not None and str(row["channel"] or "").lower() == "direct_dm":
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET status = 'skipped',
+                            reason = 'Superseded by confirmed DM reply',
+                            updated_ts = ?
+                        WHERE id != ?
+                          AND asset_id = ?
+                          AND channel = 'direct_dm'
+                          AND actor_norm = ?
+                          AND status IN ('waiting', 'failed_before_send')
+                          AND updated_ts >= ?
+                        """,
+                        (
+                            now,
+                            int(item_id),
+                            str(row["asset_id"] or ""),
+                            str(row["actor_norm"] or ""),
+                            now - DM_GHOST_SUPERSEDE_WINDOW_SEC,
+                        ),
+                    )
+                if norm_steps is not None:
                     conn.execute(
                         """
                         UPDATE engagement_attempts
@@ -672,7 +977,7 @@ def finalize_send_confirmed(
                             steps_json = ?
                         WHERE attempt_id = ?
                         """,
-                        (float(total_ms or 0.0), json.dumps(steps, ensure_ascii=False), str(attempt_id)),
+                        (float(total_ms or 0.0), json.dumps(norm_steps, ensure_ascii=False), str(attempt_id)),
                     )
                 else:
                     conn.execute(
@@ -704,23 +1009,32 @@ def finalize_send_unconfirmed_locked(
     now = time.time()
     out_txt = str(outbound_text or "")
     rsn = str(reason or "Post-send verification inconclusive — locked against duplicate retry")
+    norm_steps = normalize_steps(steps, default_ts=now) if steps is not None else None
     with _LEDGER_LOCK:
         conn = init_ledger_db(db_path)
         try:
             with _immediate_tx(conn):
-                conn.execute(
-                    """
-                    UPDATE engagement_items
-                    SET status = 'unconfirmed_locked',
-                        locked_by = 'system',
-                        outbound_text = CASE WHEN ? != '' THEN ? ELSE outbound_text END,
-                        reason = ?,
-                        updated_ts = ?
-                    WHERE id = ?
-                    """,
-                    (out_txt, out_txt, rsn, now, int(item_id)),
-                )
-                if steps is not None:
+                row = conn.execute(
+                    "SELECT status FROM engagement_items WHERE id = ?",
+                    (int(item_id),),
+                ).fetchone()
+                if row is not None and str(row["status"] or "").lower() in ("replied", "locked_never"):
+                    # Never downgrade an already-confirmed or permanently-locked item
+                    pass
+                else:
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET status = 'unconfirmed_locked',
+                            locked_by = 'system',
+                            outbound_text = CASE WHEN ? != '' THEN ? ELSE outbound_text END,
+                            reason = ?,
+                            updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (out_txt, out_txt, rsn, now, int(item_id)),
+                    )
+                if norm_steps is not None:
                     conn.execute(
                         """
                         UPDATE engagement_attempts
@@ -730,7 +1044,7 @@ def finalize_send_unconfirmed_locked(
                             steps_json = ?
                         WHERE attempt_id = ?
                         """,
-                        (float(total_ms or 0.0), json.dumps(steps, ensure_ascii=False), str(attempt_id)),
+                        (float(total_ms or 0.0), json.dumps(norm_steps, ensure_ascii=False), str(attempt_id)),
                     )
                 else:
                     conn.execute(
@@ -762,10 +1076,19 @@ def abort_before_submit(
     now = time.time()
     new_status = "skipped" if mark_skipped else "failed_before_send"
     err_code = "SKIPPED" if mark_skipped else "ABORTED_BEFORE_SUBMIT"
+    norm_steps = normalize_steps(steps, default_ts=now) if steps is not None else None
     with _LEDGER_LOCK:
         conn = init_ledger_db(db_path)
         try:
             with _immediate_tx(conn):
+                row = conn.execute(
+                    "SELECT status FROM engagement_items WHERE id = ?",
+                    (int(item_id),),
+                ).fetchone()
+                if row is not None and not can_transition(str(row["status"] or ""), new_status):
+                    raise ValueError(
+                        f"Illegal FSM transition {row['status']!r} -> {new_status!r} for item {item_id}"
+                    )
                 conn.execute(
                     """
                     UPDATE engagement_items
@@ -777,7 +1100,7 @@ def abort_before_submit(
                     """,
                     (new_status, str(reason or ""), now, int(item_id)),
                 )
-                if steps is not None:
+                if norm_steps is not None:
                     conn.execute(
                         """
                         UPDATE engagement_attempts
@@ -787,7 +1110,7 @@ def abort_before_submit(
                             steps_json = ?
                         WHERE attempt_id = ?
                         """,
-                        (new_status, err_code, float(total_ms or 0.0), json.dumps(steps, ensure_ascii=False), str(attempt_id)),
+                        (new_status, err_code, float(total_ms or 0.0), json.dumps(norm_steps, ensure_ascii=False), str(attempt_id)),
                     )
                 else:
                     conn.execute(
@@ -812,6 +1135,7 @@ def record_attempt_only(
     channel: str,
     actor_name: str,
     post_title: str = "",
+    post_key: str = "",
     inbound_text: str = "",
     score: int = 0,
     tier: str = "",
@@ -830,7 +1154,7 @@ def record_attempt_only(
     actor = str(actor_name or "").strip()
     act_norm = normalize_actor(actor)
     ptitle = "" if ch == "direct_dm" else str(post_title or "").strip()
-    pkey = "" if ch == "direct_dm" else normalize_post_key(ptitle)
+    pkey = "" if ch == "direct_dm" else normalize_post_key(post_key or ptitle)
     inb = str(inbound_text or "").strip()
     ihash = hash_inbound(inb)
     idem = make_idem_key(aid, ch, actor, post_key=pkey, inbound_text=inb)
@@ -846,79 +1170,121 @@ def record_attempt_only(
         target_status = "waiting"
 
     err_code = "" if out in ("replied", "waiting") else out.upper()[:40]
-    steps_json = json.dumps(steps or [], ensure_ascii=False)
+    steps_json = json.dumps(normalize_steps(steps, default_ts=now), ensure_ascii=False)
 
     with _LEDGER_LOCK:
         conn = init_ledger_db(db_path)
         try:
             with _immediate_tx(conn):
-                conn.execute(
-                    """
-                    INSERT INTO engagement_items(
-                        idem_key, page_key, asset_id, channel, actor_name, actor_norm,
-                        post_key, post_title, inbound_text, inbound_hash,
-                        outbound_text, draft_text, score, tier, status, reason,
-                        attempt_count, locked_by, first_seen_ts, last_attempt_ts,
-                        replied_ts, updated_ts
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, 1, '', ?, ?, 0, ?)
-                    ON CONFLICT(idem_key) DO UPDATE SET
-                        page_key = excluded.page_key,
-                        asset_id = excluded.asset_id,
-                        actor_name = excluded.actor_name,
-                        actor_norm = excluded.actor_norm,
-                        post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE engagement_items.post_key END,
-                        post_title = CASE WHEN excluded.post_title != '' THEN excluded.post_title ELSE engagement_items.post_title END,
-                        inbound_text = CASE WHEN excluded.inbound_text != '' THEN excluded.inbound_text ELSE engagement_items.inbound_text END,
-                        inbound_hash = CASE WHEN excluded.inbound_hash != '' THEN excluded.inbound_hash ELSE engagement_items.inbound_hash END,
-                        score = CASE WHEN excluded.score > 0 THEN excluded.score ELSE engagement_items.score END,
-                        tier = CASE WHEN excluded.tier != '' THEN excluded.tier ELSE engagement_items.tier END,
-                        status = CASE
-                            WHEN engagement_items.status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
-                                THEN engagement_items.status
-                            WHEN engagement_items.status = 'skipped'
-                                 AND LOWER(engagement_items.reason) LIKE '%no ''send message''%'
-                                THEN engagement_items.status
-                            ELSE excluded.status
-                        END,
-                        reason = CASE
-                            WHEN engagement_items.status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
-                                THEN engagement_items.reason
-                            WHEN engagement_items.status = 'skipped'
-                                 AND LOWER(engagement_items.reason) LIKE '%no ''send message''%'
-                                THEN engagement_items.reason
-                            WHEN excluded.reason != ''
-                                THEN excluded.reason
-                            ELSE engagement_items.reason
-                        END,
-                        attempt_count = engagement_items.attempt_count + 1,
-                        last_attempt_ts = excluded.last_attempt_ts,
-                        updated_ts = excluded.updated_ts
-                    """,
-                    (
-                        idem,
-                        pk,
-                        aid,
-                        ch,
-                        actor,
-                        act_norm,
-                        pkey,
-                        ptitle,
-                        inb,
-                        ihash,
-                        int(score or 0),
-                        str(tier or ""),
-                        target_status,
-                        rsn,
-                        now,
-                        now,
-                        now,
-                    ),
+                existing = _find_canonical_existing_conn(
+                    conn,
+                    aid,
+                    ch,
+                    act_norm,
+                    idem_key=idem,
+                    inbound_hash=ihash,
+                    now=now,
                 )
-                item_row = conn.execute(
-                    "SELECT id FROM engagement_items WHERE idem_key = ?",
-                    (idem,),
-                ).fetchone()
-                item_id = int(item_row["id"])
+                if existing is not None:
+                    item_id = int(existing["id"])
+                    idem = str(existing["idem_key"])
+                    cur_status = str(existing["status"] or "").lower()
+                    keep_status = (
+                        cur_status in PERMANENT_LOCK_STATUSES
+                        or _is_permanently_skipped_row(existing)
+                    )
+                    next_status = cur_status if keep_status else target_status
+                    next_reason = (
+                        str(existing["reason"] or "")
+                        if keep_status
+                        else (rsn if rsn else str(existing["reason"] or ""))
+                    )
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET page_key = ?,
+                            asset_id = ?,
+                            actor_name = ?,
+                            actor_norm = ?,
+                            post_key = CASE
+                                WHEN ? LIKE 'post:%' THEN ?
+                                WHEN post_key = '' AND ? != '' THEN ?
+                                ELSE post_key
+                            END,
+                            post_title = CASE WHEN ? != '' THEN ? ELSE post_title END,
+                            inbound_text = CASE WHEN ? != '' THEN ? ELSE inbound_text END,
+                            inbound_hash = CASE WHEN ? != '' THEN ? ELSE inbound_hash END,
+                            score = CASE WHEN ? > 0 THEN ? ELSE score END,
+                            tier = CASE WHEN ? != '' THEN ? ELSE tier END,
+                            status = ?,
+                            reason = ?,
+                            attempt_count = attempt_count + 1,
+                            last_attempt_ts = ?,
+                            updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            pk,
+                            aid,
+                            actor,
+                            act_norm,
+                            pkey,
+                            pkey,
+                            pkey,
+                            pkey,
+                            ptitle,
+                            ptitle,
+                            inb,
+                            inb,
+                            ihash,
+                            ihash,
+                            int(score or 0),
+                            int(score or 0),
+                            str(tier or ""),
+                            str(tier or ""),
+                            next_status,
+                            next_reason,
+                            now,
+                            now,
+                            item_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO engagement_items(
+                            idem_key, page_key, asset_id, channel, actor_name, actor_norm,
+                            post_key, post_title, inbound_text, inbound_hash,
+                            outbound_text, draft_text, score, tier, status, reason,
+                            attempt_count, locked_by, first_seen_ts, last_attempt_ts,
+                            replied_ts, updated_ts
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, 1, '', ?, ?, 0, ?)
+                        """,
+                        (
+                            idem,
+                            pk,
+                            aid,
+                            ch,
+                            actor,
+                            act_norm,
+                            pkey,
+                            ptitle,
+                            inb,
+                            ihash,
+                            int(score or 0),
+                            str(tier or ""),
+                            target_status,
+                            rsn,
+                            now,
+                            now,
+                            now,
+                        ),
+                    )
+                    item_row = conn.execute(
+                        "SELECT id FROM engagement_items WHERE idem_key = ?",
+                        (idem,),
+                    ).fetchone()
+                    item_id = int(item_row["id"])
                 attempt_id = f"att_{int(now * 1000)}_{uuid.uuid4().hex[:8]}"
                 conn.execute(
                     """
@@ -965,9 +1331,10 @@ def record_scan_items(
     items: list[dict[str, Any]],
     *,
     post_title: str = "",
+    post_key: str = "",
     db_path: Path | None = None,
 ) -> int:
-    """Upsert scanned items as 'waiting'/'skipped' without EVER downgrading locked statuses."""
+    """Upsert scanned items as 'waiting'/'skipped' without EVER downgrading locked statuses or duplicating shifted-post rows."""
     if not items:
         return 0
     ch = str(channel or "").strip().lower()
@@ -994,7 +1361,8 @@ def record_scan_items(
                         continue
                     act_norm = normalize_actor(actor)
                     item_post = "" if ch == "direct_dm" else str(it.get("post_title") or post_title or "").strip()
-                    pkey = "" if ch == "direct_dm" else normalize_post_key(item_post)
+                    raw_pkey = "" if ch == "direct_dm" else str(it.get("post_key") or post_key or item_post or "").strip()
+                    pkey = "" if ch == "direct_dm" else normalize_post_key(raw_pkey)
                     inb = str(
                         it.get("inbound_text")
                         or it.get("text")
@@ -1013,6 +1381,83 @@ def record_scan_items(
                     tier = str(it.get("tier") or "")
                     draft = str(it.get("draft_text") or "")
 
+                    existing = _find_canonical_existing_conn(
+                        conn,
+                        aid,
+                        ch,
+                        act_norm,
+                        idem_key=idem,
+                        inbound_hash=ihash,
+                        now=now,
+                    )
+                    if existing is not None:
+                        cur_status = str(existing["status"] or "").lower()
+                        keep_status = (
+                            cur_status in PERMANENT_LOCK_STATUSES
+                            or _is_permanently_skipped_row(existing)
+                        )
+                        next_status = cur_status if keep_status else target_status
+                        next_reason = (
+                            str(existing["reason"] or "")
+                            if keep_status
+                            else (rsn if rsn else str(existing["reason"] or ""))
+                        )
+                        conn.execute(
+                            """
+                            UPDATE engagement_items
+                            SET page_key = ?,
+                                asset_id = ?,
+                                actor_name = ?,
+                                actor_norm = ?,
+                                post_key = CASE
+                                    WHEN ? LIKE 'post:%' THEN ?
+                                    WHEN post_key = '' AND ? != '' THEN ?
+                                    ELSE post_key
+                                END,
+                                post_title = CASE
+                                    WHEN post_title = '' AND ? != '' THEN ?
+                                    ELSE post_title
+                                END,
+                                inbound_text = CASE WHEN ? != '' THEN ? ELSE inbound_text END,
+                                inbound_hash = CASE WHEN ? != '' THEN ? ELSE inbound_hash END,
+                                draft_text = CASE WHEN ? != '' THEN ? ELSE draft_text END,
+                                score = CASE WHEN ? > 0 THEN ? ELSE score END,
+                                tier = CASE WHEN ? != '' THEN ? ELSE tier END,
+                                status = ?,
+                                reason = ?,
+                                updated_ts = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                pk,
+                                aid,
+                                actor,
+                                act_norm,
+                                pkey,
+                                pkey,
+                                pkey,
+                                pkey,
+                                item_post,
+                                item_post,
+                                inb,
+                                inb,
+                                ihash,
+                                ihash,
+                                draft,
+                                draft,
+                                score,
+                                score,
+                                tier,
+                                tier,
+                                next_status,
+                                next_reason,
+                                now,
+                                int(existing["id"]),
+                            ),
+                        )
+                        processed += 1
+                        continue
+
                     conn.execute(
                         """
                         INSERT INTO engagement_items(
@@ -1022,37 +1467,6 @@ def record_scan_items(
                             attempt_count, locked_by, first_seen_ts, last_attempt_ts,
                             replied_ts, updated_ts
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, 0, '', ?, 0, 0, ?)
-                        ON CONFLICT(idem_key) DO UPDATE SET
-                            page_key = excluded.page_key,
-                            asset_id = excluded.asset_id,
-                            actor_name = excluded.actor_name,
-                            actor_norm = excluded.actor_norm,
-                            post_key = CASE WHEN excluded.post_key != '' THEN excluded.post_key ELSE engagement_items.post_key END,
-                            post_title = CASE WHEN excluded.post_title != '' THEN excluded.post_title ELSE engagement_items.post_title END,
-                            inbound_text = CASE WHEN excluded.inbound_text != '' THEN excluded.inbound_text ELSE engagement_items.inbound_text END,
-                            inbound_hash = CASE WHEN excluded.inbound_hash != '' THEN excluded.inbound_hash ELSE engagement_items.inbound_hash END,
-                            draft_text = CASE WHEN excluded.draft_text != '' THEN excluded.draft_text ELSE engagement_items.draft_text END,
-                            score = CASE WHEN excluded.score > 0 THEN excluded.score ELSE engagement_items.score END,
-                            tier = CASE WHEN excluded.tier != '' THEN excluded.tier ELSE engagement_items.tier END,
-                            status = CASE
-                                WHEN engagement_items.status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
-                                    THEN engagement_items.status
-                                WHEN engagement_items.status = 'skipped'
-                                     AND LOWER(engagement_items.reason) LIKE '%no ''send message''%'
-                                    THEN engagement_items.status
-                                ELSE excluded.status
-                            END,
-                            reason = CASE
-                                WHEN engagement_items.status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
-                                    THEN engagement_items.reason
-                                WHEN engagement_items.status = 'skipped'
-                                     AND LOWER(engagement_items.reason) LIKE '%no ''send message''%'
-                                    THEN engagement_items.reason
-                                WHEN excluded.reason != ''
-                                    THEN excluded.reason
-                                ELSE engagement_items.reason
-                            END,
-                            updated_ts = excluded.updated_ts
                         """,
                         (
                             idem,
@@ -1076,6 +1490,208 @@ def record_scan_items(
                     )
                     processed += 1
             return processed
+        finally:
+            conn.close()
+
+
+def reconcile_duplicate_rows(db_path: Path | None = None) -> dict[str, int]:
+    """Idempotently collapse duplicate (asset, channel, actor, inbound_hash) groups and DM ghost drafts."""
+    now = time.time()
+    groups_collapsed = 0
+    rows_removed = 0
+    attempts_repointed = 0
+    dm_ghosts_resolved = 0
+
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                dup_groups = conn.execute(
+                    """
+                    SELECT asset_id, channel, actor_norm, inbound_hash, COUNT(*) AS cnt
+                    FROM engagement_items
+                    WHERE inbound_hash != ''
+                    GROUP BY asset_id, channel, actor_norm, inbound_hash
+                    HAVING cnt > 1
+                    """
+                ).fetchall()
+
+                for grp in dup_groups:
+                    rows = conn.execute(
+                        """
+                        SELECT * FROM engagement_items
+                        WHERE asset_id = ?
+                          AND channel = ?
+                          AND actor_norm = ?
+                          AND inbound_hash = ?
+                        ORDER BY id ASC
+                        """,
+                        (grp["asset_id"], grp["channel"], grp["actor_norm"], grp["inbound_hash"]),
+                    ).fetchall()
+                    if len(rows) <= 1:
+                        continue
+                    winner = min(
+                        rows,
+                        key=lambda r: (
+                            _STATUS_PRECEDENCE.get(str(r["status"] or "").lower(), 9),
+                            0 if str(r["post_key"] or "").startswith("post:") else (1 if str(r["post_key"] or "") else 2),
+                            -int(r["attempt_count"] or 0),
+                            int(r["id"]),
+                        ),
+                    )
+                    winner_id = int(winner["id"])
+                    best_pkey = str(winner["post_key"] or "")
+                    best_ptitle = str(winner["post_title"] or "")
+                    best_out = str(winner["outbound_text"] or "")
+                    best_draft = str(winner["draft_text"] or "")
+                    best_score = int(winner["score"] or 0)
+                    best_tier = str(winner["tier"] or "")
+                    total_attempts = int(winner["attempt_count"] or 0)
+                    earliest_seen = float(winner["first_seen_ts"] or now)
+                    latest_att = float(winner["last_attempt_ts"] or 0.0)
+                    loser_ids: list[int] = []
+
+                    for r in rows:
+                        rid = int(r["id"])
+                        if rid == winner_id:
+                            continue
+                        loser_ids.append(rid)
+                        rpkey = str(r["post_key"] or "")
+                        if rpkey.startswith("post:") and not best_pkey.startswith("post:"):
+                            best_pkey = rpkey
+                        elif not best_pkey and rpkey:
+                            best_pkey = rpkey
+                        if not best_ptitle and str(r["post_title"] or ""):
+                            best_ptitle = str(r["post_title"] or "")
+                        if not best_out and str(r["outbound_text"] or ""):
+                            best_out = str(r["outbound_text"] or "")
+                        if not best_draft and str(r["draft_text"] or ""):
+                            best_draft = str(r["draft_text"] or "")
+                        if int(r["score"] or 0) > best_score:
+                            best_score = int(r["score"] or 0)
+                        if not best_tier and str(r["tier"] or ""):
+                            best_tier = str(r["tier"] or "")
+                        total_attempts += int(r["attempt_count"] or 0)
+                        if float(r["first_seen_ts"] or now) < earliest_seen:
+                            earliest_seen = float(r["first_seen_ts"] or now)
+                        if float(r["last_attempt_ts"] or 0.0) > latest_att:
+                            latest_att = float(r["last_attempt_ts"] or 0.0)
+
+                    if not loser_ids:
+                        continue
+                    ph = ",".join("?" for _ in loser_ids)
+                    cur_att = conn.execute(
+                        f"UPDATE engagement_attempts SET item_id = ?, idem_key = ? WHERE item_id IN ({ph})",
+                        [winner_id, str(winner["idem_key"]), *loser_ids],
+                    )
+                    attempts_repointed += int(cur_att.rowcount or 0)
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET post_key = ?,
+                            post_title = ?,
+                            outbound_text = ?,
+                            draft_text = ?,
+                            score = ?,
+                            tier = ?,
+                            attempt_count = ?,
+                            first_seen_ts = ?,
+                            last_attempt_ts = ?,
+                            updated_ts = MAX(updated_ts, ?)
+                        WHERE id = ?
+                        """,
+                        (
+                            best_pkey,
+                            best_ptitle,
+                            best_out,
+                            best_draft,
+                            best_score,
+                            best_tier,
+                            total_attempts,
+                            earliest_seen,
+                            latest_att,
+                            now,
+                            winner_id,
+                        ),
+                    )
+                    cur_del = conn.execute(
+                        f"DELETE FROM engagement_items WHERE id IN ({ph})",
+                        loser_ids,
+                    )
+                    rows_removed += int(cur_del.rowcount or 0)
+                    groups_collapsed += 1
+
+                # Resolve sibling ghost waiting/failed direct_dm rows superseded by a confirmed reply within 24h
+                replied_dms = conn.execute(
+                    """
+                    SELECT id, asset_id, actor_norm, COALESCE(NULLIF(replied_ts, 0), updated_ts) AS rts
+                    FROM engagement_items
+                    WHERE channel = 'direct_dm' AND status = 'replied'
+                    """
+                ).fetchall()
+                for dm in replied_dms:
+                    rts = float(dm["rts"] or now)
+                    cur_g = conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET status = 'skipped',
+                            reason = 'Superseded by confirmed DM reply',
+                            updated_ts = ?
+                        WHERE id != ?
+                          AND asset_id = ?
+                          AND channel = 'direct_dm'
+                          AND actor_norm = ?
+                          AND status IN ('waiting', 'failed_before_send')
+                          AND ABS(updated_ts - ?) <= ?
+                        """,
+                        (
+                            now,
+                            int(dm["id"]),
+                            str(dm["asset_id"] or ""),
+                            str(dm["actor_norm"] or ""),
+                            rts,
+                            DM_GHOST_SUPERSEDE_WINDOW_SEC,
+                        ),
+                    )
+                    dm_ghosts_resolved += int(cur_g.rowcount or 0)
+
+            return {
+                "groups_collapsed": groups_collapsed,
+                "rows_removed": rows_removed,
+                "attempts_repointed": attempts_repointed,
+                "dm_ghosts_resolved": dm_ghosts_resolved,
+            }
+        finally:
+            conn.close()
+
+
+def get_waiting_hot_counts(
+    block: str = "comments",
+    *,
+    min_score: int = 75,
+    db_path: Path | None = None,
+) -> dict[str, int]:
+    """Return {page_key: waiting_hot_count} for weighted deficit scheduling."""
+    b = str(block or "comments").strip().lower()
+    channels = ("direct_dm",) if b in ("dm", "direct_dm", "block3") else ("public_comment", "c2dm")
+    ph = ",".join("?" for _ in channels)
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT page_key, COUNT(*) AS cnt
+                FROM engagement_items
+                WHERE channel IN ({ph})
+                  AND status IN ('waiting', 'failed_before_send')
+                  AND (score >= ? OR tier = 'hot')
+                GROUP BY page_key
+                """,
+                [*channels, int(min_score or 0)],
+            ).fetchall()
+            return {str(r["page_key"] or "").lower(): int(r["cnt"] or 0) for r in rows if r["page_key"]}
+        except Exception:
+            return {}
         finally:
             conn.close()
 
@@ -1236,7 +1852,10 @@ def operator_item_action(
                         new_status,
                         f"OP_{act.upper()}",
                         json.dumps(
-                            [{"step": f"operator:{act}", "status": "ok", "detail": new_reason}],
+                            normalize_steps(
+                                [{"step": f"operator:{act}", "ok": True, "note": new_reason}],
+                                default_ts=now,
+                            ),
                             ensure_ascii=False,
                         ),
                         now,
@@ -1258,7 +1877,8 @@ def operator_item_action(
 def _parse_attempt_row(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     try:
-        d["steps"] = json.loads(d.get("steps_json") or "[]")
+        raw_steps = json.loads(d.get("steps_json") or "[]")
+        d["steps"] = normalize_steps(raw_steps, default_ts=float(d.get("created_at") or time.time()))
     except Exception:
         d["steps"] = []
     return d

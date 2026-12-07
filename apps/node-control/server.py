@@ -60,6 +60,7 @@ import buyer_memory
 import node_platform
 import pages_registry
 import pc_tunnel_setup
+import pipeline_guardrails
 
 try:
     import engagement_ledger  # type: ignore[import-not-found]
@@ -71,7 +72,7 @@ try:
 except ImportError:
     lipsync_cloner = None  # type: ignore[assignment]
 
-APP_VERSION = "3.2.0-daily-os"
+APP_VERSION = "3.2.2-invariants"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -772,9 +773,20 @@ def probe_all_services() -> tuple[list[dict[str, Any]], dict[str, Any]]:
         short_pkg = fg_pkg.split(".")[-1] if fg_pkg else "unknown"
         brave_state, brave_label, brave_metric = "warn", "Background", f"Front: {short_pkg}"
 
-    ai_ready = bool(ai_ok and (ai_info.get("cookies_ready") or ai_info.get("api_key_ready")))
-    ai_state = "ok" if ai_ready else ("warn" if ai_ok else "fault")
-    ai_label = "Ready ($0)" if ai_ready else ("No cookies" if ai_ok else "Stopped")
+    ai_creds = bool(ai_ok and (ai_info.get("cookies_ready") or ai_info.get("api_key_ready")))
+    ai_bridge_ready = bool(ai_info.get("ready", True))
+    ai_bridge_degraded = bool(ai_info.get("degraded", False))
+    ai_consec_fails = int(ai_info.get("consecutive_failures") or 0)
+    if not ai_ok:
+        ai_state, ai_label = "fault", "Stopped"
+    elif not ai_creds:
+        ai_state, ai_label = "warn", "No cookies"
+    elif not ai_bridge_ready:
+        ai_state, ai_label = "fault", f"Failing ({ai_consec_fails} errs)"
+    elif ai_bridge_degraded:
+        ai_state, ai_label = "warn", f"Degraded ({ai_consec_fails} errs)"
+    else:
+        ai_state, ai_label = "ok", "Ready ($0)"
     ai_up = format_duration(ai_info.get("uptime_sec", 0)) if ai_info.get("uptime_sec") else "n/a"
 
     mcp_phones = len(mcp_info.get("connected_phones") or [])
@@ -2361,6 +2373,26 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                     rem -= len(chunk)
             return
 
+        if path == "/api/v1/guardrails/status":
+            if not self._require_auth():
+                return
+            fdir = pipeline_guardrails.FORENSICS_DIR
+            forensics_files = (
+                [p.name for p in sorted(fdir.glob("fail_*.json"), key=lambda x: x.stat().st_mtime, reverse=True)[:10]]
+                if fdir.exists()
+                else []
+            )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "breakers": pipeline_guardrails.get_breakers_status(),
+                    "scheduler": pipeline_guardrails.get_scheduler_status(),
+                    "forensics_files": forensics_files,
+                },
+            )
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown path: {path}"})
 
     def do_POST(self) -> None:
@@ -2479,6 +2511,12 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/actions/restart-stack":
             res = action_restart_stack()
             self._send_json(HTTPStatus.OK, {"result": res, "runtime": collect_runtime_snapshot(force_sensors=True)})
+            return
+        if path == "/api/v1/guardrails/reset-breaker":
+            ch = str(body.get("channel") or "all").strip().lower()
+            st = pipeline_guardrails.reset_channel_breaker(ch)
+            append_event("ok", f"Circuit breaker reset for channel='{ch}'")
+            self._send_json(HTTPStatus.OK, {"ok": True, "breakers": st})
             return
         if path == "/api/v1/block2/test-prompt":
             res = block2_ai.run_live_ai_prompt(
@@ -3461,6 +3499,15 @@ def main() -> None:
             swept = _sweep_boot(max_age_sec=0.0)
             if swept:
                 append_event("warn", f"Boot sweep locked {swept} stale mid-send item(s) as unconfirmed_locked")
+        _reconcile_boot = getattr(engagement_ledger, "reconcile_duplicate_rows", None) if engagement_ledger is not None else None
+        if callable(_reconcile_boot):
+            rec = _reconcile_boot()
+            if rec.get("rows_removed") or rec.get("dm_ghosts_resolved"):
+                append_event(
+                    "ok",
+                    f"Boot ledger dedupe collapsed {rec.get('groups_collapsed', 0)} group(s) "
+                    f"(-{rec.get('rows_removed', 0)} dup rows, {rec.get('dm_ghosts_resolved', 0)} DM ghosts closed)",
+                )
     except Exception as e:
         append_event("fault", f"Boot engagement sweep failed: {str(e)[:160]}")
     try:

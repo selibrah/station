@@ -183,7 +183,7 @@ class TestV320DailyOS(unittest.TestCase):
         self.assertEqual(blk["updated"], 1)
 
     def test_phase3_http_routes_today_brief_alerts_export_and_version(self):
-        self.assertEqual(server.APP_VERSION, "3.2.0-daily-os")
+        self.assertTrue(server.APP_VERSION.startswith("3.2."))
         alerts_f = self.data_dir / "alerts_config.json"
         server.ensure_auth_config()
         cookie = f"{server.SESSION_COOKIE}={server.issue_session_token()}"

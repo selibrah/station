@@ -38,6 +38,7 @@ import block2_ai
 import buyer_memory
 import node_platform
 import pages_registry
+import pipeline_guardrails
 
 try:
     import engagement_ledger  # type: ignore[import-not-found]
@@ -706,6 +707,14 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
         _AUTO_STATE["last_summary"] = f"Skipped {pk}: page DM paused"
         return {"ok": True, "skipped": True, "reason": f"Page '{pk}' DM is paused"}
 
+    if not force:
+        br_open, br_info = pipeline_guardrails.is_channel_open("direct_dm")
+        if br_open:
+            msg = f"direct_dm circuit breaker open ({int(br_info.get('remaining_sec', 0))}s left): {br_info.get('last_reason', '')}"
+            _AUTO_STATE["last_summary"] = f"Paused by circuit breaker: {msg[:120]}"
+            log("warn", f"Auto-Closer deferred — {msg[:140]}")
+            return {"ok": True, "skipped": True, "reason": msg}
+
     if _is_block4_sweep_running():
         _AUTO_STATE["last_summary"] = "Deferred: Block 4 comments sweep running"
         return {"ok": True, "skipped": True, "reason": "Block 4 comments sweep in progress"}
@@ -749,8 +758,15 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
         )
 
         if not candidates:
-            _AUTO_STATE["last_summary"] = f"Inbox checked ({scan.get('pending_count', 0)} waiting, 0 eligible >= {cfg['min_score']})"
-            return {"ok": True, "sent_count": 0, "sent_buyers": [], "summary": _AUTO_STATE["last_summary"]}
+            pending_cnt = int(scan.get("pending_count", 0) or 0)
+            _AUTO_STATE["last_summary"] = f"Inbox checked ({pending_cnt} waiting, 0 eligible >= {cfg['min_score']})"
+            return {
+                "ok": True,
+                "sent_count": 0,
+                "sent_buyers": [],
+                "items_found": pending_cnt,
+                "summary": _AUTO_STATE["last_summary"],
+            }
 
         for idx, cand in enumerate(candidates):
             if (is_closer_paused() or _is_page_dm_paused(pk)) and not force:
@@ -791,7 +807,10 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
                 else:
                     _AUTO_STATE["recent_fail_buyers"][bkey] = time.time()
                     skipped_reasons.append(f"{buyer}: {snd.get('error', 'not verified')}")
-                    log("warn", f"Auto-Closer could not verify delivery to {buyer}: {snd.get('error')}")
+                    if snd.get("breaker_tripped"):
+                        log("fault", f"CIRCUIT BREAKER TRIPPED on direct_dm (paused 30m): {snd.get('error')} · forensics={snd.get('forensics_path', '')}")
+                    else:
+                        log("warn", f"Auto-Closer could not verify delivery to {buyer}: {snd.get('error')}")
             except CloserSafetyAbort as se:
                 msg = str(se)
                 low_msg = msg.lower()
@@ -819,7 +838,14 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
             else f"0 sent ({'; '.join(skipped_reasons[:2]) or 'no eligible hot leads'})"
         )
         _AUTO_STATE["last_summary"] = summary
-        return {"ok": True, "sent_count": len(sent_buyers), "sent_buyers": sent_buyers, "skipped": skipped_reasons, "summary": summary}
+        return {
+            "ok": True,
+            "sent_count": len(sent_buyers),
+            "sent_buyers": sent_buyers,
+            "items_found": max(int(scan.get("pending_count", 0) or 0), len(candidates)),
+            "skipped": skipped_reasons,
+            "summary": summary,
+        }
     except CloserSafetyAbort as se:
         msg = str(se)
         low_msg = msg.lower()
@@ -863,6 +889,8 @@ def get_auto_status() -> dict[str, Any]:
         "sweeps_total": _AUTO_STATE["sweeps_total"],
         "auto_sent_total": _AUTO_STATE["auto_sent_total"],
         "last_error": _AUTO_STATE["last_error"],
+        "breakers": pipeline_guardrails.get_breakers_status(now=now),
+        "scheduler": pipeline_guardrails.get_scheduler_status(now=now),
         "config": cfg,
     }
 
@@ -897,9 +925,33 @@ def auto_closer_daemon_loop(on_event: Any = None) -> None:
                     _AUTO_STATE["next_sweep_ts"] = now + max(30.0, float(cfg.get("sweep_interval_sec") or 300) * 0.5)
                     time.sleep(10.0)
                     continue
-                pg = active_pages[_PAGE_ROTATE_IDX % len(active_pages)]
-                _PAGE_ROTATE_IDX += 1
-                run_auto_closer_sweep(on_event=on_event, force=False, page=pg)
+                hot_map = (
+                    engagement_ledger.get_waiting_hot_counts("dm", min_score=cfg["min_score"])
+                    if engagement_ledger is not None
+                    else {}
+                )
+                pg, sched_meta = pipeline_guardrails.pick_next_page(
+                    "dm",
+                    active_pages,
+                    waiting_hot_by_page=hot_map,
+                    allow_earliest_fallback=False,
+                )
+                if pg is None:
+                    wait_s = max(30.0, min(float(cfg.get("sweep_interval_sec") or 300), float(sched_meta.get("earliest_wait_sec") or 60)))
+                    _AUTO_STATE["last_summary"] = f"All DM pages backed off ({int(sched_meta.get('earliest_wait_sec', 0))}s)"
+                    _AUTO_STATE["next_sweep_ts"] = now + wait_s
+                    time.sleep(5.0)
+                    continue
+                pk_run = str(pg.get("page_key") or "").strip().lower()
+                res = run_auto_closer_sweep(on_event=on_event, force=False, page=pg)
+                was_deferred = bool(res.get("skipped")) or (not res.get("ok"))
+                pipeline_guardrails.record_sweep_outcome(
+                    "dm",
+                    pk_run,
+                    deferred=was_deferred,
+                    items_found=int(res.get("items_found") or 0),
+                    sent_count=int(res.get("sent_count") or 0),
+                )
             else:
                 time.sleep(5.0)
         except Exception as e:
@@ -1160,14 +1212,25 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             else:
                 seen_buyer = who
         elif (
-            role == "text"
+            role in ("text", "button", "heading", "link")
             and lbl
             and len(lbl) >= 3
             and bounds
             and len(bounds) >= 2
-            and bounds[0] >= 440
+            and bounds[0] >= 410
             and bounds[0] < 1050
-            and bounds[1] < 380
+            and 150 <= bounds[1] < 440
+            and lbl not in skip_labels
+            and not lbl.startswith((
+                "Open the home page",
+                "Move to Done",
+                "Suggested reply",
+                "Remove from Follow up",
+                "Mark as ",
+                "All messages",
+                "Meta symbol",
+                "See ",
+            ))
         ):
             header_candidates.append(lbl)
         elif (role == "button" or (role == "text" and bounds and bounds[0] >= 170)) and lbl and len(lbl) >= 3:
@@ -1586,6 +1649,15 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
                         assert_brave_valid(snap)
                         verified_aid = verify_asset_id(snap, aid)
                     else:
+                        pipeline_guardrails.record_channel_failure(
+                            "direct_dm",
+                            error_code="HEADER_LOCK_ABORT",
+                            reason=str(se)[:240],
+                            actor_name=target_buyer,
+                            page_key=pk,
+                            snapshot=snap,
+                            extra={"header_candidates": active.get("header_candidates") or [], "seen_buyer": active.get("seen_buyer") or ""},
+                        )
                         raise
 
             sidebar_bio = extract_profile_sidebar_bio(snap, locked_buyer)
@@ -1618,10 +1690,7 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             "5. Output ONLY the exact plain-text message to send."
         )
 
-        ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 180}, timeout=45.0)
-        if not ai_ok:
-            time.sleep(2.0)
-            ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 180}, timeout=45.0)
+        ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 180}, timeout=32.0)
         if not ai_ok or not isinstance(ai_data, dict) or not ai_data.get("ok"):
             err_msg = f"Pocket AI failed (HTTP {code}): {ai_data}"
             steps.append({"step": "pocket_ai_draft", "status": "fault", "detail": err_msg[:180], "ts": time.time()})
@@ -1657,7 +1726,7 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
                     f"Mention Amazon EE. UU. and keep the exact URL {dm_link} at the end, warm and compliant (NO medical claims/words). "
                     f"Output ONLY the shortened plain-text message:\n\n{draft}"
                 )
-                r_ok, _, _, r_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": short_prompt, "max_tokens": 130}, timeout=30.0)
+                r_ok, _, _, r_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": short_prompt, "max_tokens": 130}, timeout=20.0)
                 if r_ok and isinstance(r_data, dict) and r_data.get("ok"):
                     cand_short = block2_ai.sanitize_plain_text(str(r_data.get("text") or ""))
                     if cand_short:
@@ -1891,9 +1960,11 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
                 # Step 4: 4 x 1.2s (4.8s) Zero-Trust Post-Send Delivery Verification Poll!
                 sent_ok = False
                 v_meta: dict[str, Any] = {}
+                last_post_snap: dict[str, Any] | None = None
                 for poll_idx in range(4):
                     time.sleep(1.2)
                     post_snap = _snap_brave(ensure_open=False)
+                    last_post_snap = post_snap
                     assert_brave_valid(post_snap)
                     post_els = post_snap.get("elements") or []
                     sent_ok, v_meta = verify_dm_post_send(post_els, clean_text, dm_link)
@@ -1935,6 +2006,7 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
                 _ledger_finalize_confirmed(
                     item_id, attempt_id, outbound_text=clean_text, steps=steps, total_ms=total_ms, db_path=db_path
                 )
+                pipeline_guardrails.record_channel_success("direct_dm")
                 cache["active_draft"] = None
                 for ld in cache.get("leads") or []:
                     if _actor_names_match(ld.get("buyer", ""), locked_buyer):
@@ -1960,6 +2032,14 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
                 item_id, attempt_id, outbound_text=clean_text, reason=lock_err,
                 steps=steps, total_ms=total_ms, db_path=db_path,
             )
+            br = pipeline_guardrails.record_channel_failure(
+                "direct_dm",
+                error_code="UNCONFIRMED_SEND",
+                reason=lock_err,
+                actor_name=locked_buyer,
+                page_key=pk,
+                snapshot=last_post_snap,
+            )
             cache["active_draft"] = None
             for ld in cache.get("leads") or []:
                 if _actor_names_match(ld.get("buyer", ""), locked_buyer):
@@ -1970,6 +2050,8 @@ def send_approved_dm(buyer: str, text: str, page_key: str = "", db_path: Path | 
                 "ok": False,
                 "sent": False,
                 "unconfirmed_locked": True,
+                "breaker_tripped": bool(br.get("just_tripped")),
+                "forensics_path": br.get("forensics_path", ""),
                 "page_key": pk,
                 "verified_delivery": {"like_restored": like_restored, "input_empty": input_empty, "bubble_found": bubble_found, "send_ref": send_ref},
                 "buyer": locked_buyer,

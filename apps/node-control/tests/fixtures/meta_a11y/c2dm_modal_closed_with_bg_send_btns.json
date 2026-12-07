@@ -1,0 +1,269 @@
+{
+  "modal_closed_with_bg_send_btns": {
+    "ok": true,
+    "package": "com.brave.browser",
+    "elements": [
+      {
+        "ref": "e1",
+        "role": "input",
+        "resource_id": "url_bar",
+        "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&selected_item_id=100000000000123",
+        "bounds": [
+          140,
+          80,
+          920,
+          145
+        ]
+      },
+      {
+        "ref": "e10",
+        "role": "button",
+        "label": "Concha Juarez",
+        "bounds": [
+          500,
+          420,
+          720,
+          465
+        ]
+      },
+      {
+        "ref": "e11",
+        "role": "text",
+        "label": "Donde puedo comprarlas?",
+        "bounds": [
+          500,
+          468,
+          860,
+          510
+        ]
+      },
+      {
+        "ref": "e12",
+        "role": "text",
+        "label": "2h",
+        "bounds": [
+          500,
+          515,
+          540,
+          545
+        ]
+      },
+      {
+        "ref": "e13",
+        "role": "button",
+        "label": "Reply",
+        "bounds": [
+          560,
+          515,
+          640,
+          545
+        ]
+      },
+      {
+        "ref": "e14",
+        "role": "text",
+        "label": "Message sent",
+        "bounds": [
+          660,
+          515,
+          810,
+          545
+        ]
+      },
+      {
+        "ref": "e20",
+        "role": "button",
+        "label": "Elena Gomez",
+        "bounds": [
+          500,
+          600,
+          700,
+          640
+        ]
+      },
+      {
+        "ref": "e21",
+        "role": "text",
+        "label": "Precio por favor",
+        "bounds": [
+          500,
+          645,
+          760,
+          680
+        ]
+      },
+      {
+        "ref": "e22",
+        "role": "button",
+        "label": "Reply",
+        "bounds": [
+          560,
+          685,
+          640,
+          715
+        ]
+      },
+      {
+        "ref": "e23",
+        "role": "button",
+        "label": "Send message",
+        "bounds": [
+          660,
+          685,
+          820,
+          715
+        ]
+      },
+      {
+        "ref": "e30",
+        "role": "button",
+        "label": "Rosa Diaz",
+        "bounds": [
+          500,
+          760,
+          700,
+          800
+        ]
+      },
+      {
+        "ref": "e31",
+        "role": "text",
+        "label": "Cuanto cuestan",
+        "bounds": [
+          500,
+          805,
+          760,
+          840
+        ]
+      },
+      {
+        "ref": "e32",
+        "role": "button",
+        "label": "Reply",
+        "bounds": [
+          560,
+          845,
+          640,
+          875
+        ]
+      },
+      {
+        "ref": "e33",
+        "role": "button",
+        "label": "Send message",
+        "bounds": [
+          660,
+          845,
+          820,
+          875
+        ]
+      },
+      {
+        "ref": "e40",
+        "role": "button",
+        "label": "Send message",
+        "bounds": [
+          660,
+          990,
+          820,
+          1020
+        ]
+      },
+      {
+        "ref": "e41",
+        "role": "button",
+        "label": "Send message",
+        "bounds": [
+          660,
+          1140,
+          820,
+          1170
+        ]
+      },
+      {
+        "ref": "e42",
+        "role": "button",
+        "label": "Send message",
+        "bounds": [
+          660,
+          1290,
+          820,
+          1320
+        ]
+      }
+    ]
+  },
+  "modal_still_open": {
+    "ok": true,
+    "package": "com.brave.browser",
+    "elements": [
+      {
+        "ref": "e1",
+        "role": "input",
+        "resource_id": "url_bar",
+        "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&selected_item_id=100000000000123",
+        "bounds": [
+          140,
+          80,
+          920,
+          145
+        ]
+      },
+      {
+        "ref": "e50",
+        "role": "text",
+        "label": "Reply in Messenger",
+        "bounds": [
+          300,
+          500,
+          720,
+          550
+        ]
+      },
+      {
+        "ref": "e51",
+        "role": "text",
+        "label": "Concha Juarez",
+        "bounds": [
+          300,
+          570,
+          600,
+          610
+        ]
+      },
+      {
+        "ref": "e52",
+        "role": "input",
+        "label": "Send a message...",
+        "bounds": [
+          300,
+          720,
+          860,
+          830
+        ]
+      },
+      {
+        "ref": "e53",
+        "role": "button",
+        "label": "Cancel",
+        "bounds": [
+          520,
+          860,
+          660,
+          910
+        ]
+      },
+      {
+        "ref": "e54",
+        "role": "button",
+        "label": "Send message",
+        "bounds": [
+          680,
+          860,
+          860,
+          910
+        ]
+      }
+    ]
+  }
+}
