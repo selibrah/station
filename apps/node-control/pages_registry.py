@@ -252,6 +252,17 @@ def get_page(page_key: str, pages_file: Path | None = None) -> dict[str, Any]:
     return copy.deepcopy(pages[0])
 
 
+def get_page_by_asset_id(asset_id: str, pages_file: Path | None = None) -> dict[str, Any] | None:
+    """Return the matching page dict for a numeric Meta Business Suite asset_id, or None."""
+    aid = str(asset_id or "").strip()
+    if not aid:
+        return None
+    for pg in load_pages(pages_file):
+        if str(pg.get("asset_id") or "").strip() == aid:
+            return copy.deepcopy(pg)
+    return None
+
+
 def get_active_pages(pages_file: Path | None = None) -> list[dict[str, Any]]:
     """Return all enabled pages that have a valid numeric Meta Business Suite asset_id."""
     pages = load_pages(pages_file)

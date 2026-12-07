@@ -19,6 +19,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -128,6 +129,13 @@ VIP_ALERT_RULES: list[tuple[str, re.Pattern[str]]] = [
 
 def _key(name: str) -> str:
     return re.sub(r"\s+", " ", (name or "").strip()).lower()
+
+
+def normalize_buyer_key(name: str) -> str:
+    """Accent-folded canonical buyer lookup key for cross-table matching."""
+    raw = unicodedata.normalize("NFKD", str(name or ""))
+    stripped = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", stripped).strip().lower()
 
 
 def _first_name(name: str) -> str:
@@ -862,22 +870,35 @@ def backfill_funnel_stages(db_path: Path | None = None, *, now: float | None = N
             for er in conn.execute(
                 "SELECT actor_norm, page_key FROM engagement_items WHERE page_key != '' AND page_key != 'unknown' ORDER BY updated_ts DESC"
             ).fetchall():
-                ak = _key(er["actor_norm"])
-                if ak and ak not in actor_page_map:
-                    actor_page_map[ak] = str(er["page_key"]).strip().lower()
+                pk_e = str(er["page_key"]).strip().lower()
+                for ak in (_key(er["actor_norm"]), normalize_buyer_key(er["actor_norm"])):
+                    if ak and ak not in actor_page_map:
+                        actor_page_map[ak] = pk_e
         if "brave_sends" in tables:
             asset_pk_map = {
                 "1538603465993151": "sofia",
                 "1503088536215663": "carlos",
                 "1538148346050856": "lupita",
             }
+            try:
+                import pages_registry as _pr
+            except Exception:
+                _pr = None  # type: ignore[assignment]
             for sr in conn.execute(
                 "SELECT buyer_name, asset_id FROM brave_sends WHERE verified = 1 ORDER BY ts DESC"
             ).fetchall():
-                ak = _key(sr["buyer_name"])
-                pk_guess = asset_pk_map.get(str(sr["asset_id"] or "").strip(), "")
-                if ak and pk_guess and ak not in actor_page_map:
-                    actor_page_map[ak] = pk_guess
+                aid_str = str(sr["asset_id"] or "").strip()
+                pk_guess = ""
+                if _pr is not None and callable(getattr(_pr, "get_page_by_asset_id", None)):
+                    pg_match = _pr.get_page_by_asset_id(aid_str)
+                    if isinstance(pg_match, dict):
+                        pk_guess = str(pg_match.get("page_key") or "").strip().lower()
+                if not pk_guess:
+                    pk_guess = asset_pk_map.get(aid_str, "")
+                if pk_guess:
+                    for ak in (_key(sr["buyer_name"]), normalize_buyer_key(sr["buyer_name"])):
+                        if ak and ak not in actor_page_map:
+                            actor_page_map[ak] = pk_guess
 
         rows = conn.execute("SELECT * FROM buyer_profiles").fetchall()
         for r in rows:
@@ -919,7 +940,15 @@ def backfill_funnel_stages(db_path: Path | None = None, *, now: float | None = N
             if ttfr < 0.0 and first_in > 0.0 and first_out >= first_in:
                 ttfr = round(first_out - first_in, 1)
 
-            pk = str(r["page_key"] or "").strip().lower() or actor_page_map.get(bkey, "")
+            first_seen_val = float(r["first_seen_at"] or 0.0)
+            pk = (
+                str(r["page_key"] or "").strip().lower()
+                or actor_page_map.get(bkey, "")
+                or actor_page_map.get(normalize_buyer_key(bkey), "")
+                or actor_page_map.get(normalize_buyer_key(str(r["display_name"] or "")), "")
+            )
+            if not pk and 0.0 < first_seen_val < 1796576000.0:
+                pk = "sofia"
             objs = _parse_json_list(r["objections_json"])
             stage_manual = bool(r["stage_manual"])
             stage = _derive_funnel_stage(

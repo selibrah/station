@@ -15,6 +15,7 @@ Pocket Station AI (:19830) with airtight safety locks:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import random
@@ -340,6 +341,7 @@ DEFAULT_AUTO_CONFIG: dict[str, Any] = {
     "sweep_interval_sec": 300,  # 5 min safe cadence
     "min_score": 65,            # Hot + warm buying leads (captures 'Hola'/'Info'/unread)
     "max_per_sweep": 3,         # Max 3 buyers per sweep
+    "max_backlog_per_sweep": 2, # Controlled deep backlog drain without starving fresh leads
     "delay_min_sec": 16,        # Human jitter between sends
     "delay_max_sec": 26,
     "circadian_sleep_enabled": True,
@@ -610,6 +612,7 @@ def load_auto_config() -> dict[str, Any]:
                 cfg["sweep_interval_sec"] = max(120, min(1800, int(raw.get("sweep_interval_sec", cfg["sweep_interval_sec"]))))
                 cfg["min_score"] = max(60, min(95, int(raw.get("min_score", cfg["min_score"]))))
                 cfg["max_per_sweep"] = max(1, min(3, int(raw.get("max_per_sweep", cfg["max_per_sweep"]))))
+                cfg["max_backlog_per_sweep"] = max(0, min(3, int(raw.get("max_backlog_per_sweep", cfg["max_backlog_per_sweep"]))))
                 cfg["circadian_sleep_enabled"] = bool(raw.get("circadian_sleep_enabled", cfg["circadian_sleep_enabled"]))
         except Exception:
             pass
@@ -624,6 +627,8 @@ def save_auto_config(updates: dict[str, Any]) -> dict[str, Any]:
         cfg["min_score"] = max(60, min(95, int(updates["min_score"])))
     if "max_per_sweep" in updates:
         cfg["max_per_sweep"] = max(1, min(3, int(updates["max_per_sweep"])))
+    if "max_backlog_per_sweep" in updates:
+        cfg["max_backlog_per_sweep"] = max(0, min(3, int(updates["max_backlog_per_sweep"])))
     if "circadian_sleep_enabled" in updates:
         cfg["circadian_sleep_enabled"] = bool(updates["circadian_sleep_enabled"])
     AUTO_CFG_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -638,13 +643,14 @@ def select_auto_candidates(
     *,
     min_score: int = 75,
     max_per_sweep: int = 2,
+    max_backlog_per_sweep: int = 2,
     recent_fail_buyers: dict[str, float] | None = None,
     now: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Pure deterministic safety filter choosing which waiting buyers are safe for autonomous replies."""
+    """Fresh-first deterministic safety filter with controlled deep-backlog drain."""
     t_now = now if now is not None else time.time()
     fails = recent_fail_buyers or {}
-    eligible: list[dict[str, Any]] = []
+    safe: list[dict[str, Any]] = []
     for ld in leads:
         if not ld.get("needs_reply"):
             continue
@@ -659,12 +665,27 @@ def select_auto_candidates(
         bkey = (ld.get("buyer") or "").strip().lower()
         if not bkey:
             continue
-        if (t_now - float(fails.get(bkey, 0.0))) < 3600.0:
+        bnorm = _normalize_actor(bkey)
+        last_fail = max(float(fails.get(bkey, 0.0)), float(fails.get(bnorm, 0.0)))
+        if (t_now - last_fail) < 3600.0:
             continue
-        eligible.append(ld)
-        if len(eligible) >= max_per_sweep:
-            break
-    return eligible
+        safe.append(ld)
+
+    fresh_pool = sorted(
+        [ld for ld in safe if not ld.get("is_backlog")],
+        key=lambda ld: (-int(ld.get("score") or 0), 0 if ld.get("is_unread") else 1),
+    )
+    backlog_pool = sorted(
+        [ld for ld in safe if ld.get("is_backlog")],
+        key=lambda ld: (0 if ld.get("is_unread") else 1, -int(ld.get("score") or 0)),
+    )
+    limit = max(0, int(max_per_sweep))
+    selected = list(fresh_pool[:limit])
+    remaining = max(0, limit - len(selected))
+    backlog_cap = min(remaining, max(0, int(max_backlog_per_sweep)))
+    if backlog_cap > 0:
+        selected.extend(backlog_pool[:backlog_cap])
+    return selected
 
 
 def _is_phone_busy_with_chrome_or_locked() -> tuple[bool, str]:
@@ -760,6 +781,7 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
             scan.get("leads") or [],
             min_score=cfg["min_score"],
             max_per_sweep=cfg["max_per_sweep"],
+            max_backlog_per_sweep=int(cfg["max_backlog_per_sweep"]) if cfg.get("max_backlog_per_sweep") is not None else 2,
             recent_fail_buyers=_AUTO_STATE["recent_fail_buyers"],
         )
 
@@ -1136,6 +1158,90 @@ def verify_asset_id(snap: dict[str, Any], expected_asset_id: str = DEFAULT_ASSET
     raise CloserSafetyAbort(f"asset_id missing in Brave URL bar ('{url}') — open target Page Inbox first")
 
 
+_INBOX_ROW_UI_CHROME = {
+    "connect to instagram",
+    "inbox",
+    "all messages",
+    "unread",
+    "filters",
+    "today",
+    "yesterday",
+    "hoy",
+    "ayer",
+    "priority",
+    "ad replies",
+    "follow up",
+    "main",
+    "done",
+    "spam",
+    "messenger",
+    "instagram",
+    "whatsapp",
+    "facebook comments",
+    "instagram comments",
+    "no messages",
+    "learn more",
+    "not now",
+    "connect",
+    "search",
+    "buscar",
+    "manage",
+    "open",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "mon",
+    "tue",
+    "wed",
+    "thu",
+    "fri",
+    "sat",
+    "sun",
+    "lunes",
+    "martes",
+    "miércoles",
+    "miercoles",
+    "jueves",
+    "viernes",
+    "sábado",
+    "sabado",
+    "domingo",
+}
+_INBOX_DAY_LABELS = {
+    "today",
+    "yesterday",
+    "hoy",
+    "ayer",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "mon",
+    "tue",
+    "wed",
+    "thu",
+    "fri",
+    "sat",
+    "sun",
+    "lunes",
+    "martes",
+    "miércoles",
+    "miercoles",
+    "jueves",
+    "viernes",
+    "sábado",
+    "sabado",
+    "domingo",
+}
+
+
 def parse_inbox_threads(
     snap: dict[str, Any],
     recent_buyers_24h: set[str] | None = None,
@@ -1150,6 +1256,8 @@ def parse_inbox_threads(
     seen_names: set[str] = set()
     aid = str(asset_id or _cur_aid())
     pname = str(page_name or _cur_page())
+
+    # Pass 1: Classic Messenger icon anchor (100% backwards compatible)
     i = 0
     while i < len(els):
         el = els[i]
@@ -1161,7 +1269,7 @@ def parse_inbox_threads(
                     lbl = (sub.get("label") or "").strip()
                     if not name:
                         name = lbl
-                        ref_name = f"@{sub.get('ref')}"
+                        ref_name = f"@{str(sub.get('ref') or '').lstrip('@')}" if sub.get("ref") else ""
                     elif not preview:
                         preview = lbl
                     elif not day:
@@ -1182,9 +1290,81 @@ def parse_inbox_threads(
                     "ref": ref_name,
                     "preview": preview,
                     "day": day,
+                    "_dom_i": i,
                     **scored,
                 })
         i += 1
+
+    # Pass 2: Iconless Meta Business Suite row fallback (e.g. Unread filter rows without Messenger image)
+    for i, el in enumerate(els):
+        if el.get("role") != "button":
+            continue
+        bounds = el.get("bounds") or []
+        if len(bounds) < 3 or bounds[0] < 360 or bounds[2] > 460:
+            continue
+        btn_lbl = (el.get("label") or "").replace("\u200b", "").strip()
+        if not btn_lbl.lower().startswith(("move to done", "mark as follow up")):
+            continue
+
+        row_texts: list[tuple[int, str, str]] = []
+        day = ""
+        for j in range(i - 1, max(-1, i - 5), -1):
+            sub = els[j]
+            srole = sub.get("role")
+            slbl_raw = (sub.get("label") or "").replace("\u200b", "").strip()
+            slbl_low = slbl_raw.lower()
+            if srole == "image" and slbl_raw == "Messenger":
+                break
+            if srole == "button" and (
+                slbl_low.startswith(("move to done", "mark as follow up"))
+                or slbl_low in ("filters", "unread", "all messages", "priority", "ad replies", "follow up", "manage", "open", "connect", "not now", "learn more")
+            ):
+                break
+            if srole != "text" or not slbl_raw:
+                continue
+            sb = sub.get("bounds") or []
+            if len(sb) < 3 or sb[0] < 105 or sb[0] > 165 or sb[2] > 380:
+                continue
+            if slbl_low in _INBOX_DAY_LABELS:
+                if not day:
+                    day = slbl_raw
+                continue
+            if slbl_low in _INBOX_ROW_UI_CHROME or slbl_low.startswith(("connect an instagram", "respond to messages", "messages sent to you", "connect with people")):
+                continue
+            ref_str = f"@{str(sub.get('ref') or '').lstrip('@')}" if sub.get("ref") else ""
+            row_texts.append((j, slbl_raw, ref_str))
+
+        if len(row_texts) < 2:
+            continue
+        row_texts.sort(key=lambda item: item[0])
+        name, ref_name = row_texts[0][1], row_texts[0][2]
+        preview = row_texts[1][1]
+        if not day and len(row_texts) >= 3:
+            day = row_texts[2][1]
+        nkey = _normalize_actor(name) or name.lower()
+        if name and preview and nkey not in seen_names:
+            seen_names.add(nkey)
+            scored = score_buyer_lead(
+                name,
+                preview,
+                recently_sent=(name.lower() in sent_set or nkey in sent_set),
+                asset_id=aid,
+                page_name=pname,
+                db_path=db_path,
+            )
+            threads.append({
+                "buyer": name,
+                "ref": ref_name,
+                "preview": preview,
+                "day": day,
+                "_dom_i": row_texts[0][0],
+                **scored,
+            })
+
+    # Record visual top-to-bottom inbox index before prioritizing needs_reply / score
+    threads.sort(key=lambda t: int(t.pop("_dom_i", 0)))
+    for pos, t in enumerate(threads):
+        t["_inbox_pos"] = pos
     threads.sort(key=lambda t: (0 if t["needs_reply"] else 1, -t["score"]))
     return threads
 
@@ -1510,12 +1690,31 @@ def _snap_brave(ensure_open: bool = False, navigate_inbox: bool = False) -> dict
     return data if (ok and isinstance(data, dict)) else {"ok": False, "error": str(data)}
 
 
-def scan_brave_inbox(ensure_open: bool = True, page_key: str = "") -> dict[str, Any]:
+def _snap_screen_hash(snap_obj: dict[str, Any]) -> str:
+    sh = str(snap_obj.get("screen_hash") or "").strip()
+    if sh:
+        return sh
+    els_s = snap_obj.get("elements") or []
+    sig = "|".join(
+        f"{e.get('role', '')}:{(e.get('label') or '').strip()}:{e.get('bounds', '')}"
+        for e in els_s
+    )
+    return hashlib.sha1(sig.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
+def scan_brave_inbox(
+    ensure_open: bool = True,
+    page_key: str = "",
+    deep_unread: bool = True,
+    max_scrolls: int = 2,
+) -> dict[str, Any]:
     with _page_context(page_key):
         pk = _cur_page_key()
         aid = _cur_aid()
         pname = _cur_page()
         cache = _get_closer_cache(pk)
+        unread_pass_used = False
+        scrolls_performed = 0
         with _BRAVE_LOCK:
             snap = _snap_brave(ensure_open=ensure_open, navigate_inbox=False)
             url = extract_url_bar(snap) if snap.get("ok") else ""
@@ -1548,7 +1747,8 @@ def scan_brave_inbox(ensure_open: bool = True, page_key: str = "") -> dict[str, 
                 time.sleep(0.8)
                 snap2 = _snap_brave(ensure_open=False)
                 if snap2.get("ok"):
-                    threads = parse_inbox_threads(snap2, rates["recent_buyers_24h"], asset_id=verified_aid, page_name=pname)
+                    snap = snap2
+                    threads = parse_inbox_threads(snap, rates["recent_buyers_24h"], asset_id=verified_aid, page_name=pname)
             if not threads and ensure_open:
                 snap = _snap_brave(navigate_inbox=True)
                 for _ in range(5):
@@ -1563,6 +1763,119 @@ def scan_brave_inbox(ensure_open: bool = True, page_key: str = "") -> dict[str, 
                 assert_brave_valid(snap)
                 verified_aid = verify_asset_id(snap, aid)
 
+            # Tag initial All-messages rows: top 6 visible -> fresh, >= 6 -> below_top backlog
+            seen_map: dict[str, dict[str, Any]] = {}
+            for idx, t in enumerate(threads):
+                row_pos = int(t.pop("_inbox_pos", idx)) if "_inbox_pos" in t else idx
+                if row_pos < 6:
+                    t["discovery_source"] = "top_visible"
+                    t["is_backlog"] = False
+                else:
+                    t["discovery_source"] = "below_top"
+                    t["is_backlog"] = True
+                t.setdefault("is_unread", False)
+                nk = _normalize_actor(t["buyer"]) or t["buyer"].strip().lower()
+                if nk and nk not in seen_map:
+                    seen_map[nk] = t
+
+            def _actionable_cnt(items: list[dict[str, Any]]) -> int:
+                return sum(1 for x in items if x.get("needs_reply") and int(x.get("score") or 0) >= 65)
+
+            pending_actionable = _actionable_cnt(threads)
+            els = snap.get("elements") or []
+            last_snap = snap
+
+            if deep_unread and pending_actionable < 3:
+                # 1. Unread Filter Pass
+                unread_btn = next(
+                    (
+                        el for el in els
+                        if el.get("role") == "button"
+                        and (el.get("label") or "").replace("\u200b", "").strip().lower() == "unread"
+                        and el.get("ref")
+                        and (not el.get("bounds") or (el.get("bounds") or [0])[0] < 460)
+                    ),
+                    None,
+                )
+                if unread_btn:
+                    _http_json(
+                        "POST",
+                        f"{PHONE_STATION_URL}/act",
+                        {"action": "tap", "target": f"@{str(unread_btn['ref']).lstrip('@')}"},
+                        timeout=8.0,
+                    )
+                    time.sleep(2.0)
+                    snap_u = _snap_brave(ensure_open=False)
+                    assert_brave_valid(snap_u)
+                    verified_aid = verify_asset_id(snap_u, aid)
+                    unread_pass_used = True
+                    last_snap = snap_u
+                    unread_threads = parse_inbox_threads(
+                        snap_u,
+                        rates["recent_buyers_24h"],
+                        asset_id=verified_aid,
+                        page_name=pname,
+                    )
+                    for ut in unread_threads:
+                        ut.pop("_inbox_pos", None)
+                        nk = _normalize_actor(ut["buyer"]) or ut["buyer"].strip().lower()
+                        if nk in seen_map:
+                            seen_map[nk]["is_unread"] = True
+                        elif nk:
+                            ut["discovery_source"] = "unread_filter"
+                            ut["is_backlog"] = True
+                            ut["is_unread"] = True
+                            threads.append(ut)
+                            seen_map[nk] = ut
+                    pending_actionable = _actionable_cnt(threads)
+
+                # 2. Bounded Deep Scroll Pass (only when len(els) >= 20 and pending < 3)
+                if pending_actionable < 3 and max_scrolls > 0 and len(els) >= 20:
+                    last_hash = _snap_screen_hash(last_snap)
+                    for _ in range(int(max_scrolls)):
+                        ok_sc, _, _, sc_res = _http_json(
+                            "POST",
+                            f"{PHONE_STATION_URL}/act",
+                            {"action": "scroll", "direction": "down", "x": 220, "y": 900},
+                            timeout=8.0,
+                        )
+                        if not ok_sc or (isinstance(sc_res, dict) and sc_res.get("ok") is False):
+                            _http_json(
+                                "POST",
+                                f"{PHONE_STATION_URL}/act",
+                                {"action": "scroll", "direction": "down"},
+                                timeout=8.0,
+                            )
+                        scrolls_performed += 1
+                        time.sleep(1.2)
+                        snap_s = _snap_brave(ensure_open=False)
+                        assert_brave_valid(snap_s)
+                        verified_aid = verify_asset_id(snap_s, aid)
+                        cur_hash = _snap_screen_hash(snap_s)
+                        if cur_hash == last_hash:
+                            break
+                        last_hash = cur_hash
+                        scroll_threads = parse_inbox_threads(
+                            snap_s,
+                            rates["recent_buyers_24h"],
+                            asset_id=verified_aid,
+                            page_name=pname,
+                        )
+                        for st in scroll_threads:
+                            st.pop("_inbox_pos", None)
+                            nk = _normalize_actor(st["buyer"]) or st["buyer"].strip().lower()
+                            if nk and nk not in seen_map:
+                                st["discovery_source"] = "deep_scroll"
+                                st["is_backlog"] = True
+                                st.setdefault("is_unread", False)
+                                threads.append(st)
+                                seen_map[nk] = st
+                        pending_actionable = _actionable_cnt(threads)
+                        if pending_actionable >= 3:
+                            break
+
+            threads.sort(key=lambda t: (0 if t["needs_reply"] else 1, -int(t.get("score") or 0)))
+
         # Enrich each scanned lead with persistent Buyer Memory, Recurring Persona & Human-Takeover Auto-Mute
         enriched_threads: list[dict[str, Any]] = []
         for t in threads:
@@ -1574,6 +1887,7 @@ def scan_brave_inbox(ensure_open: bool = True, page_key: str = "") -> dict[str, 
                 inbound_messages=[] if replied_prev else [t["preview"]],
                 outbound_messages=[t["preview"].split(":", 1)[1].strip()] if (replied_prev and ":" in t["preview"]) else [],
                 manual_human_detected=is_manual_reply,
+                page_key=pk,
             )
             t["page_key"] = pk
             t["asset_id"] = verified_aid
@@ -1598,6 +1912,8 @@ def scan_brave_inbox(ensure_open: bool = True, page_key: str = "") -> dict[str, 
 
         hot_cnt = sum(1 for t in threads if t["needs_reply"] and t["tier"] == "hot")
         pending_cnt = sum(1 for t in threads if t["needs_reply"])
+        backlog_pending_cnt = sum(1 for t in threads if t["needs_reply"] and t.get("is_backlog"))
+        fresh_pending_cnt = sum(1 for t in threads if t["needs_reply"] and not t.get("is_backlog"))
         return {
             "ok": True,
             "page_key": pk,
@@ -1608,6 +1924,10 @@ def scan_brave_inbox(ensure_open: bool = True, page_key: str = "") -> dict[str, 
             "hot_count": hot_cnt,
             "leads": threads,
             "active_thread_buyer": active.get("seen_buyer") or "",
+            "unread_pass_used": unread_pass_used,
+            "scrolls_performed": scrolls_performed,
+            "backlog_pending_count": backlog_pending_cnt,
+            "fresh_pending_count": fresh_pending_cnt,
         }
 
 
@@ -1658,6 +1978,7 @@ def enrich_active_buyer_profile(buyer: str, page_key: str = "") -> dict[str, Any
             inbound_messages=active.get("buyer_messages") or [],
             outbound_messages=active.get("page_messages") or [],
             profile_bio=bio or "Profile inspected in Meta Business Suite",
+            page_key=pk,
         )
         return {
             "ok": True,
