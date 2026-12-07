@@ -40,6 +40,7 @@ OWNERSHIP_FILE = ROOTATION_DIR / "monitor" / "lens_ownership.json"
 LINKTWIN_KEY_FILE = DATA_DIR / "linktwin.key"
 LINKTWIN_CACHE_FILE = DATA_DIR / "block5_linktwin_cache.json"
 SUBSLUGS_FILE = DATA_DIR / "block5_subslugs.json"
+BLOCK5_SUBSLUGS_FILE = SUBSLUGS_FILE
 HEALTH_CACHE_FILE = DATA_DIR / "block5_health_cache.json"
 
 LINKTWIN_API_BASE = "https://linktw.in/api"
@@ -47,6 +48,17 @@ LINKTWIN_UA = "Rootation/4.0-PhoneNode"
 PRIMARY_BIO_KEY = os.environ.get("ROOTATION_PRIMARY_BIO_KEY", "sofiabienestar-es-fb-bio")
 PRIMARY_BIO_URL = os.environ.get("ROOTATION_BIO_LINK", "https://linktw.in/lpsneg")
 DEFAULT_ASIN = "B0GSP9ZCBF"
+
+CANONICAL_PAGE_BIO_SLUGS: dict[str, str] = {
+    "sofia": "lpsneg",
+    "carlos": "slgfhg",
+    "lupita": "zrpgtq",
+}
+CANONICAL_PAGE_BIO_URLS: dict[str, str] = {
+    "sofia": "https://linktw.in/lpsneg",
+    "carlos": "https://linktwin.co/slgfhg",
+    "lupita": "https://linktwin.co/zrpgtq",
+}
 
 # Commission multiplier metadata (Rootation Amazon Lens creator program)
 TIER_META = {
@@ -494,6 +506,184 @@ def mint_bio150_subslug(
         return {"ok": True, "minted": record}
     except Exception as e:
         return {"ok": False, "error": f"Mint failed: {str(e)[:180]}"}
+
+
+def _load_subslugs_list(subslugs_file: Path | None = None) -> list[dict[str, Any]]:
+    """Load subslugs from JSON supporting both list and dict schemas."""
+    raw = _read_json(subslugs_file or SUBSLUGS_FILE, [])
+    if isinstance(raw, list):
+        return [dict(x) for x in raw if isinstance(x, dict)]
+    if isinstance(raw, dict):
+        for key in ("items", "subslugs"):
+            if isinstance(raw.get(key), list):
+                return [dict(x) for x in raw[key] if isinstance(x, dict)]
+        out: list[dict[str, Any]] = []
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                item = dict(v)
+                if "slug" not in item and "alias" not in item and "::" not in str(k):
+                    item["slug"] = str(k)
+                out.append(item)
+        return out
+    return []
+
+
+def _source_link_key_for_page(page_key: str, links_file: Path | None = None) -> str:
+    pk = (page_key or "sofia").strip().lower()
+    raw = _read_json(links_file or LENS_LINKS_FILE, {})
+    created = raw.get("created") or {}
+    deeplinks = raw.get("deeplinks") or {}
+    for k in created:
+        if infer_page_key(str(k), str(deeplinks.get(k) or "")) == pk and infer_placement(str(k)) == "bio":
+            return str(k)
+    return {"sofia": PRIMARY_BIO_KEY, "carlos": "carlos-fb-bio", "lupita": "lupita-fb-bio"}.get(pk, PRIMARY_BIO_KEY)
+
+
+def ensure_hook_attribution_slug(
+    page_key: str,
+    gene_id: str,
+    hook_label: str = "",
+    *,
+    subslugs_file: Path | None = None,
+    allow_network: bool = False,
+    api_key: str = "",
+    links_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return existing sub-slug for (page_key, gene_id), mint if allow_network=True, or bind canonical bio slug."""
+    pk = (page_key or "sofia").strip().lower()
+    gid = (gene_id or "").strip()
+    sf = subslugs_file or SUBSLUGS_FILE
+    existing = _load_subslugs_list(sf)
+
+    if gid:
+        for item in existing:
+            item_pk = str(
+                item.get("page_key")
+                or infer_page_key(str(item.get("source_link_key") or ""), str(item.get("shorturl") or item.get("url") or ""))
+            ).strip().lower()
+            item_gid = str(item.get("gene_id") or "").strip()
+            if item_pk == pk and item_gid == gid:
+                sl = extract_slug(str(item.get("shorturl") or item.get("url") or item.get("alias") or item.get("slug") or ""))
+                url = str(item.get("url") or item.get("shorturl") or (f"https://linktw.in/{sl}" if sl else ""))
+                return {
+                    **item,
+                    "ok": True,
+                    "page_key": pk,
+                    "gene_id": gid,
+                    "hook_label": str(item.get("hook_label") or hook_label or item.get("label") or gid),
+                    "slug": sl,
+                    "url": url,
+                    "shorturl": url,
+                    "attribution_mode": str(item.get("attribution_mode") or "subslug"),
+                    "reused": True,
+                }
+
+    if allow_network:
+        key = api_key or load_linktwin_api_key()
+        if key and gid:
+            clean_tag = re.sub(r"[^a-zA-Z0-9_-]+", "-", f"{pk}-{gid.replace('::', '-')}").strip("-").lower()[:48]
+            src_key = _source_link_key_for_page(pk, links_file=links_file)
+            res = mint_bio150_subslug(
+                clean_tag,
+                source_link_key=src_key,
+                api_key=key,
+                links_file=links_file,
+                subslugs_file=sf,
+            )
+            if res.get("ok") and isinstance(res.get("minted"), dict):
+                minted = dict(res["minted"])
+                sl = extract_slug(str(minted.get("shorturl") or minted.get("alias") or ""))
+                url = str(minted.get("shorturl") or f"https://linktw.in/{sl}")
+                enriched = {
+                    **minted,
+                    "page_key": pk,
+                    "gene_id": gid,
+                    "hook_label": hook_label or minted.get("label") or gid,
+                    "slug": sl,
+                    "url": url,
+                    "attribution_mode": "subslug",
+                }
+                updated = _load_subslugs_list(sf)
+                if updated:
+                    updated[0] = enriched
+                else:
+                    updated = [enriched]
+                _write_json(sf, updated[:50])
+                return {**enriched, "ok": True, "reused": False}
+
+    bio_slug = CANONICAL_PAGE_BIO_SLUGS.get(pk, CANONICAL_PAGE_BIO_SLUGS["sofia"])
+    bio_url = CANONICAL_PAGE_BIO_URLS.get(pk, PRIMARY_BIO_URL)
+    return {
+        "ok": True,
+        "page_key": pk,
+        "gene_id": gid,
+        "hook_label": hook_label or gid,
+        "slug": bio_slug,
+        "url": bio_url,
+        "shorturl": bio_url,
+        "created_at": time.time(),
+        "attribution_mode": "page_bio_fallback",
+        "reused": True,
+    }
+
+
+def get_hook_attribution_map(
+    *,
+    subslugs_file: Path | None = None,
+    linktwin_cache_file: Path | None = None,
+) -> dict[str, Any]:
+    """Map slug -> {page_key, gene_id, hook_label, clicks} and (page_key, gene_id) -> slug offline."""
+    subslugs = _load_subslugs_list(subslugs_file or SUBSLUGS_FILE)
+    lt_cache = _read_json(linktwin_cache_file or LINKTWIN_CACHE_FILE, {})
+    raw_clicks = lt_cache.get("slug_clicks") if isinstance(lt_cache, dict) else {}
+    slug_clicks = {
+        str(k).strip().lower(): int(v or 0)
+        for k, v in (raw_clicks or {}).items()
+        if isinstance(v, (int, float))
+    }
+
+    by_slug: dict[str, dict[str, Any]] = {}
+    by_gene: dict[tuple[str, str], str] = {}
+    for item in subslugs:
+        sl = extract_slug(str(item.get("shorturl") or item.get("url") or item.get("alias") or item.get("slug") or ""))
+        if not sl:
+            continue
+        pk = str(
+            item.get("page_key")
+            or infer_page_key(str(item.get("source_link_key") or ""), str(item.get("shorturl") or item.get("url") or ""))
+        ).strip().lower()
+        gid = str(item.get("gene_id") or "").strip()
+        lbl = str(item.get("hook_label") or item.get("label") or gid or sl)
+        url = str(item.get("url") or item.get("shorturl") or f"https://linktw.in/{sl}")
+        by_slug[sl] = {
+            "page_key": pk,
+            "gene_id": gid,
+            "hook_label": lbl,
+            "clicks": int(slug_clicks.get(sl) or 0),
+            "url": url,
+            "attribution_mode": str(item.get("attribution_mode") or "subslug"),
+        }
+        if pk and gid and (pk, gid) not in by_gene:
+            by_gene[(pk, gid)] = sl
+
+    for pk, bio_sl in CANONICAL_PAGE_BIO_SLUGS.items():
+        if bio_sl not in by_slug:
+            by_slug[bio_sl] = {
+                "page_key": pk,
+                "gene_id": "",
+                "hook_label": f"{pk.title()} 150% Bio",
+                "clicks": int(slug_clicks.get(bio_sl) or 0),
+                "url": CANONICAL_PAGE_BIO_URLS.get(pk, PRIMARY_BIO_URL),
+                "attribution_mode": "page_bio_fallback",
+            }
+
+    return {
+        "ok": True,
+        "by_slug": by_slug,
+        "by_gene": by_gene,
+        "canonical_bio_slugs": dict(CANONICAL_PAGE_BIO_SLUGS),
+        "slug_clicks": slug_clicks,
+    }
 
 
 def build_link_registry(

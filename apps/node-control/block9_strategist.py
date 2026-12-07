@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -99,6 +100,192 @@ TOURNAMENT_CAMERA_CUES: tuple[str, ...] = (
     "Camera cue: authentic US home kitchen table angle with natural daylight and the burgundy Rootation jar prominent in hand.",
     "Camera cue: candid morning kitchen counter framing with crisp label visibility on the burgundy Rootation jar.",
 )
+
+HOOK_GENE_CATALOG: list[dict[str, Any]] = [
+    {
+        "gene_id": "hook::costco_4in1",
+        "hook_label": "Costco $100 4-in-1 Switch",
+        "title_suffix": "Costco 4-in-1 Switch",
+        "templates": {
+            "sofia": "Oye amiga, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar.",
+            "carlos": "Oye compa, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar.",
+            "lupita": "Oye mija, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar.",
+        },
+    },
+    {
+        "gene_id": "hook::9pm_craving",
+        "hook_label": "9 PM Antojo / Cena",
+        "title_suffix": "9PM Kitchen Craving",
+        "templates": {
+            "sofia": "Si a las nueve te da antojo dulce amiga, prueba dos gomitas con la cena.",
+            "carlos": "Si a las nueve te da antojo dulce compa, prueba dos gomitas con la cena.",
+            "lupita": "Si a las nueve te da antojo dulce mija, prueba dos gomitas con la cena.",
+        },
+    },
+    {
+        "gene_id": "hook::bitter_drops",
+        "hook_label": "Gotas Amargas vs Gomitas",
+        "title_suffix": "No More Bitter Drops",
+        "templates": {
+            "sofia": "Dejé las gotas amargas amiga, ahora tomo dos gomitas de berberina en Amazon USA.",
+            "carlos": "Dejé las gotas amargas compa, ahora tomo dos gomitas de berberina en Amazon USA.",
+            "lupita": "Dejé las gotas amargas mija, ahora tomo dos gomitas de berberina en Amazon USA.",
+        },
+    },
+    {
+        "gene_id": "hook::age_45_reset",
+        "hook_label": "Después de los 45",
+        "title_suffix": "45+ Routine Reset",
+        "templates": {
+            "sofia": "Después de los cuarenta y cinco amiga, estas dos gomitas sin azúcar cambian tu rutina.",
+            "carlos": "Después de los cuarenta y cinco compa, estas dos gomitas sin azúcar cambian tu rutina.",
+            "lupita": "Después de los cuarenta y cinco mija, estas dos gomitas sin azúcar cambian tu rutina.",
+        },
+    },
+    {
+        "gene_id": "hook::walmart_4in1",
+        "hook_label": "Walmart / Amazon EE. UU.",
+        "title_suffix": "Walmart vs Gummies",
+        "templates": {
+            "sofia": "Mira amiga, cuatro ingredientes juntos en dos gomitas de mora disponibles en Amazon Estados Unidos.",
+            "carlos": "Mira compa, cuatro ingredientes juntos en dos gomitas de mora disponibles en Amazon Estados Unidos.",
+            "lupita": "Mira mija, cuatro ingredientes juntos en dos gomitas de mora disponibles en Amazon Estados Unidos.",
+        },
+    },
+    {
+        "gene_id": "hook::sugar_free_berry",
+        "hook_label": "0g Azúcar Sabor Mora",
+        "title_suffix": "0g Sugar Berry Gummies",
+        "templates": {
+            "sofia": "Cero azúcar añadida amiga, solo dos gomitas sabor mora antes de dormir en tu rutina.",
+            "carlos": "Cero azúcar añadida compa, solo dos gomitas sabor mora antes de dormir en tu rutina.",
+            "lupita": "Cero azúcar añadida mija, solo dos gomitas sabor mora antes de dormir en tu rutina.",
+        },
+    },
+    {
+        "gene_id": "hook::abuela_kitchen_flex",
+        "hook_label": "Rutina Abuela Cocina",
+        "title_suffix": "Kitchen Routine Flex",
+        "templates": {
+            "sofia": "Así empiezo mi tarde en la cocina amiga, dos gomitas suaves sin pastillas gigantes.",
+            "carlos": "Así empiezo mi tarde en la cocina compa, dos gomitas suaves sin pastillas gigantes.",
+            "lupita": "Así empiezo mi tarde en la cocina mija, dos gomitas suaves sin pastillas gigantes.",
+        },
+    },
+    {
+        "gene_id": "hook::morning_cafe_pair",
+        "hook_label": "Mañana con Café",
+        "title_suffix": "Morning Coffee Routine",
+        "templates": {
+            "sofia": "Antes del café de la mañana amiga, mira por qué cambié las cápsulas por gomitas.",
+            "carlos": "Antes del café de la mañana compa, mira por qué cambié las cápsulas por gomitas.",
+            "lupita": "Antes del café de la mañana mija, mira por qué cambié las cápsulas por gomitas.",
+        },
+    },
+]
+
+_GENE_CATALOG_BY_ID: dict[str, dict[str, Any]] = {g["gene_id"]: g for g in HOOK_GENE_CATALOG}
+_GRADE_SELECTION_WEIGHTS: dict[str, float] = {
+    "WINNER": 2.2,
+    "SCALE": 1.4,
+    "TEST": 1.0,
+    "PRUNE": 0.25,
+}
+_MONOCULTURE_MAX_PROB = 0.45
+
+
+def compute_gene_selection_weights(
+    attribution: dict[str, Any] | None = None,
+    *,
+    page_key: str = "",
+    recent_gene_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Compute anti-fatigue, monoculture-capped selection weights & probabilities across hook genes."""
+    pk = (page_key or "").strip().lower()
+    attr_genes: dict[str, dict[str, Any]] = {}
+    if isinstance(attribution, dict):
+        for g in attribution.get("genes") or []:
+            if isinstance(g, dict) and g.get("gene_id") and g.get("gene_id") != "hook::legacy_untagged":
+                attr_genes[str(g["gene_id"])] = g
+
+    candidates: list[str] = [g["gene_id"] for g in HOOK_GENE_CATALOG]
+    for gid in attr_genes:
+        if gid not in candidates:
+            candidates.append(gid)
+
+    recent_tail = [str(x) for x in (recent_gene_ids or [])[-2:] if x]
+    weights: dict[str, float] = {}
+    grades: dict[str, str] = {}
+    for gid in candidates:
+        g_info = attr_genes.get(gid) or {}
+        grade = str(g_info.get("grade") or "TEST").upper()
+        if grade not in _GRADE_SELECTION_WEIGHTS:
+            grade = "TEST"
+        w = float(g_info.get("selection_weight") or _GRADE_SELECTION_WEIGHTS[grade])
+        if gid in recent_tail:
+            w *= 0.5
+        weights[gid] = round(max(0.01, w), 6)
+        grades[gid] = grade
+
+    sharpened = {k: pow(v, 1.35) for k, v in weights.items()}
+    total_w = sum(sharpened.values()) or 1.0
+    probs: dict[str, float] = {k: v / total_w for k, v in sharpened.items()}
+    if len(probs) >= 3:
+        for _ in range(12):
+            excess = sum(max(0.0, p - _MONOCULTURE_MAX_PROB) for p in probs.values())
+            if excess <= 1e-9:
+                break
+            uncapped = [k for k, p in probs.items() if p < _MONOCULTURE_MAX_PROB - 1e-9]
+            if not uncapped:
+                break
+            uncapped_sum = sum(probs[k] for k in uncapped)
+            for k in probs:
+                if probs[k] > _MONOCULTURE_MAX_PROB:
+                    probs[k] = _MONOCULTURE_MAX_PROB
+                elif uncapped_sum > 0:
+                    probs[k] += excess * (probs[k] / uncapped_sum)
+                else:
+                    probs[k] += excess / len(uncapped)
+
+    return {
+        "ok": True,
+        "page_key": pk,
+        "weights": weights,
+        "probabilities": {k: round(v, 6) for k, v in probs.items()},
+        "grades": grades,
+        "penalized_recent": recent_tail,
+    }
+
+
+def select_weighted_hook_gene(
+    page_key: str,
+    *,
+    attribution: dict[str, Any] | None = None,
+    recent_gene_ids: list[str] | None = None,
+    rng: Any = None,
+) -> dict[str, Any]:
+    """Select a hook gene using Auto-Winner weights, recency penalty, and monoculture cap."""
+    computed = compute_gene_selection_weights(attribution, page_key=page_key, recent_gene_ids=recent_gene_ids)
+    probs_map: dict[str, float] = computed["probabilities"]
+    gene_ids = list(probs_map.keys())
+    prob_vals = [probs_map[g] for g in gene_ids]
+    r = rng if rng is not None else random.Random()
+    chosen_gid = r.choices(gene_ids, weights=prob_vals, k=1)[0]
+    grade = computed["grades"].get(chosen_gid, "TEST")
+    weight = computed["weights"].get(chosen_gid, 1.0)
+    prob = probs_map.get(chosen_gid, 0.0)
+    cat = _GENE_CATALOG_BY_ID.get(chosen_gid) or {}
+    label = str(cat.get("hook_label") or chosen_gid)
+    penalized = chosen_gid in (computed.get("penalized_recent") or [])
+    reason = f"Grade={grade} (w={weight:.2f}, p={prob * 100:.1f}%)" + (" [recency-cooled 0.5x]" if penalized else "")
+    return {
+        "gene_id": chosen_gid,
+        "hook_label": label,
+        "grade": grade,
+        "weight": round(weight, 4),
+        "probability": round(prob, 4),
+        "reason": reason,
+    }
 
 _AP_LOCK = threading.Lock()
 _AP_STATE: dict[str, Any] = {
@@ -419,6 +606,30 @@ def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = No
         else ("67yo Mexican-American grandmother" if pk == "lupita" else "48yo US Hispanic woman")
     )
 
+    attr_directive = ""
+    try:
+        attr = b8.get("hook_attribution") if isinstance(b8, dict) else None
+        if isinstance(attr, dict) and attr.get("genes"):
+            wins_attr = [
+                f"{g['gene_id']} (${g.get('est_revenue_usd', 0):.2f}, RPM ${g.get('rpm_per_1k_views', 0):.2f}, {g.get('hold_3s_pct', 0)}% 3s)"
+                for g in attr["genes"]
+                if g.get("grade") in ("WINNER", "SCALE") and g.get("gene_id") != "hook::legacy_untagged"
+            ][:3]
+            prunes_attr = [
+                str(g["gene_id"])
+                for g in attr["genes"]
+                if g.get("grade") == "PRUNE" and g.get("gene_id") != "hook::legacy_untagged"
+            ][:3]
+            parts = []
+            if wins_attr:
+                parts.append(f"CLONE WINNERS: {'; '.join(wins_attr)}")
+            if prunes_attr:
+                parts.append(f"AVOID PRUNED: {', '.join(prunes_attr)}")
+            if parts:
+                attr_directive = f"REVENUE ATTRIBUTION DIRECTIVE: {' | '.join(parts)}\n"
+    except Exception:
+        attr_directive = ""
+
     prompt = (
         f"You are Rootation's Chief Growth Strategist for {pg_name} ({pg_audience} — {pg_voice}, selling sugar-free Berberine + Ceylon Cinnamon gummies on Amazon EE. UU., 150% Bio commission).\n"
         f"LIVE FUNNEL: {funnel['views']:,} views, {funnel.get('hold_3s_pct')}% 3s hold, {funnel.get('us_pct')}% US clicks, {funnel['atc']} ATC, {funnel['orders']} orders (${funnel['sales_usd']:.2f}).\n"
@@ -426,7 +637,8 @@ def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = No
         f"TOP REAL CLIENTELE DNA OBJECTION: {top_obj}\n"
         f"TOP 3 LIVE BUYER OBJECTIONS TO ANSWER: {live_obj_txt}\n"
         f"PROVEN WINNING GENES TO KEEP: {wins_txt}\n"
-        f"BLACKLISTED ANTI-PATTERNS (STRICTLY FORBIDDEN): {kills_txt}\n\n"
+        f"BLACKLISTED ANTI-PATTERNS (STRICTLY FORBIDDEN): {kills_txt}\n"
+        f"{attr_directive}\n"
         "Design ONE high-leverage A/B Reel Hook Experiment (Arm A vs Arm B) in this EXACT 6-line format:\n"
         "TITLE: <short 4-7 word experiment title>\n"
         "HYPOTHESIS: <1 crisp falsifiable sentence>\n"
@@ -478,8 +690,14 @@ def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = No
 _FALLBACK_STAGE1_ROTATION: dict[str, int] = {}
 
 
-def build_deterministic_stage1_brief_fallback(page_key: str = "sofia") -> dict[str, Any]:
-    """Deterministic $0 Stage-1 brief fallback using winning genes + persona clone templates (100% Flow Pre-Flight PASS)."""
+def build_deterministic_stage1_brief_fallback(
+    page_key: str = "sofia",
+    *,
+    attribution: dict[str, Any] | None = None,
+    recent_gene_ids: list[str] | None = None,
+    rng: Any = None,
+) -> dict[str, Any]:
+    """Deterministic $0 Stage-1 brief fallback using Auto-Winner attribution weights + persona clone templates (100% Flow Pre-Flight PASS)."""
     pg = pages_registry.get_page(page_key or "sofia") or {}
     pk = str(pg.get("page_key") or page_key or "sofia").strip().lower()
     pg_name = str(pg.get("page_name") or pk.title())
@@ -491,6 +709,7 @@ def build_deterministic_stage1_brief_fallback(page_key: str = "sofia") -> dict[s
     win_genes = (strat.get("genes") or {}).get("winning") or []
     source_winners: list[dict[str, Any]] = []
     target_bottleneck = "Volume Scaling (75/25 Rule on Winning Genes)"
+    b8_attr: dict[str, Any] | None = None
     try:
         b8 = block8_insights.collect_block8_status()
         top_reels = b8.get("top_reels") or []
@@ -500,37 +719,56 @@ def build_deterministic_stage1_brief_fallback(page_key: str = "sofia") -> dict[s
         ] or top_reels[:3]
         if b8.get("funnel"):
             target_bottleneck = diagnose_bottleneck(b8["funnel"]).get("label") or target_bottleneck
+        ha = b8.get("hook_attribution")
+        if isinstance(ha, dict) and ha.get("genes"):
+            b8_attr = ha
     except Exception:
         pass
 
-    pool = _fallback_clone_hooks(pk, pg_name, win_genes, source_winners, count=5)
-    passing = [item for item in pool if (item.get("lint") or {}).get("ok")]
-    if not passing:
-        voc = "compa" if pk == "carlos" else ("mija" if pk == "lupita" else "amiga")
-        safe_hook = f"Oye {voc}, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar."
-        safe_vis = _default_visual_for_page(pk)
-        passing = [{
-            "title": f"{pg_name}: Costco 4-in-1 Switch",
-            "arm_a_hook": safe_hook,
-            "visual_prompt": safe_vis,
-            "lint": block2_ai.lint_flow_prompt(safe_hook, safe_vis, role="hook"),
-        }]
-
+    eff_attr = attribution if attribution is not None else b8_attr
     rot = _FALLBACK_STAGE1_ROTATION.get(pk, 0)
     _FALLBACK_STAGE1_ROTATION[pk] = rot + 1
-    chosen = passing[rot % len(passing)]
-    alt = passing[(rot + 1) % len(passing)]
 
-    visual = str(chosen.get("visual_prompt") or _default_visual_for_page(pk))
-    arm_a = str(chosen["arm_a_hook"])
-    arm_b = str(alt["arm_a_hook"]) if alt["arm_a_hook"] != arm_a else ""
+    visual = _default_visual_for_page(pk)
+    if eff_attr is not None or rng is not None:
+        sel = select_weighted_hook_gene(pk, attribution=eff_attr, recent_gene_ids=recent_gene_ids, rng=rng)
+    else:
+        cat_entry = HOOK_GENE_CATALOG[rot % len(HOOK_GENE_CATALOG)]
+        weights_meta = compute_gene_selection_weights(None, page_key=pk, recent_gene_ids=recent_gene_ids)
+        gid0 = cat_entry["gene_id"]
+        sel = {
+            "gene_id": gid0,
+            "hook_label": cat_entry["hook_label"],
+            "grade": weights_meta["grades"].get(gid0, "TEST"),
+            "weight": round(weights_meta["weights"].get(gid0, 1.0), 4),
+            "probability": round(weights_meta["probabilities"].get(gid0, 1.0 / len(HOOK_GENE_CATALOG)), 4),
+            "reason": "Deterministic cold-start rotation across hook gene catalog",
+        }
+
+    chosen_gid = sel["gene_id"]
+    cat_item = _GENE_CATALOG_BY_ID.get(chosen_gid)
+    if cat_item:
+        arm_a = str((cat_item.get("templates") or {}).get(pk) or (cat_item.get("templates") or {}).get("sofia") or "")
+        title_str = f"{pg_name}: {cat_item['title_suffix']}"
+    else:
+        pool = _fallback_clone_hooks(pk, pg_name, win_genes, source_winners, count=len(HOOK_GENE_CATALOG))
+        passing = [item for item in pool if (item.get("lint") or {}).get("ok")]
+        picked = passing[rot % len(passing)] if passing else None
+        arm_a = str(picked["arm_a_hook"]) if picked else ""
+        title_str = str(picked["title"]) if picked else f"{pg_name}: {sel['hook_label']}"
+
+    if not arm_a:
+        voc = "compa" if pk == "carlos" else ("mija" if pk == "lupita" else "amiga")
+        arm_a = f"Oye {voc}, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar."
+
+    alt_candidates = [g for g in HOOK_GENE_CATALOG if g["gene_id"] != chosen_gid]
+    alt_cat = alt_candidates[rot % len(alt_candidates)] if alt_candidates else HOOK_GENE_CATALOG[0]
+    arm_b = str((alt_cat.get("templates") or {}).get(pk) or (alt_cat.get("templates") or {}).get("sofia") or "")
+    if arm_b == arm_a:
+        arm_b = ""
+
     lint_a = block2_ai.lint_flow_prompt(arm_a, visual, role="hook")
     lint_b = block2_ai.lint_flow_prompt(arm_b, visual, role="hook") if arm_b else {"ok": True, "errors": [], "word_count": 0, "est_spoken_sec": 0}
-
-    gene_id = "winning_gene::costco_4in1"
-    if win_genes:
-        wg = win_genes[rot % len(win_genes)]
-        gene_id = str(wg.get("gene_id") or f"{wg.get('gene_key', 'gene')}::{wg.get('gene_value', 'winner')}")
 
     return {
         "ok": True,
@@ -541,11 +779,16 @@ def build_deterministic_stage1_brief_fallback(page_key: str = "sofia") -> dict[s
         "latency_ms": 0,
         "bottleneck": target_bottleneck,
         "target_bottleneck": target_bottleneck,
-        "gene_id": gene_id,
+        "gene_id": chosen_gid,
+        "hook_label": sel["hook_label"],
+        "attribution_grade": sel["grade"],
+        "selection_weight": sel["weight"],
+        "selection_probability": sel["probability"],
+        "selection_reason": sel["reason"],
         "draft_source": "deterministic_fallback",
-        "title": str(chosen.get("title") or f"{pg_name}: Winning Gene Hook"),
-        "hypothesis": f"Rotating winning-gene fallback hook ({gene_id}) preserves 3s hold when Pocket AI stalls.",
-        "isolated_variable": f"Deterministic winning-gene hook ({gene_id})",
+        "title": title_str,
+        "hypothesis": f"Weighted hook gene ({chosen_gid}, grade={sel['grade']}) improves 3s hold and LinkTw.in conversion.",
+        "isolated_variable": f"Closed-loop hook gene ({chosen_gid})",
         "arm_a_hook": arm_a,
         "arm_b_hook": arm_b,
         "visual_prompt": visual,
@@ -1227,6 +1470,9 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             "page_key": pk,
             "page_name": pg_name,
             "title": title,
+            "gene_id": str(brief.get("gene_id") or ""),
+            "hook_label": str(brief.get("hook_label") or title),
+            "attribution_grade": str(brief.get("attribution_grade") or "TEST"),
             "draft_source": brief.get("draft_source") or "pocket_ai",
             "takes_count": len(candidates),
             "takes_attempted": takes_attempted,

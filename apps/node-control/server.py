@@ -2148,6 +2148,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, block8_insights.collect_block8_status())
             return
+        if path == "/api/v1/block8/attribution":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block8_insights.build_hook_revenue_attribution())
+            return
         if path == "/api/v1/block9/status":
             if not self._require_auth():
                 return

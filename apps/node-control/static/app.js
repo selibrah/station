@@ -7187,6 +7187,107 @@
       fWrap.appendChild(row);
     }
 
+    // Hook Revenue & Auto-Winner Loop Card (100% safeEl / textContent — zero raw HTML)
+    const hookAttr = b8.hook_attribution || {};
+    const hookSum = hookAttr.summary || {};
+    const allHookGenes = Array.isArray(hookAttr.genes) ? hookAttr.genes : [];
+    const shownHookGenes = scopeKey !== 'all'
+      ? allHookGenes.filter((g) => Array.isArray(g.page_keys) && g.page_keys.includes(scopeKey))
+      : allHookGenes;
+    const hookBadge = document.getElementById('b8-hook-attr-badge');
+    if (hookBadge) {
+      hookBadge.textContent = `${hookSum.winners_count || 0} winners · ${hookSum.prune_count || 0} pruned · $${Number(hookSum.attributed_revenue_usd || 0).toFixed(2)}`;
+    }
+    const flywheelEl = document.getElementById('b8-hook-flywheel');
+    if (flywheelEl) {
+      flywheelEl.replaceChildren();
+      const fwItems = [
+        { k: 'Attributed Views', v: Number(hookSum.total_views || 0).toLocaleString(), sub: `${allHookGenes.length} active genes` },
+        { k: 'LinkTw.in Clicks', v: Number(hookSum.total_clicks || 0).toLocaleString(), sub: 'Sub-slug + Bio share' },
+        { k: 'Est. Amazon $', v: `$${Number(hookSum.attributed_revenue_usd || 0).toFixed(2)}`, sub: `${Number(hookSum.total_orders || 0).toFixed(1)} ord · Δ$${Math.abs(Number(hookSum.revenue_delta_usd || 0)).toFixed(2)}` },
+        { k: 'Auto-Winner Loop', v: `${hookSum.winners_count || 0}W / ${hookSum.scale_count || 0}S / ${hookSum.prune_count || 0}P`, sub: `${hookSum.test_count || 0} testing` },
+      ];
+      for (const fw of fwItems) {
+        flywheelEl.appendChild(
+          safeEl(
+            'div',
+            { className: 'b8-hook-fw-card' },
+            safeEl('div', { className: 'b8-hook-fw-label', textContent: fw.k }),
+            safeEl('div', { className: 'b8-hook-fw-val mono', textContent: fw.v }),
+            safeEl('div', { className: 'b8-hook-fw-sub', textContent: fw.sub })
+          )
+        );
+      }
+    }
+    const hookBody = document.getElementById('b8-hook-tbody');
+    if (hookBody) {
+      hookBody.replaceChildren();
+      if (!shownHookGenes.length) {
+        hookBody.appendChild(
+          safeEl(
+            'tr',
+            {},
+            safeEl('td', {
+              colSpan: 5,
+              style: { color: 'var(--ink-muted)' },
+              textContent: 'No hook attribution rows recorded yet — autopilot cycles and syncs populate this flywheel automatically.',
+            })
+          )
+        );
+      } else {
+        const gradeChipClass = (grade) => {
+          if (grade === 'WINNER') return 'ok';
+          if (grade === 'SCALE') return 'info';
+          if (grade === 'PRUNE') return 'fault';
+          return 'warn';
+        };
+        for (const g of shownHookGenes) {
+          const grade = String(g.grade || 'TEST').toUpperCase();
+          const weightNum = Number(g.selection_weight || 1.0);
+          const pagesTxt = Array.isArray(g.page_keys) ? g.page_keys.join(', ') : '';
+          const tr = safeEl(
+            'tr',
+            {},
+            safeEl(
+              'th',
+              { scope: 'row' },
+              safeEl('div', { className: 'attr-cell-main', textContent: String(g.hook_label || g.gene_id || 'Hook') }),
+              safeEl('div', { className: 'attr-cell-sub mono', textContent: `${g.gene_id || ''} · ${pagesTxt || 'all'} · ${g.attribution_mode || 'page_bio_fallback'}` })
+            ),
+            safeEl(
+              'td',
+              { dataset: { label: 'Grade & Auto-Weight' } },
+              safeEl(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+                safeEl('span', { className: `state-chip ${gradeChipClass(grade)}`, textContent: grade }),
+                safeEl('span', { className: 'b8-hook-weight mono', textContent: `${weightNum.toFixed(2).replace(/\.00$/, '.0')}×` })
+              )
+            ),
+            safeEl(
+              'td',
+              { className: 'mono', dataset: { label: 'Views & 3s Hold' } },
+              safeEl('div', { className: 'attr-cell-main', textContent: `${Number(g.views || 0).toLocaleString()} · ${Number(g.hold_3s_pct || 0).toFixed(1)}% 3s` }),
+              safeEl('div', { className: 'attr-cell-sub', textContent: `${Number(g.reels_count || 0)} reels` })
+            ),
+            safeEl(
+              'td',
+              { className: 'mono', dataset: { label: 'Clicks & CTR' } },
+              safeEl('div', { className: 'attr-cell-main', textContent: `${Number(g.clicks || 0).toLocaleString()} clicks` }),
+              safeEl('div', { className: 'attr-cell-sub', textContent: `${Number(g.ctr_pct || 0).toFixed(2)}% CTR · EPC $${Number(g.epc_usd || 0).toFixed(2)}` })
+            ),
+            safeEl(
+              'td',
+              { className: 'mono', dataset: { label: 'Est. Revenue & RPM' } },
+              safeEl('div', { className: 'attr-cell-main', textContent: `$${Number(g.est_revenue_usd || 0).toFixed(2)} · $${Number(g.rpm_per_1k_views || 0).toFixed(2)}/1K` }),
+              safeEl('div', { className: 'attr-cell-sub', textContent: `${Number(g.est_orders || 0).toFixed(1)} est. orders` })
+            )
+          );
+          hookBody.appendChild(tr);
+        }
+      }
+    }
+
     // Top Performing Reels Table (Persona Badge + Engagement % + Filtered by Active Account)
     const trendEl = document.getElementById('b8-trend-chart');
     if (trendEl) {

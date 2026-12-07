@@ -4756,3 +4756,49 @@ input[type="checkbox"][switch] {
     max-width: 92%;
   }
 }
+
+/* =====================================================================
+   BRICK #10 — HOOK REVENUE & AUTO-WINNER LOOP CARD
+   ===================================================================== */
+.b8-hook-flywheel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.b8-hook-fw-card {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.b8-hook-fw-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.b8-hook-fw-val {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.b8-hook-fw-sub {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.b8-hook-weight {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border-hairline);
+}

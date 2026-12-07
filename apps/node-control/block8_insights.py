@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import re
 import sqlite3
+import statistics
 import threading
 import time
 import urllib.error
@@ -1060,6 +1062,21 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
     }
 
     humanized = build_block8_humanized(meta, funnel, ops, top_reels, cfg)
+    try:
+        hook_attribution = build_hook_revenue_attribution(
+            meta_cache_file=meta_cache_file,
+            sync_file=sync_file,
+            db_path=db_path,
+        )
+    except Exception as exc:
+        hook_attribution = {
+            "ok": False,
+            "error": str(exc)[:180],
+            "summary": {},
+            "genes": [],
+            "by_page": {},
+            "recommended_actions": {"clone_targets": [], "prune_cooldowns": []},
+        }
     res = {
         "ok": True,
         "block": 8,
@@ -1071,6 +1088,7 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         "ops": ops,
         "per_account": per_account,
         "attribution_shares": attribution_shares,
+        "hook_attribution": hook_attribution,
         "top_reels": top_reels,
         "history": history,
         "trend_points": trend_points,
@@ -1082,3 +1100,582 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
             _B8_CACHE["ts"] = time.monotonic()
             _B8_CACHE["data"] = res
     return dict(res)
+
+
+_HOOK_KEYWORD_MAP: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("hook::costco_4in1", "Costco $100 4-in-1 Switch", ("costco", "cien", "100", "4-in-1", "4 in 1", "cuatro")),
+    ("hook::9pm_craving", "9 PM Antojo / Cena", ("9pm", "9 pm", "nueve", "antojo", "cena", "pan dulce", "fridge")),
+    ("hook::bitter_drops", "Gotas Amargas vs Gomitas", ("gotas", "amarg", "bitter", "drops", "tragar")),
+    ("hook::age_45_reset", "Después de los 45", ("cuarenta", "45+", "45 años", "después de los")),
+    ("hook::walmart_4in1", "Walmart / Amazon EE. UU.", ("walmart", "amazon estados unidos")),
+    ("hook::sugar_free_berry", "0g Azúcar Sabor Mora", ("cero azúcar", "cero azucar", "0g azúcar", "sin azúcar", "sin azucar", "mora")),
+    ("hook::abuela_kitchen_flex", "Rutina Abuela Cocina", ("abuela", "cocina", "pastillas gigantes", "courtroom", "telenovela")),
+    ("hook::morning_cafe_pair", "Mañana con Café", ("café", "cafe", "mañana", "desayuno")),
+)
+
+GRADE_WEIGHTS: dict[str, float] = {
+    "WINNER": 2.2,
+    "SCALE": 1.4,
+    "TEST": 1.0,
+    "PRUNE": 0.25,
+}
+
+
+def _infer_gene_from_text(text: str) -> tuple[str, str]:
+    low = (text or "").strip().lower()
+    if low:
+        for gid, lbl, kws in _HOOK_KEYWORD_MAP:
+            if any(kw in low for kw in kws):
+                return gid, lbl
+    return "hook::legacy_untagged", "Legacy Untagged Reels"
+
+
+def _allocate_integer_shares(total: int, weights: list[float]) -> list[int]:
+    n = len(weights)
+    if n == 0:
+        return []
+    if total <= 0:
+        return [0] * n
+    clean_w = [max(0.0, float(w)) for w in weights]
+    w_sum = sum(clean_w)
+    if w_sum <= 0:
+        clean_w = [1.0] * n
+        w_sum = float(n)
+    exact = [total * w / w_sum for w in clean_w]
+    floors = [int(math.floor(x)) for x in exact]
+    rem = total - sum(floors)
+    order = sorted(range(n), key=lambda i: (-(exact[i] - floors[i]), -clean_w[i], i))
+    for i in order[:rem]:
+        floors[i] += 1
+    return floors
+
+
+def _allocate_float_shares(total: float, weights: list[float]) -> list[float]:
+    n = len(weights)
+    if n == 0:
+        return []
+    if total <= 0:
+        return [0.0] * n
+    clean_w = [max(0.0, float(w)) for w in weights]
+    w_sum = sum(clean_w)
+    if w_sum <= 0:
+        clean_w = [1.0] * n
+        w_sum = float(n)
+    out = [round(total * w / w_sum, 2) for w in clean_w]
+    delta = round(total - sum(out), 2)
+    if abs(delta) > 0:
+        top_idx = max(range(n), key=lambda i: clean_w[i])
+        out[top_idx] = round(out[top_idx] + delta, 2)
+    return out
+
+
+def _grade_hook_gene(
+    *,
+    reels_count: int,
+    views: int,
+    hold_3s_pct: float,
+    clicks: int,
+    rpm_per_1k_views: float,
+    median_rpm: float,
+) -> tuple[str, float, str]:
+    winner_rpm_floor = max(1.5, median_rpm * 1.25)
+    if (reels_count >= 2 or clicks >= 10) and (
+        rpm_per_1k_views >= winner_rpm_floor or (hold_3s_pct >= 35.0 and clicks >= 8)
+    ):
+        return "WINNER", GRADE_WEIGHTS["WINNER"], (
+            f"RPM ${rpm_per_1k_views:.2f} >= ${winner_rpm_floor:.2f} or {hold_3s_pct:.1f}% hold & {clicks} clicks"
+        )
+
+    prune_rpm_ceil = max(0.35, median_rpm * 0.35)
+    if (
+        (reels_count >= 3 or views >= 5000)
+        and (hold_3s_pct < 24.0 or clicks == 0)
+        and rpm_per_1k_views < prune_rpm_ceil
+    ):
+        return "PRUNE", GRADE_WEIGHTS["PRUNE"], (
+            f"Low retention ({hold_3s_pct:.1f}% hold, {clicks} clicks) & RPM ${rpm_per_1k_views:.2f} < ${prune_rpm_ceil:.2f}"
+        )
+
+    if reels_count >= 1 and (
+        hold_3s_pct >= 30.0
+        or clicks >= 3
+        or (median_rpm > 0 and rpm_per_1k_views >= median_rpm * 0.85)
+    ):
+        return "SCALE", GRADE_WEIGHTS["SCALE"], (
+            f"Positive signal ({hold_3s_pct:.1f}% hold, {clicks} clicks, RPM ${rpm_per_1k_views:.2f})"
+        )
+
+    return "TEST", GRADE_WEIGHTS["TEST"], "Exploration sample — gather more Reels & clicks"
+
+
+def build_hook_revenue_attribution(
+    *,
+    meta_cache_file: Path | None = None,
+    linktwin_cache_file: Path | None = None,
+    subslugs_file: Path | None = None,
+    tournament_log_file: Path | None = None,
+    schedule_file: Path | None = None,
+    strategy_state_file: Path | None = None,
+    sync_file: Path | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Deterministically join Block 9 hook genes, Meta views/hold, LinkTw.in clicks, and Amazon Lens revenue."""
+    meta = _read_json(meta_cache_file or META_CACHE_FILE, {})
+    if not isinstance(meta, dict):
+        meta = {}
+    lt_cache = _read_json(linktwin_cache_file or block5_links.LINKTWIN_CACHE_FILE, {})
+    if not isinstance(lt_cache, dict):
+        lt_cache = {}
+    last_sync = _read_json(sync_file or LAST_SYNC_FILE, {})
+    if not isinstance(last_sync, dict):
+        last_sync = {}
+
+    hook_map = block5_links.get_hook_attribution_map(
+        subslugs_file=subslugs_file,
+        linktwin_cache_file=linktwin_cache_file,
+    )
+    by_gene_slug: dict[tuple[str, str], str] = hook_map.get("by_gene") or {}
+    slug_clicks: dict[str, int] = dict(hook_map.get("slug_clicks") or {})
+    if not slug_clicks and isinstance(last_sync.get("linktwin_clicks"), dict):
+        meta_keys = {"_source", "plan", "period_total", "period_cap", "unlimited"}
+        slug_clicks = {
+            str(k).strip().lower(): int(v)
+            for k, v in last_sync["linktwin_clicks"].items()
+            if k not in meta_keys and isinstance(v, (int, float))
+        }
+
+    # Build gene label lookup from strategy state + known hook catalog
+    gene_labels: dict[str, str] = {gid: lbl for gid, lbl, _ in _HOOK_KEYWORD_MAP}
+    strat_raw = _read_json(strategy_state_file or (DATA_DIR / "block9_experiments.json"), None)
+    if isinstance(strat_raw, dict):
+        for g in strat_raw.get("gene_memory") or []:
+            if isinstance(g, dict):
+                gid = str(g.get("gene_id") or f"{g.get('gene_key', '')}::{g.get('gene_value', '')}").strip()
+                if gid and gid != "::":
+                    gene_labels.setdefault(gid, str(g.get("label") or g.get("gene_value") or gid))
+        for e in strat_raw.get("experiments") or []:
+            if isinstance(e, dict) and e.get("gene_id"):
+                gene_labels.setdefault(str(e["gene_id"]), str(e.get("hook_label") or e.get("title") or e["gene_id"]))
+    elif isinstance(strat_raw, list):
+        for e in strat_raw:
+            if isinstance(e, dict) and e.get("gene_id"):
+                gene_labels.setdefault(str(e["gene_id"]), str(e.get("hook_label") or e.get("title") or e["gene_id"]))
+
+    # Accumulate per (page_key, gene_id) buckets
+    buckets: dict[tuple[str, str], dict[str, Any]] = {}
+    seen_files: set[tuple[str, str]] = set()
+
+    def _ensure_bucket(pk: str, gid: str, label_hint: str = "") -> dict[str, Any]:
+        key = (pk, gid)
+        if key not in buckets:
+            buckets[key] = {
+                "page_key": pk,
+                "gene_id": gid,
+                "hook_label": label_hint or gene_labels.get(gid) or gid,
+                "reels_count": 0,
+                "views": 0,
+                "hold_weighted_sum": 0.0,
+                "hold_weight_denom": 0.0,
+                "explicit_clicks": 0,
+            }
+        elif label_hint and buckets[key]["hook_label"] == gid:
+            buckets[key]["hook_label"] = label_hint
+        return buckets[key]
+
+    def _add_obs(
+        pk: str,
+        gid: str,
+        label_hint: str,
+        views_i: int,
+        hold_val: Any,
+        reels_inc: int,
+        clicks_i: int = 0,
+        fname: str = "",
+    ) -> None:
+        b = _ensure_bucket(pk, gid, label_hint)
+        if fname:
+            seen_files.add((pk, fname))
+        b["reels_count"] += max(0, reels_inc)
+        b["views"] += max(0, views_i)
+        b["explicit_clicks"] += max(0, clicks_i)
+        if hold_val is not None:
+            try:
+                hv = float(hold_val)
+                w = float(max(1, views_i))
+                b["hold_weighted_sum"] += hv * w
+                b["hold_weight_denom"] += w
+            except (TypeError, ValueError):
+                pass
+
+    # 1. Block 9 tournament log
+    tlog_raw = _read_json(tournament_log_file or (DATA_DIR / "block9_tournament_log.json"), [])
+    tlog_items = tlog_raw.get("items") if isinstance(tlog_raw, dict) else tlog_raw
+    if isinstance(tlog_items, list):
+        for entry in tlog_items:
+            if not isinstance(entry, dict):
+                continue
+            pk = str(entry.get("page_key") or _infer_page_key_from_name(str(entry.get("page_name") or ""))).strip().lower()
+            if not pk:
+                pk = "sofia"
+            title_txt = str(entry.get("title") or entry.get("hook_label") or entry.get("caption") or "").strip()
+            gid = str(entry.get("gene_id") or "").strip()
+            inferred_lbl = ""
+            if not gid:
+                gid, inferred_lbl = _infer_gene_from_text(f"{title_txt} {entry.get('arm_a_hook') or ''}")
+            lbl = str(entry.get("hook_label") or inferred_lbl or title_txt or gene_labels.get(gid) or gid)
+            fname = str(entry.get("output_file") or entry.get("filename") or entry.get("winner_file") or "").strip()
+            views_i = int(entry.get("views") or 0)
+            rc = int(entry.get("reels_count") if entry.get("reels_count") is not None else 1)
+            clicks_i = int(entry.get("clicks") or 0)
+            _add_obs(pk, gid, lbl, views_i, entry.get("hold_3s_pct"), rc, clicks_i, fname=fname)
+
+    # 2. Block 7 schedule / published entries
+    sched_raw = _read_json(schedule_file or block7_publisher.SCHEDULE_FILE, [])
+    if isinstance(sched_raw, list):
+        for item in sched_raw:
+            if not isinstance(item, dict):
+                continue
+            status = str(item.get("status") or "").strip().lower()
+            if status in ("cancelled", "failed", "deleted"):
+                continue
+            fname = str(item.get("filename") or item.get("output_file") or "").strip()
+            pk = str(
+                item.get("page_key")
+                or (pages_registry.infer_page_key_from_filename(fname) if fname else "")
+                or _infer_page_key_from_name(str(item.get("page_name") or ""))
+            ).strip().lower() or "sofia"
+            if fname and (pk, fname) in seen_files:
+                # Merge views/hold if tournament entry lacked them, without double-counting reel
+                gid = str(item.get("gene_id") or "").strip()
+                if not gid:
+                    gid, _ = _infer_gene_from_text(f"{item.get('title') or ''} {item.get('caption') or ''}")
+                if (pk, gid) in buckets and int(item.get("views") or 0) > 0 and buckets[(pk, gid)]["views"] == 0:
+                    _add_obs(pk, gid, "", int(item.get("views") or 0), item.get("hold_3s_pct"), 0, int(item.get("clicks") or 0))
+                continue
+            gid = str(item.get("gene_id") or "").strip()
+            title_txt = str(item.get("hook_label") or item.get("title") or item.get("caption") or "").strip()
+            inferred_lbl = ""
+            if not gid:
+                gid, inferred_lbl = _infer_gene_from_text(title_txt)
+            lbl = str(item.get("hook_label") or inferred_lbl or title_txt or gene_labels.get(gid) or gid)
+            _add_obs(
+                pk,
+                gid,
+                lbl,
+                int(item.get("views") or 0),
+                item.get("hold_3s_pct"),
+                int(item.get("reels_count") if item.get("reels_count") is not None else 1),
+                int(item.get("clicks") or 0),
+                fname=fname,
+            )
+
+    # 3. SQLite published_reels (only when db_path explicitly passed or no isolated test files passed)
+    if db_path is not None or (tournament_log_file is None and schedule_file is None):
+        try:
+            conn = block3_closer.init_db(db_path)
+            try:
+                rows = conn.execute(
+                    "SELECT page_name, filename, caption FROM published_reels WHERE mode='publish_now'"
+                ).fetchall()
+            finally:
+                conn.close()
+            for r in rows:
+                fname = str(r[1] or "").strip()
+                pk = (pages_registry.infer_page_key_from_filename(fname) if fname else "") or _infer_page_key_from_name(str(r[0] or ""))
+                if fname and (pk, fname) in seen_files:
+                    continue
+                gid, lbl = _infer_gene_from_text(f"{r[2] or ''} {fname}")
+                _add_obs(pk, gid, lbl, 0, None, 1, 0, fname=fname)
+        except Exception:
+            pass
+
+    # 4. Live Meta content rows from last_sync.json (when not already covered by explicit test logs)
+    raw_content_rows = last_sync.get("meta_content_rows") or []
+    if isinstance(raw_content_rows, list):
+        for r in raw_content_rows:
+            if not isinstance(r, dict):
+                continue
+            pk = _infer_page_key_from_name(str(r.get("page") or "Sofía Bienestar"))
+            cap = str(r.get("caption") or "")
+            gid, lbl = _infer_gene_from_text(cap)
+            # Only add if this page doesn't already have explicit tournament/schedule telemetry covering views
+            existing_pk_views = sum(b["views"] for (bpk, _), b in buckets.items() if bpk == pk)
+            if tournament_log_file is None and schedule_file is None or existing_pk_views == 0:
+                _add_obs(pk, gid, lbl, int(r.get("views") or 0), r.get("hold_3s_pct"), 1, 0)
+
+    # 5. Reconcile against Meta Insights cache per page (ensures live S20 FE displays real views even if tournament logs lack views)
+    by_page_meta = meta.get("by_page") if isinstance(meta.get("by_page"), dict) else {}
+    if not by_page_meta and int(meta.get("views") or 0) > 0:
+        by_page_meta = {"sofia": meta}
+    for pk_raw, pm in by_page_meta.items():
+        if not isinstance(pm, dict):
+            continue
+        pk = str(pk_raw).strip().lower()
+        meta_views = int(pm.get("views") or 0)
+        meta_hold = pm.get("hold_3s_pct")
+        pk_buckets = [b for (bpk, _), b in buckets.items() if bpk == pk]
+        recorded_views = sum(b["views"] for b in pk_buckets)
+        if meta_views > recorded_views:
+            delta_views = meta_views - recorded_views
+            zero_view_buckets = [b for b in pk_buckets if b["views"] == 0]
+            if zero_view_buckets:
+                shares = _allocate_integer_shares(
+                    delta_views,
+                    [float(max(1, b["reels_count"])) for b in zero_view_buckets],
+                )
+                for b, dv in zip(zero_view_buckets, shares):
+                    b["views"] += dv
+                    if b["hold_weight_denom"] == 0 and meta_hold is not None:
+                        b["hold_weighted_sum"] += float(meta_hold) * max(1, dv)
+                        b["hold_weight_denom"] += float(max(1, dv))
+            else:
+                _add_obs(pk, "hook::legacy_untagged", "Legacy Untagged Reels", delta_views, meta_hold, max(1, int(bool(delta_views))))
+
+    # 6. Extract authoritative Amazon Lens / Creator Connections revenue & orders per page
+    page_sales_usd: dict[str, float] = {}
+    page_orders: dict[str, int] = {}
+
+    raw_lens_links = _read_json(block5_links.LENS_LINKS_FILE, {})
+    deeplinks = (raw_lens_links.get("deeplinks") or {}) if isinstance(raw_lens_links, dict) else {}
+    own_doc = _read_json(block5_links.OWNERSHIP_FILE, {})
+    own_links = (own_doc.get("links") or {}) if isinstance(own_doc, dict) else {}
+
+    earnings_map = last_sync.get("lens_earnings") or {}
+    if not earnings_map and isinstance(lt_cache.get("lens_earnings"), dict):
+        earnings_map = lt_cache["lens_earnings"]
+    if isinstance(earnings_map, dict):
+        for link_name, earn in earnings_map.items():
+            if not isinstance(earn, dict):
+                continue
+            pk = block5_links.infer_page_key(str(link_name), str(deeplinks.get(link_name) or ""), own_links)
+            page_sales_usd[pk] = round(page_sales_usd.get(pk, 0.0) + float(earn.get("sales_usd") or 0.0), 2)
+            page_orders[pk] = page_orders.get(pk, 0) + int(earn.get("purchases") or 0)
+
+    # Optional explicit per-page revenue/orders overrides in lt_cache or meta (helpful for tests & custom caches)
+    for src_doc in (lt_cache, meta):
+        for rev_key in ("amazon_by_page", "sales_by_page", "revenue_by_page"):
+            mp = src_doc.get(rev_key)
+            if isinstance(mp, dict) and not page_sales_usd:
+                for k_pk, val in mp.items():
+                    pk = str(k_pk).strip().lower()
+                    if isinstance(val, dict):
+                        page_sales_usd[pk] = round(page_sales_usd.get(pk, 0.0) + float(val.get("sales_usd") or val.get("revenue_usd") or 0.0), 2)
+                        page_orders[pk] = page_orders.get(pk, 0) + int(val.get("orders") or val.get("purchases") or 0)
+                    elif isinstance(val, (int, float)):
+                        page_sales_usd[pk] = round(page_sales_usd.get(pk, 0.0) + float(val), 2)
+        if isinstance(src_doc.get("orders_by_page"), dict) and not any(page_orders.values()):
+            for k_pk, val in src_doc["orders_by_page"].items():
+                pk = str(k_pk).strip().lower()
+                if isinstance(val, (int, float)):
+                    page_orders[pk] = int(val)
+
+    # Ensure every revenue-bearing page has at least one bucket so ZERO dollars are leaked
+    for pk, rev in list(page_sales_usd.items()):
+        if rev > 0 and not any(bpk == pk for (bpk, _) in buckets):
+            _add_obs(pk, "hook::legacy_untagged", "Legacy Untagged Reels", 0, None, 1)
+
+    # 7. Attribute LinkTw.in clicks + Amazon revenue & orders per page cleanly
+    all_pages = sorted({bpk for (bpk, _) in buckets})
+    by_page_out: dict[str, dict[str, Any]] = {}
+
+    for pk in all_pages:
+        pk_keys = sorted([k for k in buckets if k[0] == pk], key=lambda k: k[1])
+        bio_slug = block5_links.CANONICAL_PAGE_BIO_SLUGS.get(pk, "")
+        fallback_keys: list[tuple[str, str]] = []
+
+        for k in pk_keys:
+            b = buckets[k]
+            subslug = by_gene_slug.get(k, "")
+            if subslug and subslug != bio_slug and subslug in slug_clicks:
+                b["clicks"] = int(slug_clicks[subslug])
+                b["attribution_mode"] = "direct_subslug"
+                b["slug"] = subslug
+            elif subslug and subslug != bio_slug:
+                # Subslug registered even if 0 clicks in cache
+                b["clicks"] = int(slug_clicks.get(subslug) or b["explicit_clicks"])
+                b["attribution_mode"] = "direct_subslug"
+                b["slug"] = subslug
+            else:
+                b["attribution_mode"] = "page_bio_fallback"
+                b["slug"] = bio_slug
+                fallback_keys.append(k)
+
+        if fallback_keys:
+            bio_clicks = int(slug_clicks.get(bio_slug) or 0)
+            if bio_clicks > 0:
+                fb_views = [float(buckets[k]["views"]) for k in fallback_keys]
+                if sum(fb_views) > 0:
+                    weights_c = fb_views
+                else:
+                    weights_c = [float(max(1, buckets[k]["reels_count"])) for k in fallback_keys]
+                alloc_clicks = _allocate_integer_shares(bio_clicks, weights_c)
+                for k, c_val in zip(fallback_keys, alloc_clicks):
+                    buckets[k]["clicks"] = c_val
+            else:
+                for k in fallback_keys:
+                    buckets[k]["clicks"] = int(buckets[k]["explicit_clicks"])
+
+        # Revenue & order allocation on page `pk` (strict cent-exact conservation!)
+        rev_usd = round(float(page_sales_usd.get(pk, 0.0)), 2)
+        ord_tot = int(page_orders.get(pk, 0))
+        pk_clicks = [float(buckets[k]["clicks"]) for k in pk_keys]
+        pk_views = [float(buckets[k]["views"]) for k in pk_keys]
+        if sum(pk_clicks) > 0:
+            rev_weights = pk_clicks
+        elif sum(pk_views) > 0:
+            rev_weights = pk_views
+        else:
+            rev_weights = [float(max(1, buckets[k]["reels_count"])) for k in pk_keys]
+
+        rev_cents = _allocate_integer_shares(int(round(rev_usd * 100)), rev_weights)
+        ord_shares = _allocate_float_shares(float(ord_tot), rev_weights)
+
+        for k, cents_i, ord_f in zip(pk_keys, rev_cents, ord_shares):
+            buckets[k]["est_revenue_usd"] = round(cents_i / 100.0, 2)
+            buckets[k]["est_orders"] = ord_f
+
+        by_page_out[pk] = {
+            "page_key": pk,
+            "reels_count": sum(buckets[k]["reels_count"] for k in pk_keys),
+            "views": sum(buckets[k]["views"] for k in pk_keys),
+            "clicks": sum(buckets[k]["clicks"] for k in pk_keys),
+            "est_orders": round(sum(buckets[k]["est_orders"] for k in pk_keys), 2),
+            "est_revenue_usd": round(sum(buckets[k]["est_revenue_usd"] for k in pk_keys), 2),
+        }
+
+    # 8. Aggregate across pages by gene_id
+    by_gene_agg: dict[str, dict[str, Any]] = {}
+    for (pk, gid), b in buckets.items():
+        agg = by_gene_agg.setdefault(
+            gid,
+            {
+                "gene_id": gid,
+                "hook_label": b["hook_label"],
+                "page_keys": [],
+                "reels_count": 0,
+                "views": 0,
+                "hold_weighted_sum": 0.0,
+                "hold_weight_denom": 0.0,
+                "clicks": 0,
+                "est_orders": 0.0,
+                "est_revenue_usd": 0.0,
+                "modes": set(),
+            },
+        )
+        if pk not in agg["page_keys"]:
+            agg["page_keys"].append(pk)
+        agg["reels_count"] += int(b["reels_count"])
+        agg["views"] += int(b["views"])
+        agg["hold_weighted_sum"] += float(b["hold_weighted_sum"])
+        agg["hold_weight_denom"] += float(b["hold_weight_denom"])
+        agg["clicks"] += int(b["clicks"])
+        agg["est_orders"] = round(agg["est_orders"] + float(b["est_orders"]), 2)
+        agg["est_revenue_usd"] = round(agg["est_revenue_usd"] + float(b["est_revenue_usd"]), 2)
+        agg["modes"].add(b["attribution_mode"])
+
+    # Compute raw RPMs to establish median_rpm
+    raw_rpms = [
+        round(g["est_revenue_usd"] / (g["views"] / 1000.0), 4)
+        for g in by_gene_agg.values()
+        if g["views"] > 0 and g["gene_id"] != "hook::legacy_untagged"
+    ]
+    if not raw_rpms:
+        raw_rpms = [
+            round(g["est_revenue_usd"] / (g["views"] / 1000.0), 4)
+            for g in by_gene_agg.values()
+            if g["views"] > 0
+        ]
+    median_rpm = float(statistics.median(raw_rpms)) if raw_rpms else 0.0
+
+    genes_out: list[dict[str, Any]] = []
+    grade_counts = {"WINNER": 0, "SCALE": 0, "TEST": 0, "PRUNE": 0}
+    for gid, g in by_gene_agg.items():
+        views_i = int(g["views"])
+        clicks_i = int(g["clicks"])
+        rev_f = round(float(g["est_revenue_usd"]), 2)
+        hold_f = round(g["hold_weighted_sum"] / g["hold_weight_denom"], 1) if g["hold_weight_denom"] > 0 else 0.0
+        ctr_f = round(100.0 * clicks_i / views_i, 3) if views_i > 0 else 0.0
+        rpm_f = round(rev_f / (views_i / 1000.0), 2) if views_i > 0 else 0.0
+        epc_f = round(rev_f / clicks_i, 2) if clicks_i > 0 else 0.0
+
+        modes = g["modes"]
+        if modes == {"direct_subslug"}:
+            attr_mode = "direct_subslug"
+        elif "direct_subslug" in modes:
+            attr_mode = "mixed"
+        else:
+            attr_mode = "page_bio_fallback"
+
+        grade, weight, grade_reason = _grade_hook_gene(
+            reels_count=int(g["reels_count"]),
+            views=views_i,
+            hold_3s_pct=hold_f,
+            clicks=clicks_i,
+            rpm_per_1k_views=rpm_f,
+            median_rpm=median_rpm,
+        )
+        grade_counts[grade] = grade_counts.get(grade, 0) + 1
+
+        genes_out.append({
+            "gene_id": gid,
+            "hook_label": g["hook_label"],
+            "page_keys": sorted(g["page_keys"]),
+            "reels_count": int(g["reels_count"]),
+            "views": views_i,
+            "hold_3s_pct": hold_f,
+            "clicks": clicks_i,
+            "ctr_pct": ctr_f,
+            "est_orders": round(float(g["est_orders"]), 2),
+            "est_revenue_usd": rev_f,
+            "rpm_per_1k_views": rpm_f,
+            "epc_usd": epc_f,
+            "attribution_mode": attr_mode,
+            "grade": grade,
+            "selection_weight": weight,
+            "grade_reason": grade_reason,
+        })
+
+    genes_out.sort(key=lambda x: (-x["est_revenue_usd"], -x["rpm_per_1k_views"], -x["clicks"], -x["views"], x["gene_id"]))
+
+    total_views = sum(g["views"] for g in genes_out)
+    total_clicks = sum(g["clicks"] for g in genes_out)
+    total_orders = round(sum(g["est_orders"] for g in genes_out), 2)
+    total_revenue_usd = round(sum(page_sales_usd.values()), 2)
+    attributed_revenue_usd = round(sum(g["est_revenue_usd"] for g in genes_out), 2)
+    revenue_delta_usd = round(attributed_revenue_usd - total_revenue_usd, 2)
+
+    clone_targets = [
+        {"gene_id": g["gene_id"], "hook_label": g["hook_label"], "grade": g["grade"], "weight": g["selection_weight"], "rpm_per_1k_views": g["rpm_per_1k_views"]}
+        for g in genes_out
+        if g["grade"] in ("WINNER", "SCALE") and g["gene_id"] != "hook::legacy_untagged"
+    ][:5]
+    prune_cooldowns = [
+        {"gene_id": g["gene_id"], "hook_label": g["hook_label"], "grade": g["grade"], "weight": g["selection_weight"], "reason": g["grade_reason"]}
+        for g in genes_out
+        if g["grade"] == "PRUNE" and g["gene_id"] != "hook::legacy_untagged"
+    ]
+
+    return {
+        "ok": True,
+        "generated_at": time.time(),
+        "generated_at_human": time.strftime("%m-%d %H:%M", time.localtime()),
+        "median_rpm_per_1k_views": round(median_rpm, 2),
+        "summary": {
+            "total_views": total_views,
+            "total_clicks": total_clicks,
+            "total_orders": total_orders,
+            "total_revenue_usd": total_revenue_usd,
+            "attributed_revenue_usd": attributed_revenue_usd,
+            "revenue_delta_usd": revenue_delta_usd,
+            "winners_count": grade_counts["WINNER"],
+            "scale_count": grade_counts["SCALE"],
+            "test_count": grade_counts["TEST"],
+            "prune_count": grade_counts["PRUNE"],
+        },
+        "genes": genes_out,
+        "by_page": by_page_out,
+        "recommended_actions": {
+            "clone_targets": clone_targets,
+            "prune_cooldowns": prune_cooldowns,
+        },
+    }
