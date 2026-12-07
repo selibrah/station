@@ -280,11 +280,38 @@ def right_pane_comment_signature(snap: dict[str, Any]) -> tuple[str, tuple[tuple
     return sel_id, sig_items
 
 
+def _right_pane_matches_post_title(snap: dict[str, Any], post_title: str) -> bool:
+    """Return True when `post_title` is already visibly rendered inside the right pane."""
+    raw = str(post_title or "").strip()
+    if not raw:
+        return False
+    norm_t = _normalize_actor(raw.rstrip(".… "))
+    if len(norm_t) < 8:
+        return False
+    probe = norm_t[: min(24, len(norm_t))]
+    els = snap.get("elements") or []
+    for i, e in enumerate(els):
+        b = e.get("bounds") or [0, 0, 0, 0]
+        # Skip left post-list items (x < 350 or immediately after the Facebook icon in left list)
+        if len(b) >= 2 and b[0] < 350:
+            continue
+        if i > 0 and els[i - 1].get("role") == "image" and els[i - 1].get("label") == "Facebook":
+            continue
+        lbl = _normalize_actor(e.get("label") or e.get("text") or "")
+        if not lbl:
+            continue
+        if probe in lbl or (len(lbl) >= 10 and lbl[:20] in norm_t):
+            return True
+    return False
+
+
 def is_right_pane_fresh(
     before_sig: tuple[str, tuple[tuple[str, str], ...]],
     after_sig: tuple[str, tuple[tuple[str, str], ...]],
     *,
     tapped_new_post: bool,
+    expected_post_title: str = "",
+    after_snap: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
     """Verify the right comment pane actually loaded (and changed when switching posts)."""
     after_sel, after_items = after_sig
@@ -297,6 +324,8 @@ def is_right_pane_fresh(
     items_changed = bool(after_items != before_items)
     if sel_changed or items_changed:
         return True, f"fresh(sel_changed={sel_changed},items_changed={items_changed})"
+    if expected_post_title and after_snap and _right_pane_matches_post_title(after_snap, expected_post_title):
+        return True, "already_on_target_post"
     return False, "stale_right_pane_unchanged"
 
 
@@ -1458,6 +1487,49 @@ def _snap_comments_page(navigate: bool = False) -> dict[str, Any]:
     return data if (ok and isinstance(data, dict)) else {"ok": False, "error": str(data)}
 
 
+_TRUNCATED_FILTER_LABELS = (
+    "unread",
+    "no leídos",
+    "no leidos",
+    "unresolved",
+    "sin resolver",
+    "page comments",
+    "comentarios de la página",
+    "comentarios de la pagina",
+)
+
+
+def _try_shrink_truncated_comments_snap(snap: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Tap Unread/Unresolved/Page comments filter ONCE when >=152 refs starve the right pane."""
+    els = snap.get("elements") or []
+    if len(els) < 152:
+        return snap, False
+    btn = next(
+        (
+            el
+            for el in els
+            if el.get("role") == "button"
+            and re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(el.get("label") or "")).strip().lower() in _TRUNCATED_FILTER_LABELS
+            and el.get("ref")
+        ),
+        None,
+    )
+    if not btn:
+        return snap, False
+    _http_json(
+        "POST",
+        f"{PHONE_STATION_URL}/act",
+        {"action": "tap", "target": f"@{str(btn['ref']).lstrip('@')}"},
+        timeout=8.0,
+    )
+    time.sleep(2.0)
+    shrunk = _snap_comments_page(navigate=False)
+    block3_closer.assert_brave_valid(shrunk)
+    if isinstance(shrunk, dict) and shrunk.get("ok"):
+        return shrunk, True
+    return snap, True
+
+
 def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path | None = None) -> dict[str, Any]:
     """Scan Facebook Reels posts & comments directly in Brave (read-only, acquires _BRAVE_LOCK)."""
     with _PageContext(page_key=page_key):
@@ -1501,6 +1573,20 @@ def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path
                 post_title=chosen_post_title,
                 db_path=db_path,
             )
+            tried_shrink = False
+            if len(snap.get("elements") or []) >= 152 and not comments:
+                snap, tried_shrink = _try_shrink_truncated_comments_snap(snap)
+                if tried_shrink:
+                    posts = parse_comment_posts(snap) or posts
+                    comments = parse_post_comments(
+                        snap,
+                        rates["recent_c2dm_24h"],
+                        rates["recent_pub_24h"],
+                        asset_id=verified_aid,
+                        post_title=chosen_post_title,
+                        db_path=db_path,
+                    )
+
             tap_ref = post_ref
             if not tap_ref and not comments and posts:
                 first_new = next((p for p in posts if p["has_new"]), posts[0])
@@ -1513,8 +1599,13 @@ def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path
 
             stale_right_pane = False
             if tap_ref:
+                already_active = (
+                    (not post_ref)
+                    or (bool(chosen_post_title) and _right_pane_matches_post_title(snap, chosen_post_title))
+                    or (bool(posts) and tap_ref == posts[0]["ref"] and bool(comments))
+                )
                 before_sig = right_pane_comment_signature(snap)
-                tapped_new_post = bool(post_ref)
+                tapped_new_post = not already_active
                 _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": tap_ref}, timeout=8.0)
                 fresh_ok = False
                 fresh_reason = ""
@@ -1524,10 +1615,24 @@ def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path
                     block3_closer.assert_brave_valid(snap)
                     after_sig = right_pane_comment_signature(snap)
                     fresh_ok, fresh_reason = is_right_pane_fresh(
-                        before_sig, after_sig, tapped_new_post=tapped_new_post
+                        before_sig,
+                        after_sig,
+                        tapped_new_post=tapped_new_post,
+                        expected_post_title=chosen_post_title,
+                        after_snap=snap,
                     )
                     if fresh_ok:
                         break
+                if not fresh_ok and not tried_shrink and len(snap.get("elements") or []) >= 152:
+                    snap, tried_shrink = _try_shrink_truncated_comments_snap(snap)
+                    after_sig = right_pane_comment_signature(snap)
+                    fresh_ok, fresh_reason = is_right_pane_fresh(
+                        before_sig,
+                        after_sig,
+                        tapped_new_post=tapped_new_post,
+                        expected_post_title=chosen_post_title,
+                        after_snap=snap,
+                    )
                 if not fresh_ok:
                     stale_right_pane = True
                     pipeline_guardrails.save_failure_snapshot(
@@ -1556,7 +1661,12 @@ def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path
             # Ingest commenters into shared Buyer Memory & Clientele DNA (0 LLM tokens!)
             for c in comments:
                 if c["tier"] != "page":
-                    prof = buyer_memory.ingest_buyer_touchpoint(c["author"], inbound_messages=[c["text"]])
+                    prof = buyer_memory.ingest_buyer_touchpoint(
+                        c["author"],
+                        inbound_messages=[c["text"]],
+                        page_key=pk,
+                        db_path=db_path,
+                    )
                     c["persona_badge"] = prof.get("persona_badge", "Curious")
                     c["city_state"] = prof.get("city_state", "")
 
@@ -1610,7 +1720,9 @@ def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path
             }
 
 
-def _lint_c2dm_with_bio(text: str) -> tuple[bool, list[str]]:
+def _lint_c2dm_with_bio(text: str, *, allow_no_link: bool = False) -> tuple[bool, list[str]]:
+    if allow_no_link:
+        return block2_ai.lint_sofia_text(text, require_amazon=True, forbid_urls=True)
     ok, issues = block2_ai.lint_sofia_text(text, require_amazon=True, forbid_urls=False)
     bio = _cur_dm_link()
     bio_slug = bio.lower().split("://", 1)[-1].rstrip("/")
@@ -1618,6 +1730,86 @@ def _lint_c2dm_with_bio(text: str) -> tuple[bool, list[str]]:
         issues = list(issues) + [f"Missing required bio link ({bio})"]
         ok = False
     return ok, issues
+
+
+def draft_comment_and_c2dm_fallback(
+    author: str,
+    comment_text: str,
+    page_key: str = "",
+    dm_link: str = "",
+) -> tuple[str, str]:
+    """Deterministic zero-stall fallback producing compliant gender-neutral (PUBLIC, C2DM) replies."""
+    pk = (page_key or _cur_page_key() or "sofia").strip().lower()
+    if pk not in ("sofia", "carlos", "lupita"):
+        pk = "sofia"
+    link = (dm_link or _cur_dm_link() or BIO_LINK).strip()
+    fn = block3_closer._first_name(author)
+    hi = f"Hola {fn}" if fn else "Hola"
+    is_latam = bool(block3_closer.detect_non_us_latam(comment_text))
+
+    public_variants: dict[str, list[str]] = {
+        "sofia": [
+            "¡Hola! Se piden en Amazon EE. UU. (60 gomitas sin azúcar). Te mandé los detalles por Messenger.",
+            "¡Con gusto! Solo se venden en Amazon EE. UU. (sin azúcar). Ya te mandé los detalles por Messenger.",
+            "¡Hola! Son gomitas sin azúcar disponibles en Amazon EE. UU. Te mandé los detalles por Messenger.",
+        ],
+        "carlos": [
+            "¡Qué tal! Están disponibles en Amazon EE. UU. (60 gomitas sin azúcar). Te mandé los detalles por Messenger.",
+            "¡Con gusto! Se consiguen directo en Amazon EE. UU. (sin azúcar). Te mandé los detalles por Messenger.",
+            "¡Saludos! Son 60 gomitas sin azúcar solo en Amazon EE. UU. Ya te mandé los detalles por Messenger.",
+        ],
+        "lupita": [
+            "¡Hola, corazón! Están en Amazon EE. UU. (60 gomitas sin azúcar). Te mandé los detalles por Messenger.",
+            "¡Con mucho cariño! Solo se venden en Amazon EE. UU. (sin azúcar). Te mandé los detalles por Messenger.",
+            "¡Hola! Son 60 gomitas sin azúcar en Amazon EE. UU. Con gusto te mandé los detalles por Messenger.",
+        ],
+    }
+
+    if is_latam:
+        c2dm_variants: dict[str, list[str]] = {
+            "sofia": [
+                f"{hi}, gracias por tu comentario. Por ahora las 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida) solo se venden en Amazon EE. UU.; si tienes familia allá, con gusto te ayudamos.",
+                f"{hi}, qué alegría saludarte. Ahorita nuestras 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con la comida principal) solo están en Amazon EE. UU.; si alguien allá puede pedirlas, avísanos.",
+                f"{hi}, gracias por escribirnos. Por el momento este suplemento (60 gomitas sin azúcar de berberina con canela de Ceilán, 2 con la comida) solo sale por Amazon EE. UU.; si tienes familia allá, con gusto.",
+            ],
+            "carlos": [
+                f"{hi}, gracias por preguntar. Ahorita las 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida) solo están disponibles en Amazon EE. UU.; si tienes familia allá, con gusto.",
+                f"{hi}, te cuento claro: el frasco de 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con tu comida principal) solo se vende en Amazon EE. UU.; si tienes familia allá, te orientamos.",
+                f"{hi}, saludos. Por ahora nuestras 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida) se consiguen únicamente en Amazon EE. UU.; si tienes alguien allá, nos dices.",
+            ],
+            "lupita": [
+                f"{hi}, corazón, gracias por escribirnos. Por ahora estas 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida) solo se consiguen en Amazon EE. UU.; si tienes familia allá, avísanos.",
+                f"{hi}, gracias por tu mensaje. Ahorita el frasco de 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con la comida principal) solo se vende en Amazon EE. UU.; si alguien allá te apoya, con gusto.",
+                f"{hi}, qué gusto saludarte. Por el momento las 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida) están solo en Amazon EE. UU.; si tienes familia allá, aquí seguimos.",
+            ],
+        }
+    else:
+        c2dm_variants = {
+            "sofia": [
+                f"{hi}, qué alegría saludarte. Son 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con tu comida principal), solo en Amazon EE. UU.: {link}",
+                f"{hi}, te cuento con gusto: el frasco trae 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con la comida fuerte) en Amazon EE. UU.: {link}",
+                f"{hi}, gracias por escribirnos. Se piden únicamente en Amazon EE. UU.: 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con tu comida principal): {link}",
+            ],
+            "carlos": [
+                f"{hi}, directo al dato: frasco de 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida principal), solo en Amazon EE. UU.: {link}",
+                f"{hi}, gracias por preguntar. Son 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con tu comida fuerte) disponibles en Amazon EE. UU.: {link}",
+                f"{hi}, te paso la info clara: 60 gomitas sin azúcar de berberina con canela de Ceilán, 2 al día con tu comida principal, únicamente en Amazon EE. UU.: {link}",
+            ],
+            "lupita": [
+                f"{hi}, corazón, qué gusto saludarte. Son 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con tu comida principal), solo en Amazon EE. UU.: {link}",
+                f"{hi}, te explico con cariño: trae 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con la comida fuerte), disponibles en Amazon EE. UU.: {link}",
+                f"{hi}, gracias por tu mensaje. El frasco trae 60 gomitas sin azúcar de berberina con canela de Ceilán, 2 al día con tu comida principal, en Amazon EE. UU.: {link}",
+            ],
+        }
+
+    idx = sum(ord(ch) for ch in f"{author}:{comment_text}:{pk}") % 3
+    pub_reply = _fit_public_comment(public_variants[pk][idx], max_chars=120)
+    raw_c2dm = c2dm_variants[pk][idx]
+    if is_latam:
+        c2dm_reply = block3_closer.fit_reply_within_limit(raw_c2dm, "", max_chars=320)
+    else:
+        c2dm_reply = _recover_c2dm_reply(raw_c2dm, link, max_chars=320)
+    return pub_reply, c2dm_reply
 
 
 def parse_dual_draft_output(raw_text: str) -> tuple[str, str]:
@@ -1668,7 +1860,13 @@ def _recover_c2dm_reply(text: str, dm_link: str, max_chars: int = 410) -> str:
     return block3_closer.fit_reply_within_limit(clean, url, max_chars=max_chars)
 
 
-def draft_comment_and_c2dm(author: str, comment_text: str, *, page_key: str = "") -> dict[str, Any]:
+def draft_comment_and_c2dm(
+    author: str,
+    comment_text: str,
+    *,
+    page_key: str = "",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
     """Generate BOTH a 0-link public comment reply AND a compliant C2DM private reply in ONE $0 Pocket AI call (sent=False)."""
     author = author.strip()
     comment_text = comment_text.strip()
@@ -1679,33 +1877,69 @@ def draft_comment_and_c2dm(author: str, comment_text: str, *, page_key: str = ""
         pk = _cur_page_key()
         dm_link = _cur_dm_link()
         persona_cue = {"sofia": "Amiga", "carlos": "Compa", "lupita": "Mija/Hijo"}.get(pk, "Amiga")
-        prof = buyer_memory.ingest_buyer_touchpoint(author, inbound_messages=[comment_text])
-        mem_block = buyer_memory.format_memory_and_persona_for_prompt(author)
-
-        dual_prompt = (
-            f"You are {_cur_page()} ({_cur_voice()}; natural greeting cue '{persona_cue}').\n"
-            f"{mem_block}\n"
-            f"Commenter: {author}\n"
-            f"Their Facebook Reel comment: \"{comment_text}\"\n\n"
-            "Generate TWO coordinated Spanish replies in this EXACT two-line plain-text format (NO markdown):\n"
-            "PUBLIC: <ONE warm short sentence <= 115 chars replying publicly on the Reel. ZERO URLs, ZERO links, ZERO domains, ZERO 'comenta precio/link'! Answer briefly (2 sugar-free berberine + Ceylon cinnamon gummies with dinner, Amazon EE. UU.) and invite them to check Messenger or bio link.>\n"
-            f"C2DM: <2-3 warm friendly US Spanish sentences <= 320 chars for private Messenger in your '{persona_cue}' voice. Mention daily sugar-free berberine + Ceylon cinnamon wellness supplement (2 gummies with dinner), sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, English listing 'Rootation Berberine Gummies', no phone sales). Include raw URL cleanly (no Markdown): {dm_link}>\n\n"
-            "STRICT SAFETY RULES FOR BOTH: NEVER use medical words (medicina, medicamento, cura, curan, sana, diabetes, prediabetes, diabético, diabética, insulina, metformina, ozempic, enfermedad, presión arterial, hipertensión, colesterol, glucosa, azúcar en la sangre, remedio, adelgazar). Output ONLY the PUBLIC: and C2DM: lines."
+        prof = buyer_memory.ingest_buyer_touchpoint(
+            author,
+            inbound_messages=[comment_text],
+            page_key=pk,
+            db_path=db_path,
         )
+        mem_block = buyer_memory.format_memory_and_persona_for_prompt(author, db_path=db_path)
+        is_non_us = bool(block3_closer.detect_non_us_latam(comment_text))
 
-        ok, code, ms, data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": dual_prompt, "max_tokens": 340}, timeout=32.0)
-        if not ok or not isinstance(data, dict) or not data.get("ok"):
-            return {"ok": False, "error": f"Pocket AI failed on dual draft (HTTP {code}): {data}"}
+        draft_source = "pocket_ai"
+        fallback_reason = ""
+        pub_text = ""
+        dm_text = ""
+        ai_latency_ms = 0
 
-        pub_text, dm_text = parse_dual_draft_output(str(data.get("text") or ""))
-        if not pub_text or not dm_text:
-            return {"ok": False, "error": "Pocket AI did not return both PUBLIC: and C2DM: lines"}
+        if is_non_us:
+            draft_source = "deterministic_fallback"
+            fallback_reason = "non_us_latam"
+            pub_text, dm_text = draft_comment_and_c2dm_fallback(author, comment_text, pk, dm_link)
+        else:
+            dual_prompt = (
+                f"You are {_cur_page()} ({_cur_voice()}; natural greeting cue '{persona_cue}').\n"
+                f"{mem_block}\n"
+                f"Commenter: {author}\n"
+                f"Their Facebook Reel comment: \"{comment_text}\"\n\n"
+                "Generate TWO coordinated Spanish replies in this EXACT two-line plain-text format (NO markdown):\n"
+                "PUBLIC: <ONE warm short sentence <= 115 chars replying publicly on the Reel. ZERO URLs, ZERO links, ZERO domains, ZERO 'comenta precio/link'! Answer briefly (2 sugar-free berberine + Ceylon cinnamon gummies with dinner, Amazon EE. UU.) and invite them to check Messenger or bio link.>\n"
+                f"C2DM: <2-3 warm friendly US Spanish sentences <= 320 chars for private Messenger in your '{persona_cue}' voice. Mention daily sugar-free berberine + Ceylon cinnamon wellness supplement (2 gummies with dinner), sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, English listing 'Rootation Berberine Gummies', no phone sales). Include raw URL cleanly (no Markdown): {dm_link}>\n\n"
+                "STRICT SAFETY RULES FOR BOTH: NEVER use medical words (medicina, medicamento, cura, curan, sana, diabetes, prediabetes, diabético, diabética, insulina, metformina, ozempic, enfermedad, presión arterial, hipertensión, colesterol, glucosa, azúcar en la sangre, remedio, adelgazar). Output ONLY the PUBLIC: and C2DM: lines."
+            )
 
-        pub_text = _fit_public_comment(pub_text, max_chars=160)
-        dm_text = _recover_c2dm_reply(dm_text, dm_link, max_chars=410)
+            try:
+                ok, code, ms, data = _http_json(
+                    "POST",
+                    f"{POCKET_AI_URL}/generate",
+                    {"prompt": dual_prompt, "max_tokens": 340},
+                    timeout=32.0,
+                )
+                ai_latency_ms = int((data.get("latency_ms") if isinstance(data, dict) else 0) or ms)
+                if not ok or not isinstance(data, dict) or not data.get("ok"):
+                    fallback_reason = f"Pocket AI failed (HTTP {code}): {data}"
+                else:
+                    pub_cand, dm_cand = parse_dual_draft_output(str(data.get("text") or ""))
+                    if not pub_cand or not dm_cand:
+                        fallback_reason = "Pocket AI did not return both PUBLIC: and C2DM: lines"
+                    else:
+                        pub_cand = _fit_public_comment(pub_cand, max_chars=160)
+                        dm_cand = _recover_c2dm_reply(dm_cand, dm_link, max_chars=410)
+                        p_ok, p_iss = lint_public_comment_reply(pub_cand)
+                        d_ok, d_iss = _lint_c2dm_with_bio(dm_cand, allow_no_link=False)
+                        if p_ok and d_ok:
+                            pub_text, dm_text = pub_cand, dm_cand
+                        else:
+                            fallback_reason = "Pocket AI lint failed: " + "; ".join(p_iss + d_iss)
+            except Exception as exc:
+                fallback_reason = f"Pocket AI exception: {str(exc)[:180]}"
+
+            if fallback_reason:
+                draft_source = "deterministic_fallback"
+                pub_text, dm_text = draft_comment_and_c2dm_fallback(author, comment_text, pk, dm_link)
 
         pub_lint_ok, pub_issues = lint_public_comment_reply(pub_text)
-        dm_lint_ok, dm_issues = _lint_c2dm_with_bio(dm_text)
+        dm_lint_ok, dm_issues = _lint_c2dm_with_bio(dm_text, allow_no_link=is_non_us)
 
         packet = {
             "ok": True,
@@ -1719,7 +1953,10 @@ def draft_comment_and_c2dm(author: str, comment_text: str, *, page_key: str = ""
             "c2dm_reply": dm_text,
             "c2dm_lint_ok": dm_lint_ok,
             "c2dm_lint_issues": dm_issues,
-            "ai_latency_ms": int(data.get("latency_ms") or ms),
+            "ai_latency_ms": ai_latency_ms,
+            "draft_source": draft_source,
+            "fallback_reason": fallback_reason,
+            "is_non_us_latam": is_non_us,
             "public_sent": False,
             "c2dm_sent": False,
         }
@@ -1849,6 +2086,86 @@ def _refresh_reply_bounds_in_snap(snap: dict[str, Any], author: str, fallback_bo
     return fallback_bounds
 
 
+_IGNORED_INPUT_LABELS = ("search", "buscar", "add label", "agregar etiqueta")
+
+
+def _strip_zw(s: str) -> str:
+    return re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(s or "")).strip()
+
+
+def _fold_alnum(s: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", _strip_zw(s))
+    no_acc = "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", no_acc)).strip()
+
+
+def _text_matches_pasted(lbl_raw: str, clean: str) -> bool:
+    lbl = _strip_zw(lbl_raw).lower()
+    if not lbl or not clean:
+        return False
+    probe12 = clean[:12].strip().lower()
+    first_tok = clean.split()[0].lower() if clean.split() else ""
+    if (probe12 and probe12 in lbl) or (first_tok and len(first_tok) >= 3 and first_tok in lbl):
+        return True
+    lbl_fold = block3_closer._fold_text(lbl)
+    clean_fold = block3_closer._fold_text(clean)
+    if clean_fold:
+        p12_fold = clean_fold[:12].strip()
+        p20_fold = clean_fold[:20].strip()
+        if p12_fold and p12_fold in lbl_fold:
+            return True
+        if len(p20_fold) >= 8 and p20_fold in lbl_fold:
+            return True
+    lbl_alnum = _fold_alnum(lbl)
+    clean_alnum = _fold_alnum(clean)
+    if clean_alnum and lbl_alnum:
+        p12_alnum = clean_alnum[:12].strip()
+        p20_alnum = clean_alnum[:20].strip()
+        if len(p12_alnum) >= 8 and p12_alnum in lbl_alnum:
+            return True
+        if len(p20_alnum) >= 8 and p20_alnum in lbl_alnum:
+            return True
+        words = clean_alnum.split()
+        if len(words) >= 3:
+            mid_two = f"{words[1]} {words[2]}"
+            if len(mid_two) >= 7 and mid_two in lbl_alnum:
+                return True
+    return False
+
+
+def _find_active_pasted_input(
+    snap: dict[str, Any],
+    reply_input: str,
+    clean: str,
+    reply_bounds: list[int] | None = None,
+) -> str | None:
+    """Re-locate the active comment reply input holding `clean` even if typing shifted refs or x=323."""
+    ry = reply_bounds[1] if (reply_bounds is not None and len(reply_bounds) >= 2) else None
+    exact_cand: str | None = None
+    fallback_cand: str | None = None
+    for e in (snap.get("elements") or []):
+        if e.get("role") != "input" or e.get("resource_id") == "url_bar":
+            continue
+        lbl = _strip_zw(e.get("label") or e.get("text") or e.get("value") or "").lower()
+        if not lbl or any(bad in lbl for bad in _IGNORED_INPUT_LABELS):
+            continue
+        b = e.get("bounds") or [0, 0, 0, 0]
+        ref_s = f"@{e.get('ref')}" if e.get("ref") else ""
+        in_area = (
+            (ref_s and ref_s == reply_input)
+            or (len(b) >= 2 and b[0] >= 250)
+            or (ry is not None and len(b) >= 2 and -120 <= (b[1] - ry) <= 320)
+        )
+        if not in_area or not _text_matches_pasted(lbl, clean):
+            continue
+        if ref_s == reply_input:
+            exact_cand = ref_s
+            break
+        if ref_s and not fallback_cand:
+            fallback_cand = ref_s
+    return exact_cand or fallback_cand
+
+
 def _input_has_pasted_text(
     snap: dict[str, Any],
     reply_input: str,
@@ -1857,34 +2174,34 @@ def _input_has_pasted_text(
     *,
     exclude_text: str = "",
 ) -> bool:
-    probe12 = clean[:12].strip().lower()
-    first_tok = clean.split()[0].lower() if clean.split() else ""
-    excl = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(exclude_text or "")).strip().lower()
+    excl = _strip_zw(exclude_text).lower()
     ry = reply_bounds[1] if (reply_bounds is not None and len(reply_bounds) >= 2) else None
     for e in (snap.get("elements") or []):
         if e.get("resource_id") == "url_bar":
             continue
         role = e.get("role")
         b = e.get("bounds") or [0, 0, 0, 0]
-        lbl = re.sub(
-            r"[\u200b-\u200f\u2060\ufeff]",
-            "",
-            str(e.get("label") or e.get("text") or e.get("value") or ""),
-        ).strip().lower()
+        lbl = _strip_zw(e.get("label") or e.get("text") or e.get("value") or "").lower()
         if not lbl:
             continue
         if role == "input":
-            if f"@{e.get('ref')}" == reply_input or b[0] >= 500:
-                if (probe12 and probe12 in lbl) or (first_tok and len(first_tok) >= 3 and first_tok in lbl):
-                    return True
+            if any(bad in lbl for bad in _IGNORED_INPUT_LABELS):
+                continue
+            in_area = (
+                f"@{e.get('ref')}" == reply_input
+                or (len(b) >= 2 and b[0] >= 250)
+                or (ry is not None and len(b) >= 2 and -120 <= (b[1] - ry) <= 320)
+            )
+            if in_area and _text_matches_pasted(lbl, clean):
+                return True
         elif role in ("text", "generic"):
-            if len(b) < 2 or b[0] < 440:
+            if len(b) < 2 or b[0] < 250:
                 continue
             if ry is not None and not (-60 <= (b[1] - ry) <= 260):
                 continue
             if excl and (lbl == excl or (len(lbl) >= 4 and lbl in excl) or (len(excl) >= 10 and excl in lbl)):
                 continue
-            if (probe12 and probe12 in lbl) or (first_tok and len(first_tok) >= 3 and first_tok in lbl):
+            if _text_matches_pasted(lbl, clean):
                 return True
     return False
 
@@ -1897,11 +2214,11 @@ def _find_inline_submit_btn(elements: list[dict[str, Any]], reply_bounds: list[i
         if e.get("enabled") is False or e.get("disabled") is True:
             continue
         b = e.get("bounds") or [0, 0, 0, 0]
-        if len(b) < 2 or b[0] < 440:
+        if len(b) < 2 or b[0] < 250:
             continue
         if (e.get("label") or "").strip().lower() not in ("comment", "send", "post", "comentar", "enviar", "publicar"):
             continue
-        if ry is not None and not (-40 <= (b[1] - ry) <= 240):
+        if ry is not None and not (-60 <= (b[1] - ry) <= 280):
             continue
         return f"@{e['ref']}"
     return None
@@ -2107,10 +2424,14 @@ def send_public_comment_reply(
                 raise
             mid_els = mid_snap.get("elements") or []
             inp_mid = next((e for e in mid_els if f"@{e.get('ref')}" == reply_input), None)
+            shifted_ref = _find_active_pasted_input(mid_snap, reply_input, clean, reply_bounds=reply_bounds2)
+            active_reply_input = shifted_ref or reply_input
+            if inp_mid is None and shifted_ref:
+                inp_mid = next((e for e in mid_els if f"@{e.get('ref')}" == shifted_ref), None)
             anchor_bounds = reply_bounds2 or (inp_mid or {}).get("bounds")
             has_text = _input_has_pasted_text(
                 mid_snap,
-                reply_input,
+                active_reply_input,
                 clean,
                 reply_bounds=anchor_bounds,
                 exclude_text=inb_final,
@@ -2118,7 +2439,7 @@ def send_public_comment_reply(
             submit_btn = _find_inline_submit_btn(mid_els, anchor_bounds)
             contenteditable_fallback = bool(not has_text and paste_ok and submit_btn)
             if has_text:
-                _add_step(steps, "confirm_input_text", True, t0, f"submit_btn={submit_btn or 'none'}")
+                _add_step(steps, "confirm_input_text", True, t0, f"submit_btn={submit_btn or 'none'} target={active_reply_input}")
             elif contenteditable_fallback:
                 _add_step(steps, "confirm_input_text", True, t0, f"submit_btn={submit_btn} contenteditable_fallback=True")
                 steps[-1]["contenteditable_fallback"] = True
@@ -2157,10 +2478,10 @@ def send_public_comment_reply(
                 s_ok, s_code, _, s_data = _http_json(
                     "POST",
                     f"{PHONE_STATION_URL}/act",
-                    {"action": "type", "target": reply_input, "value": "", "submit": True, "include_snapshot": False},
+                    {"action": "type", "target": active_reply_input, "value": "", "submit": True, "include_snapshot": False},
                     timeout=10.0,
                 )
-                _add_step(steps, "submit_enter_once", bool(s_ok and isinstance(s_data, dict) and s_data.get("ok")), t0, f"HTTP {s_code}")
+                _add_step(steps, "submit_enter_once", bool(s_ok and isinstance(s_data, dict) and s_data.get("ok")), t0, f"target={active_reply_input} HTTP {s_code}")
 
             submit_call_ok = bool(s_ok and isinstance(s_data, dict) and s_data.get("ok"))
 
@@ -2168,7 +2489,6 @@ def send_public_comment_reply(
             posted = False
             last_post_snap: dict[str, Any] | None = None
             probe = clean[:18].lower()
-            probe12 = clean[:12].strip().lower()
             try:
                 for poll_i in range(5):
                     time.sleep(1.5)
@@ -2181,15 +2501,19 @@ def send_public_comment_reply(
                     if not els_after:
                         continue
                     probe_visible = any(
-                        probe in (e.get("label") or "").lower() and (e.get("bounds") or [0])[0] >= 440
+                        (probe in (e.get("label") or "").lower() or _text_matches_pasted(e.get("label") or "", clean))
+                        and (e.get("bounds") or [0])[0] >= 250
                         for e in els_after
                         if e.get("role") != "input"
                     )
-                    same_inp = next((e for e in els_after if f"@{e.get('ref')}" == reply_input), None)
+                    same_inp = next((e for e in els_after if f"@{e.get('ref')}" == active_reply_input), None)
                     any_right_inp_has_text = any(
-                        probe12 in re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(e.get("label") or e.get("text") or "")).lower()
+                        _text_matches_pasted(str(e.get("label") or e.get("text") or e.get("value") or ""), clean)
                         for e in els_after
-                        if e.get("role") == "input" and e.get("resource_id") != "url_bar" and (e.get("bounds") or [0])[0] >= 440
+                        if e.get("role") == "input"
+                        and e.get("resource_id") != "url_bar"
+                        and (e.get("bounds") or [0])[0] >= 250
+                        and not any(bad in _strip_zw(e.get("label") or "").lower() for bad in _IGNORED_INPUT_LABELS)
                     )
                     if contenteditable_fallback:
                         submit_btn_after = _find_inline_submit_btn(els_after, anchor_bounds)
@@ -2202,7 +2526,7 @@ def send_public_comment_reply(
                             not any_right_inp_has_text
                             and (
                                 same_inp is None
-                                or probe12 not in re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", str(same_inp.get("label") or same_inp.get("text") or "")).lower()
+                                or not _text_matches_pasted(str(same_inp.get("label") or same_inp.get("text") or ""), clean)
                             )
                         )
                     if probe_visible or input_cleared_or_gone:
@@ -2290,7 +2614,10 @@ def send_c2dm_private_reply(
         active_post_key = post_key or str(cache.get("active_post_key") or "") or active_post_title
 
         clean = block2_ai.sanitize_plain_text(dm_text)
-        lint_ok, issues = _lint_c2dm_with_bio(clean)
+        lint_ok, issues = _lint_c2dm_with_bio(
+            clean,
+            allow_no_link=bool(block3_closer.detect_non_us_latam(inbound_text)),
+        )
         if not lint_ok:
             return {"ok": False, "sent": False, "error": "C2DM Compliance Linter blocked: " + "; ".join(issues)}
 
@@ -2603,7 +2930,12 @@ def send_c2dm_private_reply(
                     conn.commit()
                 finally:
                     conn.close()
-                buyer_memory.ingest_buyer_touchpoint(author.strip(), outbound_messages=[clean])
+                buyer_memory.ingest_buyer_touchpoint(
+                    author.strip(),
+                    outbound_messages=[clean],
+                    page_key=pk,
+                    db_path=db_path,
+                )
                 if cache.get("active_draft") and _normalize_actor(cache["active_draft"].get("author", "")) == _normalize_actor(author):
                     cache["active_draft"]["c2dm_sent"] = True
                 return {"ok": True, "sent": True, "author": author, "latency_ms": ms, "steps": steps, "error": ""}
