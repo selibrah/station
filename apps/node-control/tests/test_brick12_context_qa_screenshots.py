@@ -165,6 +165,27 @@ class TestBrick12ContextQAScreenshots(unittest.TestCase):
         self.assertIn("asset_id=1503088536215663", rec["url_hint"])
         self.assertEqual(rec["extra"]["note"], "Manual QA check on Carlos inbox")
 
+    def test_06_live_context_handles_late_truncated_brave_url_bar(self) -> None:
+        # Matches real Galaxy S20 FE Brave snapshot where url_bar appears after 100+ WebView nodes and is truncated
+        els = [{"ref": f"e{i}", "role": "text", "label": f"node {i}", "bounds": [10, 10, 50, 30]} for i in range(1, 35)]
+        els.extend([
+            {"ref": "e40", "role": "text", "label": "All messages", "bounds": [78, 235, 190, 265]},
+            {"ref": "e41", "role": "text", "label": "Messenger", "bounds": [196, 235, 298, 265]},
+            {"ref": "e55", "role": "text", "label": "Maritza Perez", "bounds": [420, 260, 720, 310]},
+            {"ref": "e56", "role": "text", "label": "Aqui lo consigues: https://linktw.in/lpsneg", "bounds": [640, 480, 880, 540]},
+            {"ref": "e135", "resource_id": "com.brave.browser:id/url_bar", "label": "business.facebook.com/latest/inbox/a", "bounds": [100, 100, 900, 200]},
+        ])
+        rec = qa_screenshots.capture_live_context_snapshot(
+            note="Real S20 FE late url_bar test",
+            evidence_dir=self.edir,
+            snapshot_fetcher=lambda: {"ok": True, "elements": els},
+            screenshot_fetcher=_fake_fetcher,
+        )
+        self.assertTrue(rec["ok"])
+        self.assertEqual(rec["page_key"], "sofia")
+        self.assertEqual(rec["extra"]["screen_mode"], "block3_messenger_inbox")
+        self.assertEqual(rec["url_hint"], "business.facebook.com/latest/inbox/a")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -416,21 +416,29 @@ def capture_live_context_snapshot(
         elements = snap.get("elements") if isinstance(snap, dict) else []
         if isinstance(elements, list):
             extra["elements_count"] = len(elements)
-            for el in elements[:20]:
+            all_labels: list[str] = []
+            for el in elements:
                 lbl = str(el.get("label") or "")
                 res_id = str(el.get("resource_id") or "")
-                if "url_bar" in res_id or "business.facebook.com" in lbl.lower():
+                if lbl:
+                    all_labels.append(lbl)
+                if not url_hint and ("url_bar" in res_id or "business.facebook.com" in lbl.lower() or "labs.google" in lbl.lower()):
                     url_hint = lbl
-                    break
             m_aid = re.search(r"asset_id=([0-9]{8,22})", url_hint)
             if m_aid:
                 asset_id = m_aid.group(1)
+
+            labels_join = " | ".join(all_labels).lower()
             low_url = url_hint.lower()
-            if "/inbox/facebook" in low_url:
+            if "/inbox/facebook" in low_url or ("reply to comment" in labels_join) or ("no comments" in labels_join):
                 screen_mode = "block4_facebook_comments"
-            elif "/inbox/" in low_url:
+            elif (
+                "/inbox/" in low_url
+                or "reply in messenger" in labels_join
+                or ("all messages" in labels_join and "messenger" in labels_join)
+            ):
                 screen_mode = "block3_messenger_inbox"
-            elif "/reels" in low_url or "composer" in low_url:
+            elif "/reels" in low_url or "create reel" in labels_join or "reel composer" in labels_join:
                 screen_mode = "block7_reels_composer"
             elif "insights" in low_url:
                 screen_mode = "block8_insights"
@@ -439,9 +447,17 @@ def capture_live_context_snapshot(
             elif url_hint:
                 screen_mode = "brave_other"
 
-            labels_join = " | ".join(str(el.get("label") or "") for el in elements[:60]).lower()
             extra["unread_empty_visible"] = "no messages" in labels_join
             extra["no_comments_visible"] = "no comments" in labels_join
+
+            # Infer page_key from canonical LinkTw.in slug or page name visible on screen when URL omits asset_id
+            if not page_key and not asset_id:
+                if "lpsneg" in labels_join or "sofía bienestar" in labels_join or "sofia bienestar" in labels_join:
+                    page_key = "sofia"
+                elif "slgfhg" in labels_join or "carlos rutina" in labels_join:
+                    page_key = "carlos"
+                elif "zrpgtq" in labels_join or "dfmzia" in labels_join or "lupita" in labels_join:
+                    page_key = "lupita"
 
             # Inspect open Messenger thread if we're in inbox
             if screen_mode == "block3_messenger_inbox":
