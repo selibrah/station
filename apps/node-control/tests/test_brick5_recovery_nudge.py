@@ -505,6 +505,26 @@ class TestBrick5RecoveryNudge(unittest.TestCase):
         self.assertIsNotNone(m_clip)
         self.assertEqual(m_clip["ref"], "@e102")
 
+    def test_10_medium_split_pane_x323_header_and_link_classification(self):
+        """Live S20 FE catch: when reply input is at x=323, buyer header at x=340, y=235 must lock & linktw.in must be page_messages."""
+        snap_med = {
+            "ok": True,
+            "package": block3_closer.BRAVE_PKG,
+            "elements": [
+                {"ref": "e96", "role": "input", "resource_id": "url_bar", "label": "https://business.facebook.com/latest/inbox/all?asset_id=1538603465993151&mailbox_id=1538603465993151"},
+                {"ref": "e61", "role": "text", "label": "Rosa Paulino", "bounds": [340, 235, 510, 235]},
+                {"ref": "e66", "role": "button", "label": "https://linktw.in/lpsneg", "bounds": [611, 235, 922, 235]},
+                {"ref": "e67", "role": "image", "label": "Seen by Sofía Bienestar at Sun 23:56", "bounds": [947, 235, 977, 235]},
+                {"ref": "e68", "role": "input", "label": "", "bounds": [323, 1179, 947, 1222]},
+            ],
+        }
+        act = block3_closer.parse_active_thread(snap_med, "Sofía Bienestar")
+        self.assertIn("Rosa Paulino", act["header_candidates"])
+        self.assertNotIn("Rosa Paulino", act["buyer_messages"])
+        self.assertIn("https://linktw.in/lpsneg", act["page_messages"])
+        self.assertEqual(act["reply_ref"], "@e68")
+        self.assertEqual(block3_closer.verify_header_lock(act, "Rosa Paulino"), "Rosa Paulino")
+
 
 if __name__ == "__main__":
     unittest.main()

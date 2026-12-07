@@ -1565,6 +1565,11 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             best_input_bounds = list(bounds) if bounds else []
 
     composer_y = int(best_input_bounds[1]) if len(best_input_bounds) >= 2 and best_input_bounds[1] >= 400 else 2500
+    header_min_x = (
+        max(250, min(410, int(best_input_bounds[0]) - 30))
+        if (best_input_bounds and len(best_input_bounds) >= 1 and 280 <= int(best_input_bounds[0]) < 440)
+        else 410
+    )
 
     for el in els:
         role = el.get("role", "")
@@ -1586,6 +1591,8 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             and bounds
             and len(bounds) >= 2
             and lbl not in skip_labels
+            and not lbl.lower().startswith(("http://", "https://", "linktw.in/", "linktwin.co/"))
+            and lbl.lower() not in ("view comment.", "ver comentario.")
             and not lbl.startswith((
                 "Open the home page",
                 "Move to Done",
@@ -1598,7 +1605,7 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             ))
             and (
                 (
-                    bounds[0] >= 410
+                    bounds[0] >= header_min_x
                     and bounds[0] < 1050
                     and (150 <= bounds[1] < 250 or (role == "heading" and 150 <= bounds[1] < 440))
                 )
