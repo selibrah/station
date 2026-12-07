@@ -179,8 +179,8 @@ class TestBlock3Phase1Funnel(unittest.TestCase):
         self.assertIn("['waiting', 'replied', 'skipped', 'effort', 'locked']", app_js)
         self.assertIn("`${r.hr_count} / ${r.max_hr} this hr`", app_js)
         self.assertIn("api('POST', 'api/v1/block3/stage'", app_js)
-        self.assertIn('id="b3-peek-funnel"', idx_html)
-        self.assertIn('id="b3-ctrl-funnel"', idx_html)
+        self.assertIn('id="b3-top-funnel"', idx_html)
+        self.assertLess(idx_html.index('id="b3-top-funnel"'), idx_html.index('id="inbox-unified-panel"'))
         # Verify pkill self-kill regex bracket fix in server.py
         self.assertIn("pkill -f '[p]ocket_station_bridge.mjs'", srv_py)
         self.assertIn('if path == "/api/v1/block3/funnel":', srv_py)

@@ -3132,8 +3132,7 @@
     const renderBlock3Funnel = (b3Data) => {
       const f = b3Data?.funnel || null;
       const scope = b3Data?.scope_page_key || getEngPageKey('b3');
-      renderFunnelInto(document.getElementById('b3-peek-funnel'), f, scope);
-      renderFunnelInto(document.getElementById('b3-ctrl-funnel'), f, scope);
+      renderFunnelInto(document.getElementById('b3-top-funnel'), f, scope);
     };
     renderBlock3Funnel(b3);
 

@@ -4218,6 +4218,9 @@ input[type="checkbox"][switch] {
   flex-direction: column;
   gap: 12px;
 }
+.b3-funnel-panel--top {
+  margin-bottom: 16px;
+}
 .b3-funnel-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

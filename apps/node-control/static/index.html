@@ -1130,32 +1130,9 @@
 
       <!-- BLOCK 3 CONTAINER: MESSENGER DM CLOSER (BRAVE + HEADER-LOCK + $0 AI) -->
       <div id="block-3-view" hidden>
-        <!-- Unified Inbox Search & Bulk Controls -->
-        <section id="inbox-unified-panel" class="panel inbox-unified-panel" aria-label="Unified inbox search and bulk actions">
-          <div class="panel-head">
-            <div>
-              <h2>Unified Inbox Search &amp; Buyer CRM</h2>
-              <span class="panel-sub">Search across Messenger DMs, C2DM, public comments &amp; locked items</span>
-            </div>
-            <div class="inbox-bulk-actions">
-              <button type="button" id="inbox-btn-bulk-sent" class="btn btn-sm">✓ Mark Selected Sent</button>
-              <button type="button" id="inbox-btn-bulk-ignore" class="btn btn-sm btn-danger">⊘ Ignore Forever</button>
-            </div>
-          </div>
-          <div class="tool-body">
-            <div class="inbox-search-row">
-              <input type="search" id="inbox-search-input" class="field-input" placeholder="Search buyer name, keyword (precio, Costco), or video title...">
-            </div>
-            <div id="inbox-channel-pills" class="inbox-channel-pills" role="group" aria-label="Filter by channel">
-              <button type="button" class="ws-tab active" data-inb-ch="all">All</button>
-              <button type="button" class="ws-tab" data-inb-ch="dm">DM</button>
-              <button type="button" class="ws-tab" data-inb-ch="c2dm">C2DM</button>
-              <button type="button" class="ws-tab" data-inb-ch="public_comment">Public Comment</button>
-              <button type="button" class="ws-tab" data-inb-ch="skipped">Skipped (Why)</button>
-              <button type="button" class="ws-tab" data-inb-ch="locked">Locked</button>
-            </div>
-            <div id="inbox-search-results" class="inbox-search-results"></div>
-          </div>
+        <!-- Phase 1: Statistics First — Live 4-Stage DM Sales Funnel & Conversion Pulse (Always Above the Fold) -->
+        <section class="panel b3-funnel-panel b3-funnel-panel--top" id="b3-top-funnel" aria-label="DM Sales Funnel Insights">
+          <div class="eng-empty">Loading DM sales funnel statistics...</div>
         </section>
 
         <!-- BLOCK 3: EASY PEEK -->
@@ -1225,11 +1202,6 @@
               </button>
             </div>
             <button type="button" class="btn btn-sm eng-peek-review-btn" id="b3-peek-goto-locked" hidden>Needs Review (<span id="b3-peek-locked-num">0</span>)</button>
-          </section>
-
-          <!-- Phase 1: Live 4-Stage DM Sales Funnel & Conversion Pulse (Easy Peek) -->
-          <section class="panel b3-funnel-panel" id="b3-peek-funnel" aria-label="DM Sales Funnel Insights">
-            <div class="eng-empty">Loading DM sales funnel truth...</div>
           </section>
 
           <!-- Easy Peek Active Draft Approval Card (visible when a draft is ready) -->
@@ -1374,11 +1346,6 @@
 
           <section class="eng-perf-strip" id="b3-perf-strip" aria-label="Per-account DM performance comparison">
             <div class="eng-empty">Loading per-account DM comparison...</div>
-          </section>
-
-          <!-- Phase 1: Live 4-Stage DM Sales Funnel & Conversion Pulse (Full Control) -->
-          <section class="panel b3-funnel-panel" id="b3-ctrl-funnel" aria-label="DM Sales Funnel Insights">
-            <div class="eng-empty">Loading DM sales funnel truth...</div>
           </section>
 
           <!-- 4 Calibrated Block 3 Vitals -->
@@ -1684,6 +1651,34 @@
             </div>
           </section>
         </div>
+
+        <!-- Unified Inbox Search & Bulk Controls (Positioned below top Stats & Funnel) -->
+        <section id="inbox-unified-panel" class="panel inbox-unified-panel" aria-label="Unified inbox search and bulk actions" style="margin-top:16px">
+          <div class="panel-head">
+            <div>
+              <h2>Unified Inbox Search &amp; Buyer CRM</h2>
+              <span class="panel-sub">Search across Messenger DMs, C2DM, public comments &amp; locked items</span>
+            </div>
+            <div class="inbox-bulk-actions">
+              <button type="button" id="inbox-btn-bulk-sent" class="btn btn-sm">✓ Mark Selected Sent</button>
+              <button type="button" id="inbox-btn-bulk-ignore" class="btn btn-sm btn-danger">⊘ Ignore Forever</button>
+            </div>
+          </div>
+          <div class="tool-body">
+            <div class="inbox-search-row">
+              <input type="search" id="inbox-search-input" class="field-input" placeholder="Search buyer name, keyword (precio, Costco), or video title...">
+            </div>
+            <div id="inbox-channel-pills" class="inbox-channel-pills" role="group" aria-label="Filter by channel">
+              <button type="button" class="ws-tab active" data-inb-ch="all">All</button>
+              <button type="button" class="ws-tab" data-inb-ch="dm">DM</button>
+              <button type="button" class="ws-tab" data-inb-ch="c2dm">C2DM</button>
+              <button type="button" class="ws-tab" data-inb-ch="public_comment">Public Comment</button>
+              <button type="button" class="ws-tab" data-inb-ch="skipped">Skipped (Why)</button>
+              <button type="button" class="ws-tab" data-inb-ch="locked">Locked</button>
+            </div>
+            <div id="inbox-search-results" class="inbox-search-results"></div>
+          </div>
+        </section>
       </div><!-- /block-3-view -->
 
       <!-- BLOCK 4 CONTAINER: FACEBOOK COMMENTS & C2DM (0-LINK PUBLIC + HEADER-LOCKED C2DM) -->
