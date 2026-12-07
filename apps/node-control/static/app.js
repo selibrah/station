@@ -312,6 +312,121 @@
     return String(channel || 'Channel');
   }
 
+  function explainSkipReasonClient(rawReason = '', status = '') {
+    const raw = String(rawReason || '').trim();
+    const low = raw.toLowerCase();
+    const st = String(status || '').trim().toLowerCase();
+    if (low.includes("no 'send message'") || low.includes('no send message')) {
+      return {
+        badge: '🔒 Meta Privacy / No DM Button',
+        explanation: "Facebook did not show a 'Send message' button on this comment (user restricts DMs or Meta's 7-day window expired).",
+        explanation_ar: "فيسبوك ما عطاش زر 'Send message' على هاد الكومونطير (المستخدم ساد الميساجات أو فاتت 7 أيام).",
+        raw,
+      };
+    }
+    if (low.includes('already sent') || low.includes('already replied') || low.includes('24h dedup') || low.includes('duplicate') || (low.includes('replied') && st === 'skipped')) {
+      return {
+        badge: '🛡️ Anti-Duplicate Protection',
+        explanation: 'Already answered on this thread/channel — skipped automatically so the bot never double-replies or spams the buyer.',
+        explanation_ar: 'ديجا تجاوب عليه فهاد الثريد — تـ skipـا أوتوماتيكياً باش البوت ما يعاودش يصيفط نفس الميساج جوج مرات.',
+        raw,
+      };
+    }
+    if (low.includes('our page') || low.includes('own reply') || low.includes('page already') || low.includes('you:') || low.includes('waiting for buyer')) {
+      return {
+        badge: '↩️ Waiting on Buyer',
+        explanation: 'Our page already sent the last message in this DM thread — waiting for the customer to reply before sending again.',
+        explanation_ar: 'الصفحة ديالنا هي اللي صيفطات آخر ميساج فهاد الـ DM — كنتسناو الكليان يرد عاد نجاوبوه.',
+        raw,
+      };
+    }
+    if (low.includes('interrupted') || low.includes('could not confirm') || low.includes('ambiguous') || st === 'unconfirmed_locked') {
+      return {
+        badge: '⏸️ Unconfirmed Send (Fail-Closed)',
+        explanation: 'Facebook lagged right after tapping Send. Locked safely so the bot never risks a duplicate DM — check Meta once and tap Mark Confirmed or Unlock.',
+        explanation_ar: 'فيسبوك تعطل مورا زر Send. البوت قفلو بـ أمان باش ما يدوبلش الميساج — شوف Meta مرة وحدة وكليكي Mark Confirmed أو Unlock.',
+        raw,
+      };
+    }
+    if (low.includes('placeholder only') || low.includes('did not receive text') || low.includes('paste')) {
+      return {
+        badge: '⚠️ Safe Abort Before Send',
+        explanation: "Text paste into Brave's reply box wasn't confirmed, so the bot aborted cleanly before tapping Send (zero broken messages sent).",
+        explanation_ar: 'ما تأكدش البوت باللي النص تلصق مزيان فـ Brave، داكشي علاش وقف قبل ما يضغط Send.',
+        raw,
+      };
+    }
+    if (low.includes('sleep') || low.includes('circadian')) {
+      return {
+        badge: '🌙 US Night Sleep Window',
+        explanation: 'Deferred during 01:00–07:00 EST anti-ban sleep hours; resumes automatically at 07:00 EST (13:00 Morocco).',
+        explanation_ar: 'تأجل حيت داخلين فـ نافذة النوم المضاد للحظر (01:00–07:00 EST) وكيرجع مع 13:00 بتوقيت المغرب.',
+        raw,
+      };
+    }
+    if (low.includes('rate') || low.includes('cap') || low.includes('limit') || low.includes('quota')) {
+      return {
+        badge: '⏱️ Anti-Ban Quota Cap',
+        explanation: 'Safe hourly or daily sending cap reached — queued safely for the next window.',
+        explanation_ar: 'وصل للحد الآمن ديال الساعة/اليوم باش ما يكونش حظر.',
+        raw,
+      };
+    }
+    if (low.includes('operator') || low.includes('ignore') || low.includes('lock_never') || st === 'locked_never') {
+      return {
+        badge: '✋ Skipped by Operator',
+        explanation: 'Manually skipped or marked Ignore Forever from the dashboard.',
+        explanation_ar: 'تحيّد يدوياً من الداشبورد.',
+        raw,
+      };
+    }
+    if (low.includes('low') || low.includes('casual') || low.includes('non-buy') || low.includes('spam') || low.includes('gracias') || low.includes('thanks')) {
+      return {
+        badge: '🎯 Low Buying Intent',
+        explanation: 'Casual reaction or non-buying message — skipped to save hourly anti-ban quota for hot buyers.',
+        explanation_ar: 'رسالة عادية بلا نية شراء واضحة — تـ skipـات باش نحافظو على الكوطا للكليان الجاهزين للشراء.',
+        raw,
+      };
+    }
+    if (low.includes('buying/product intent') && st === 'skipped') {
+      return {
+        badge: '🛡️ Already Handled / Own Reply',
+        explanation: 'Detected our own page reply or an already-handled comment — skipped to prevent replying to ourselves.',
+        explanation_ar: 'هاد النص راه رد صفحتنا أو كومونطير ديجا تعالج — تـ skipـا باش ما نجاوبوش على راسنا.',
+        raw,
+      };
+    }
+    return {
+      badge: 'ℹ️ Why Skipped',
+      explanation: raw || 'Skipped automatically during inbox triage (already handled or no active buyer question).',
+      explanation_ar: raw ? `السبب المسجّل: ${raw}` : 'تـ skipـا أوتوماتيكياً حيت ما كاينش سؤال جديد أو ديجا تجاوب عليه.',
+      raw,
+    };
+  }
+
+  function renderSkipReasonBox(item, opts = {}) {
+    if (!item) return null;
+    const info = (item.skip_explanation && typeof item.skip_explanation === 'object')
+      ? item.skip_explanation
+      : explainSkipReasonClient(item.reason || item.skip_reason || '', item.status || (item.needs_reply === false ? 'skipped' : ''));
+    return safeEl(
+      'div',
+      { className: 'eng-skip-why', role: 'note' },
+      safeEl(
+        'div',
+        { className: 'eng-skip-why-head' },
+        safeEl('span', { className: 'state-chip warn', textContent: info.badge || 'Why Skipped' }),
+        info.raw && info.raw !== info.explanation
+          ? safeEl('span', { className: 'eng-skip-why-raw mono', textContent: `(${info.raw})` })
+          : null
+      ),
+      safeEl('p', { className: 'eng-skip-why-en', textContent: info.explanation }),
+      !opts.compact && info.explanation_ar
+        ? safeEl('p', { className: 'eng-skip-why-ar', dir: 'rtl', lang: 'ar', textContent: info.explanation_ar })
+        : null
+    );
+  }
+
   function engOutcomeChipClass(outcome) {
     const s = String(outcome || '').toLowerCase();
     if (s === 'replied' || s === 'sent' || s === 'ok') return 'ok';
@@ -565,15 +680,21 @@
           );
 
           const metricsGrid = safeEl('div', { className: 'eng-acct-metrics' });
-          const addMetric = (label, value, cls = '', titleText = '') => {
-            metricsGrid.appendChild(
-              safeEl(
-                'div',
-                { className: 'eng-metric-cell', title: titleText || undefined },
-                safeEl('span', { className: 'eng-metric-label', textContent: label }),
-                safeEl('span', { className: `eng-metric-val ${cls}`.trim(), textContent: value })
-              )
+          const addMetric = (label, value, cls = '', titleText = '', targetTab = '') => {
+            const cell = safeEl(
+              'div',
+              { className: `eng-metric-cell ${targetTab ? 'is-clickable' : ''}`.trim(), title: titleText || (targetTab ? `Open ${label} list` : undefined) },
+              safeEl('span', { className: 'eng-metric-label', textContent: label }),
+              safeEl('span', { className: `eng-metric-val ${cls}`.trim(), textContent: value })
             );
+            if (targetTab) {
+              cell.addEventListener('click', () => {
+                engState[blockKey].pageKey = k;
+                engState[blockKey].subtab = targetTab;
+                renderEngagementView(blockKey);
+              });
+            }
+            metricsGrid.appendChild(cell);
           };
 
           const replied24h = blockKey === 'b3'
@@ -589,11 +710,12 @@
             'Replied (24h)',
             String(replied24h),
             replied24h > 0 ? 'is-ok' : '',
-            blockKey === 'b4' ? `${acc.replied_comment_24h ?? 0} Public · ${acc.replied_c2dm_24h ?? 0} C2DM` : ''
+            blockKey === 'b4' ? `${acc.replied_comment_24h ?? 0} Public · ${acc.replied_c2dm_24h ?? 0} C2DM` : '',
+            'replied'
           );
-          addMetric('Waiting', String(waitingCnt), waitingCnt > 0 ? 'is-warn' : '');
-          addMetric('Skipped', String(skippedCnt));
-          addMetric('Locked ⚠️', String(lockedCnt), lockedCnt > 0 ? 'is-fault' : '');
+          addMetric('Waiting', String(waitingCnt), waitingCnt > 0 ? 'is-warn' : '', '', 'waiting');
+          addMetric('Skipped', String(skippedCnt), skippedCnt > 0 ? 'is-warn' : '', 'Click to see WHY items were skipped', 'skipped');
+          addMetric('Locked ⚠️', String(lockedCnt), lockedCnt > 0 ? 'is-fault' : '', '', 'locked');
           addMetric('Resp %', respPct);
           if (blockKey === 'b4') {
             const c2Pct = acc.c2dm_conv_pct != null ? `${Number(acc.c2dm_conv_pct).toFixed(1)}%` : '—';
@@ -623,6 +745,9 @@
     const repliedItems = allItems
       .filter((it) => it.status === 'replied')
       .sort((a, b) => (Number(b.updated_ts) || 0) - (Number(a.updated_ts) || 0));
+    const skippedItems = allItems
+      .filter((it) => it.status === 'skipped')
+      .sort((a, b) => (Number(b.updated_ts) || 0) - (Number(a.updated_ts) || 0));
     const lockedItems = allItems
       .filter((it) => it.status === 'unconfirmed_locked' || it.status === 'locked_never' || it.status === 'failed_before_send')
       .sort((a, b) => (Number(b.updated_ts) || 0) - (Number(a.updated_ts) || 0));
@@ -630,14 +755,15 @@
       .filter(matchesScope)
       .sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0));
 
-    // Update 4 Sub-Tabs state & badges
+    // Update 5 Sub-Tabs state & badges
     const tabCounts = {
       waiting: waitingItems.length,
       replied: repliedItems.length,
+      skipped: skippedItems.length,
       effort: effortItems.length,
       locked: lockedItems.length,
     };
-    for (const tabKey of ['waiting', 'replied', 'effort', 'locked']) {
+    for (const tabKey of ['waiting', 'replied', 'skipped', 'effort', 'locked']) {
       const tabBtn = document.getElementById(`${blockKey}-tab-${tabKey}`);
       const cntEl = document.getElementById(`${blockKey}-cnt-${tabKey}`);
       const isAct = st.subtab === tabKey;
@@ -938,6 +1064,85 @@
         return;
       }
 
+      if (st.subtab === 'skipped') {
+        body.appendChild(
+          safeEl(
+            'div',
+            { className: 'eng-review-banner', role: 'note', 'aria-label': 'Why some DMs and comments are skipped' },
+            safeEl('div', { className: 'eng-review-banner-title', textContent: 'Why the Bot Skips Some DMs & Comments (Anti-Ban & Zero-Duplicate Rules)' }),
+            safeEl('p', {
+              className: 'eng-review-banner-en',
+              textContent: 'Station skips messages only to protect your pages: (1) Already answered on this thread (anti-duplicate), (2) Our page sent the last message (waiting for buyer), (3) Meta hid the "Send message" button (privacy / >7 days), (4) Low-intent casual/emoji comment (saving quota for hot buyers), or (5) Manually skipped. Tap "Unlock & Reply" on any card to override.',
+            }),
+            safeEl('p', {
+              className: 'eng-review-banner-ar',
+              dir: 'rtl',
+              lang: 'ar',
+              textContent: 'البوت كيـ skipـي بعض الميساجات غير باش يحمي الصفحات ديالك: (1) ديجا تجاوب عليه باش ما يكونش دوبل، (2) صفحتنا هي آخر وحدة صيفطات، (3) فيسبوك ما عطاش زر Send message، (4) تعليق عادي بلا نية شراء باش نحافظو على الكوطا للـ hot buyers. تقدر تكليكي Unlock إلا بغيتي تجاوب عليه بالزز.',
+            })
+          )
+        );
+        if (!skippedItems.length) {
+          body.appendChild(safeEl('div', { className: 'eng-empty', textContent: 'No skipped items in this scope.' }));
+          return;
+        }
+        const list = safeEl('div', { className: 'eng-cards-list' });
+        for (const it of skippedItems) {
+          const card = safeEl(
+            'article',
+            { className: 'eng-item-card' },
+            safeEl(
+              'div',
+              { className: 'eng-item-top' },
+              safeEl(
+                'div',
+                { className: 'eng-item-meta-left' },
+                createEngAccountBadge(it.page_key),
+                safeEl('button', {
+                  type: 'button',
+                  className: 'eng-actor-name btn-link',
+                  dataset: { openBuyerCrm: '1', actor: it.actor_name || 'Unknown', pageKey: it.page_key || 'sofia' },
+                  title: 'Open Buyer CRM & Manual Reply',
+                  textContent: it.actor_name || 'Unknown',
+                }),
+                safeEl('span', { className: 'state-chip', textContent: engChannelLabel(it.channel, false) }),
+                safeEl('span', { className: 'state-chip warn', textContent: 'SKIPPED' })
+              ),
+              safeEl('span', { className: 'mono eng-sync-note', textContent: formatEngTime(it.updated_ts) })
+            ),
+            it.post_title ? safeEl('div', { className: 'eng-post-title', textContent: `Post: ${it.post_title}` }) : null,
+            safeEl(
+              'div',
+              { className: 'eng-quote-box' },
+              safeEl('span', { className: 'eng-quote-label', textContent: 'Inbound Message' }),
+              it.inbound_text || '—',
+              renderTranslateBar(it.inbound_text)
+            ),
+            renderSkipReasonBox(it),
+            safeEl(
+              'div',
+              { className: 'eng-item-actions' },
+              safeEl('span', { className: 'eng-item-reason', textContent: it.attempt_count ? `${it.attempt_count} attempt(s) logged` : 'Skipped at scan triage (0 taps wasted)' }),
+              safeEl(
+                'div',
+                { className: 'eng-btn-row' },
+                traceButtonFor(it.id),
+                safeEl('button', {
+                  type: 'button',
+                  className: 'btn btn-sm',
+                  dataset: { engItemAction: 'unlock', engBlock: blockKey, itemId: String(it.id) },
+                  textContent: 'Unlock & Reply 🔓',
+                })
+              )
+            ),
+            renderTraceDrawer(it.id)
+          );
+          list.appendChild(card);
+        }
+        body.appendChild(list);
+        return;
+      }
+
       if (st.subtab === 'locked') {
         body.appendChild(
           safeEl(
@@ -1008,6 +1213,7 @@
                   )
                 : null
             ),
+            renderSkipReasonBox(it),
             it.latest_trace?.steps?.length ? renderEngStepsChain(it.latest_trace.steps) : null,
             safeEl(
               'div',
@@ -2781,15 +2987,23 @@
         const msgCell = tr.children[1];
         msgCell.textContent = '';
         msgCell.appendChild(safeEl('div', { className: 'q-msg-text', textContent: ld.preview || '' }));
+        if (!ld.needs_reply) {
+          msgCell.appendChild(renderSkipReasonBox({
+            reason: ld.skip_reason || ld.reason || 'Already answered or waiting on buyer',
+            status: 'skipped',
+          }, { compact: true }));
+        }
         const qTr = renderTranslateBar(ld.preview);
         if (qTr) msgCell.appendChild(qTr);
         tr.querySelector('.state-chip').textContent = `${ld.tier.toUpperCase()} ${ld.score}`;
-        const btn = tr.querySelector('button');
-        btn.dataset.buyer = ld.buyer;
-        btn.dataset.preview = ld.preview;
-        if (!ld.needs_reply) {
-          btn.className = 'btn btn-sm';
-          btn.textContent = 'Re-open';
+        const btn = tr.querySelector('[data-b3-draft="1"]');
+        if (btn) {
+          btn.dataset.buyer = ld.buyer;
+          btn.dataset.preview = ld.preview;
+          if (!ld.needs_reply) {
+            btn.className = 'btn btn-sm';
+            btn.textContent = 'Re-open';
+          }
         }
         qBody.appendChild(tr);
       }
@@ -9626,7 +9840,10 @@
               ? safeEl('a', { href: metaUrl, target: '_blank', rel: 'noopener noreferrer', className: 'btn btn-xs', textContent: 'Meta ↗' })
               : null
           ),
-          safeEl('p', { style: { margin: '5px 0 0 24px', fontSize: '12.5px', color: 'var(--ink-secondary)' }, textContent: row.inbound_text || row.snippet || row.outbound_text || '' })
+          safeEl('p', { style: { margin: '5px 0 0 24px', fontSize: '12.5px', color: 'var(--ink-secondary)' }, textContent: row.inbound_text || row.snippet || row.outbound_text || '' }),
+          (row.status === 'skipped' || row.status === 'unconfirmed_locked' || row.status === 'locked_never' || row.status === 'failed_before_send')
+            ? renderSkipReasonBox(row, { compact: true })
+            : null
         );
         listEl.appendChild(item);
       }

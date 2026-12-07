@@ -1464,11 +1464,133 @@ def get_engagement_overview(
                 "queue": q_filter,
                 "counts": counts,
                 "per_account": per_account,
-                "items": [dict(r) for r in item_rows],
+                "items": [_enrich_item_skip_info(dict(r)) for r in item_rows],
                 "effort_log": [_parse_attempt_row(r) for r in attempt_rows],
             }
         finally:
             conn.close()
+
+
+def explain_skip_reason(reason: str = "", status: str = "", channel: str = "") -> dict[str, str]:
+    """Translate raw ledger skip/lock/abort reasons into clear human-friendly explanations (EN + Darija)."""
+    raw = str(reason or "").strip()
+    low = raw.lower()
+    st = str(status or "").strip().lower()
+
+    if "no 'send message'" in low or "no send message" in low:
+        return {
+            "code": "meta_privacy_no_send_btn",
+            "badge": "🔒 Meta Privacy / No DM Button",
+            "explanation": "Facebook did not show a 'Send message' button on this comment (either the user restricts DMs or Meta's 7-day C2DM window expired).",
+            "explanation_ar": "فيسبوك ما عطاش زر 'Send message' على هاد الكومونطير (إما المستخدم ساد الميساجات أو فاتت 7 أيام ديال Meta).",
+            "raw": raw,
+        }
+    if "already sent" in low or "already replied" in low or "24h dedup" in low or "duplicate" in low or "replied" in low and st == "skipped":
+        return {
+            "code": "anti_duplicate_guard",
+            "badge": "🛡️ Anti-Duplicate Protection",
+            "explanation": "Already answered on this thread/channel — skipped automatically so the bot never double-replies or spams the same buyer.",
+            "explanation_ar": "ديجا تجاوب عليه فهاد الثريد/القناة — تـ skipـا أوتوماتيكياً باش البوت ما يعاودش يصيفط نفس الميساج جوج مرات.",
+            "raw": raw,
+        }
+    if "our page" in low or "own reply" in low or "page already" in low or "last message is ours" in low or "self" in low:
+        return {
+            "code": "own_page_last_reply",
+            "badge": "↩️ Waiting on Buyer",
+            "explanation": "Our page already sent the last message in this conversation, so there is no new buyer question to reply to yet.",
+            "explanation_ar": "الصفحة ديالنا هي اللي صيفطات آخر ميساج فهاد المحادثة — كنتسناو الكليان يرد عاد نجاوبوه.",
+            "raw": raw,
+        }
+    if "interrupted" in low or "could not confirm" in low or "ambiguous" in low or st == "unconfirmed_locked":
+        return {
+            "code": "unconfirmed_fail_closed",
+            "badge": "⏸️ Unconfirmed Send (Fail-Closed)",
+            "explanation": "Facebook lagged right after tapping Send. Locked safely so the bot never risks sending a duplicate DM — check Meta once and tap Mark Sent or Unlock.",
+            "explanation_ar": "فيسبوك تعطل مورا زر Send. البوت قفلو بـ أمان باش ما يدوبلش الميساج — شوف Meta مرة وحدة وكليكي Mark Sent أو Unlock.",
+            "raw": raw,
+        }
+    if "placeholder only" in low or "did not receive text" in low or "paste" in low:
+        return {
+            "code": "paste_guard_aborted",
+            "badge": "⚠️ Safe Abort Before Send",
+            "explanation": "Text paste into Brave's reply box could not be verified, so the bot aborted cleanly before tapping Send (zero broken or empty messages sent).",
+            "explanation_ar": "ما تأكدش البوت باللي النص تلصق مزيان فـ Brave، داكشي علاش وقف قبل ما يضغط Send باش ما يصيفطش ميساج خاوي.",
+            "raw": raw,
+        }
+    if "sleep" in low or "circadian" in low:
+        return {
+            "code": "circadian_sleep",
+            "badge": "🌙 US Night Sleep Window",
+            "explanation": "Deferred during 01:00–07:00 EST anti-ban sleep hours; resumes automatically at 07:00 EST (13:00 Morocco).",
+            "explanation_ar": "تأجل حيت داخلين فـ نافذة النوم المضاد للحظر (01:00–07:00 EST) وكيرجع أوتوماتيكياً مع 13:00 بتوقيت المغرب.",
+            "raw": raw,
+        }
+    if "rate" in low or "cap" in low or "limit" in low or "quota" in low:
+        return {
+            "code": "rate_cap_guard",
+            "badge": "⏱️ Anti-Ban Quota Cap",
+            "explanation": "Hourly or daily safe sending cap reached for this account/SIM — queued safely for the next window.",
+            "explanation_ar": "وصل للحد الآمن ديال الساعة/اليوم باش ما يكونش حظر — غيتصيفط فالنافذة الجاية.",
+            "raw": raw,
+        }
+    if "paused" in low:
+        return {
+            "code": "page_paused",
+            "badge": "⏸️ Account Paused",
+            "explanation": "Auto-replies were paused for this account when this thread was scanned.",
+            "explanation_ar": "الرد التلقائي كان موقف (Paused) لهاد الصفحة فاش داز الـ scan.",
+            "raw": raw,
+        }
+    if "operator" in low or "ignore" in low or "lock_never" in low or st == "locked_never":
+        return {
+            "code": "operator_skipped",
+            "badge": "✋ Skipped by Operator",
+            "explanation": "Manually skipped or marked 'Ignore Forever' from the dashboard.",
+            "explanation_ar": "تحيّد يدوياً من الداشبورد (Ignore / Skip).",
+            "raw": raw,
+        }
+    if "low" in low or "casual" in low or "non-buy" in low or "spam" in low or "emoji" in low or "thanks" in low or "gracias" in low:
+        return {
+            "code": "low_buying_intent",
+            "badge": "🎯 Low Buying Intent",
+            "explanation": "Casual reaction, 'gracias', or non-buying comment — skipped to preserve hourly anti-ban quota for hot buyers asking about price/Amazon.",
+            "explanation_ar": "تعليق عادي أو شكر بلا نية شراء واضحة — تـ skipـا باش نحافظو على الكوطا الآمنة للكليان اللي كيسولو على الثمن و Amazon.",
+            "raw": raw,
+        }
+    if "buying/product intent" in low and st == "skipped":
+        return {
+            "code": "own_page_or_handled",
+            "badge": "🛡️ Already Handled / Own Reply",
+            "explanation": "Detected our own page reply or an already-handled buyer comment — skipped to prevent replying to ourselves or double-replying.",
+            "explanation_ar": "هاد النص راه الرد ديال صفحتنا أو كومونطير ديجا تعالج — تـ skipـا باش ما نجاوبوش على راسنا.",
+            "raw": raw,
+        }
+    if raw:
+        return {
+            "code": "other_reason",
+            "badge": "ℹ️ Skipped Safely",
+            "explanation": raw,
+            "explanation_ar": f"السبب المسجّل: {raw}",
+            "raw": raw,
+        }
+    return {
+        "code": "no_reply_needed",
+        "badge": "ℹ️ No Reply Needed",
+        "explanation": "Skipped automatically during inbox triage (already handled or no active buyer question).",
+        "explanation_ar": "تـ skipـا أوتوماتيكياً فـ الفرز حيت ما كاينش سؤال جديد من الكليان أو ديجا تجاوب عليه.",
+        "raw": "",
+    }
+
+
+def _enrich_item_skip_info(item: dict[str, Any]) -> dict[str, Any]:
+    st = str(item.get("status") or "").strip().lower()
+    if st in ("skipped", "unconfirmed_locked", "locked_never", "failed_before_send") or (item.get("reason") and st != "replied"):
+        item["skip_explanation"] = explain_skip_reason(
+            str(item.get("reason") or ""),
+            status=st,
+            channel=str(item.get("channel") or ""),
+        )
+    return item
 
 
 def get_item_traces(item_id: int, db_path: Path | None = None) -> list[dict[str, Any]]:
@@ -1559,6 +1681,10 @@ def search_engagement(
             clauses.append("channel IN ('direct_dm', 'dm')")
         elif ch_filter == "comments":
             clauses.append("channel IN ('public_comment', 'c2dm', 'comment')")
+        elif ch_filter == "locked":
+            clauses.append("status IN ('unconfirmed_locked', 'locked_never', 'sending', 'failed_before_send')")
+        elif ch_filter == "skipped":
+            clauses.append("status = 'skipped'")
         else:
             clauses.append("channel = ?")
             params.append(ch_filter)
@@ -1604,6 +1730,7 @@ def search_engagement(
                 d["blocked"] = fl["blocked"]
                 d["buyer_note"] = fl["note"]
                 d["meta_inbox_url"] = _meta_inbox_url(aid)
+                _enrich_item_skip_info(d)
                 items.append(d)
             return {
                 "ok": True,
