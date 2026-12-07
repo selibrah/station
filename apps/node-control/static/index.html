@@ -127,7 +127,16 @@
 
     <!-- Main Live Workspace -->
     <main class="main" id="main-content">
-      <!-- Quick Block Switcher Bar (1-thumb switching on mobile & desktop) -->
+      <!-- 5-Workspace Primary Navigation Bar -->
+      <nav id="workspace-bar" class="workspace-bar" aria-label="Primary workspaces">
+        <button type="button" class="ws-tab active" data-ws="today">🌅 Today</button>
+        <button type="button" class="ws-tab" data-ws="profiles">👤 Profiles &amp; Videos</button>
+        <button type="button" class="ws-tab" data-ws="inbox">💬 Inbox &amp; CRM</button>
+        <button type="button" class="ws-tab" data-ws="studio">🎬 Studio &amp; Calendar</button>
+        <button type="button" class="ws-tab" data-ws="system">⚙️ System &amp; Fleet</button>
+      </nav>
+
+      <!-- Quick Block Switcher Bar (contextual sub-view strip) -->
       <nav class="block-strip" aria-label="Active system block">
         <button type="button" class="block-strip-btn" data-block="0">0. Quick Setup</button>
         <button type="button" class="block-strip-btn" data-block="13">13. Profiles &amp; Assets</button>
@@ -180,6 +189,8 @@
         <div class="sync-meta">
           <span class="sync-pill" id="sync-status">Connecting to phone...</span>
           <button type="button" class="btn btn-sm desktop-only" id="btn-top-refresh">Refresh</button>
+          <button type="button" id="btn-cmd-k" class="btn btn-ghost btn-sm" title="Quick Search (⌘K)">⌘K Search</button>
+          <button type="button" id="btn-theme-toggle" class="btn btn-ghost btn-sm" title="Toggle Dark / Light Mode">🌙</button>
         </div>
       </section>
 
@@ -190,6 +201,104 @@
           <span id="offline-reason">Check that Tailscale is connected on this device and the S20 FE is powered on.</span>
         </div>
         <button type="button" class="btn btn-sm" id="btn-retry-conn">Retry now</button>
+      </section>
+
+      <!-- WORKSPACE 1: 🌅 TODAY — 60-SECOND MORNING BRIEF -->
+      <section id="view-today" class="block-view" aria-label="Today Morning Brief">
+        <section class="peek-hero ok today-hero">
+          <div class="peek-hero-copy">
+            <span class="status-badge ok">
+              <span class="led ok" style="margin-top:0" aria-hidden="true"></span>
+              <span>Daily Executive Brief</span>
+            </span>
+            <h1 class="peek-verdict">Today — 60-Second Morning Brief</h1>
+            <p class="peek-explain" id="today-subtitle">Loading today's fleet revenue, orders, views, and operational health...</p>
+          </div>
+          <div class="peek-cta-stack today-hero-actions">
+            <button type="button" id="today-btn-refresh" class="btn btn-primary btn-sm">↻ Refresh</button>
+            <button type="button" id="today-btn-export-wa" class="btn btn-sm">📋 Copy WhatsApp Report</button>
+            <button type="button" id="today-btn-export-csv" class="btn btn-sm">⬇ CSV</button>
+          </div>
+        </section>
+
+        <div id="today-kpi-row" class="today-kpi-grid" aria-label="Today key performance indicators">
+          <article class="today-kpi-card">
+            <span class="today-kpi-label">Revenue</span>
+            <strong class="today-kpi-val">$—</strong>
+            <span class="today-kpi-sub">Attributed today</span>
+          </article>
+          <article class="today-kpi-card">
+            <span class="today-kpi-label">Orders</span>
+            <strong class="today-kpi-val">—</strong>
+            <span class="today-kpi-sub">Amazon conversions</span>
+          </article>
+          <article class="today-kpi-card">
+            <span class="today-kpi-label">Views</span>
+            <strong class="today-kpi-val">—</strong>
+            <span class="today-kpi-sub">Reels reach</span>
+          </article>
+          <article class="today-kpi-card">
+            <span class="today-kpi-label">Clicks / ATC</span>
+            <strong class="today-kpi-val">—</strong>
+            <span class="today-kpi-sub">LinkTw.in &amp; cart</span>
+          </article>
+          <article class="today-kpi-card">
+            <span class="today-kpi-label">Health</span>
+            <strong class="today-kpi-val">—</strong>
+            <span class="today-kpi-sub">Safety &amp; loops</span>
+          </article>
+        </div>
+
+        <div class="today-main-grid">
+          <div class="today-col">
+            <section class="panel" aria-labelledby="today-attention-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="today-attention-heading">What Needs My Attention Today</h2>
+                  <span class="panel-sub">Prioritized alerts, hot buyers &amp; queued approvals</span>
+                </div>
+              </div>
+              <div class="tool-body" id="today-attention-list"></div>
+            </section>
+
+            <section class="panel" aria-labelledby="today-up-next-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="today-up-next-heading">Up Next</h2>
+                  <span class="panel-sub">Countdown to next scheduled publish &amp; sync</span>
+                </div>
+              </div>
+              <div class="tool-body" id="today-up-next"></div>
+            </section>
+          </div>
+
+          <div class="today-col">
+            <section class="panel" aria-labelledby="today-trend-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="today-trend-heading">7d / 30d Performance Trend</h2>
+                  <span class="panel-sub">Views, clicks &amp; revenue trajectory</span>
+                </div>
+              </div>
+              <div class="tool-body">
+                <div id="today-trend-svg" class="svg-chart-box"></div>
+                <div id="today-unit-econ" class="today-unit-econ"></div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <section class="panel" aria-labelledby="today-pages-heading">
+          <div class="panel-head">
+            <div>
+              <h2 id="today-pages-heading">Accounts Pulse</h2>
+              <span class="panel-sub">Live status across Sofía, Carlos &amp; Doña Lupita</span>
+            </div>
+          </div>
+          <div class="tool-body">
+            <div id="today-pages-grid" class="today-pages-grid"></div>
+          </div>
+        </section>
       </section>
 
       <!-- BLOCK 0 CONTAINER: Quick Setup Wizard (Always visible in Easy Peek & Full Control) -->
@@ -394,6 +503,7 @@
             </div>
           </div>
           <div class="peek-cta-stack">
+            <button type="button" id="b13-btn-add-page" class="btn btn-primary btn-sm">+ Add New Page</button>
             <button type="button" class="btn btn-primary btn-lg" id="b13-btn-refresh">Refresh Profiles</button>
           </div>
         </section>
@@ -411,6 +521,32 @@
         </details>
 
         <section class="profiles-grid" id="b13-profiles-grid" aria-label="Character profiles and assets"></section>
+
+        <!-- Profile Video Deep-Dive View -->
+        <section id="b13-profile-deepdive" class="panel profile-deepdive" hidden aria-label="Profile video deep-dive">
+          <div class="panel-head dd-topbar">
+            <button type="button" id="b13-dd-back" class="btn btn-ghost btn-sm">← All Profiles</button>
+            <div id="b13-dd-header" class="dd-header"></div>
+            <button type="button" id="b13-dd-edit-btn" class="btn btn-ghost btn-sm">✏️ Edit Profile</button>
+          </div>
+          <div class="tool-body">
+            <div id="b13-dd-kpis" class="dd-kpis-grid"></div>
+            <div class="dd-controls-bar">
+              <input type="search" id="b13-dd-search" class="field-input" placeholder="Search video title or caption...">
+              <select id="b13-dd-sort" class="field-input">
+                <option value="views">Sort: Top Views</option>
+                <option value="comments">Sort: Top Comments</option>
+                <option value="recent">Sort: Most Recent</option>
+                <option value="engagement">Sort: Highest Engagement</option>
+              </select>
+            </div>
+            <div id="b13-dd-video-list" class="dd-video-list"></div>
+            <details class="dd-unmatched-details">
+              <summary>General Page Comments (not tied to a single Reel)</summary>
+              <div id="b13-dd-unmatched" class="dd-unmatched-list"></div>
+            </details>
+          </div>
+        </section>
       </div><!-- /block-13-view -->
 
       <!-- BLOCK 1 CONTAINER -->
@@ -994,6 +1130,33 @@
 
       <!-- BLOCK 3 CONTAINER: MESSENGER DM CLOSER (BRAVE + HEADER-LOCK + $0 AI) -->
       <div id="block-3-view" hidden>
+        <!-- Unified Inbox Search & Bulk Controls -->
+        <section id="inbox-unified-panel" class="panel inbox-unified-panel" aria-label="Unified inbox search and bulk actions">
+          <div class="panel-head">
+            <div>
+              <h2>Unified Inbox Search &amp; Buyer CRM</h2>
+              <span class="panel-sub">Search across Messenger DMs, C2DM, public comments &amp; locked items</span>
+            </div>
+            <div class="inbox-bulk-actions">
+              <button type="button" id="inbox-btn-bulk-sent" class="btn btn-sm">✓ Mark Selected Sent</button>
+              <button type="button" id="inbox-btn-bulk-ignore" class="btn btn-sm btn-danger">⊘ Ignore Forever</button>
+            </div>
+          </div>
+          <div class="tool-body">
+            <div class="inbox-search-row">
+              <input type="search" id="inbox-search-input" class="field-input" placeholder="Search buyer name, keyword (precio, Costco), or video title...">
+            </div>
+            <div id="inbox-channel-pills" class="inbox-channel-pills" role="group" aria-label="Filter by channel">
+              <button type="button" class="ws-tab active" data-inb-ch="all">All</button>
+              <button type="button" class="ws-tab" data-inb-ch="dm">DM</button>
+              <button type="button" class="ws-tab" data-inb-ch="c2dm">C2DM</button>
+              <button type="button" class="ws-tab" data-inb-ch="public_comment">Public Comment</button>
+              <button type="button" class="ws-tab" data-inb-ch="locked">Locked</button>
+            </div>
+            <div id="inbox-search-results" class="inbox-search-results"></div>
+          </div>
+        </section>
+
         <!-- BLOCK 3: EASY PEEK -->
         <div id="panel-b3-peek" class="peek-wrap">
           <!-- VIP / Escalation Owner Alert Strip (only shown when VIP/complaint detected) -->
@@ -1510,6 +1673,10 @@
 
       <!-- BLOCK 4 CONTAINER: FACEBOOK COMMENTS & C2DM (0-LINK PUBLIC + HEADER-LOCKED C2DM) -->
       <div id="block-4-view" hidden>
+        <div class="inbox-jump-strip">
+          <span class="muted">Cross-channel search &amp; bulk CRM controls live in DM Closer</span>
+          <button type="button" class="btn btn-ghost btn-sm" data-block="3">🔍 Open Unified Inbox Search</button>
+        </div>
         <!-- BLOCK 4: EASY PEEK -->
         <div id="panel-b4-peek" class="peek-wrap">
           <section class="peek-hero" id="b4-peek-hero">
@@ -2415,6 +2582,9 @@
 
                 <div class="tool-actions">
                   <button type="button" class="btn btn-primary" id="b6-btn-build">Build 1080×1920 Reel on Phone ($0)</button>
+                  <input type="file" id="b6-upload-input" accept="video/mp4,video/quicktime,video/webm" hidden>
+                  <button type="button" id="b6-btn-upload-video" class="btn btn-ghost btn-sm">⬆ Upload MP4</button>
+                  <span id="b6-upload-status" class="muted"></span>
                 </div>
 
                 <div class="flow-job-banner" id="b6-ctrl-job-box" hidden aria-live="polite">
@@ -2732,6 +2902,19 @@
             </section>
           </div>
 
+          <!-- 7-Day Publishing Calendar -->
+          <section class="panel" aria-labelledby="b7-cal-heading">
+            <div class="panel-head">
+              <div>
+                <h3 id="b7-cal-heading">7-Day Publishing Calendar</h3>
+                <span class="panel-sub">Click any slot to edit caption or reschedule</span>
+              </div>
+            </div>
+            <div class="tool-body">
+              <div id="b7-calendar-grid" class="b7-cal-grid"></div>
+            </div>
+          </section>
+
           <!-- Published Reels History Table -->
           <section class="panel" aria-labelledby="b7-hist-heading">
             <div class="panel-head">
@@ -2981,6 +3164,18 @@
           </section>
 
           <!-- SQLite Telemetry Sync History -->
+          <section class="panel" aria-labelledby="b8-trend-heading">
+            <div class="panel-head">
+              <div>
+                <h3 id="b8-trend-heading">Views &amp; Revenue Trend</h3>
+                <span class="panel-sub">7d / 30d performance trajectory across active pages</span>
+              </div>
+            </div>
+            <div class="tool-body">
+              <div id="b8-trend-chart" class="svg-chart-box"></div>
+            </div>
+          </section>
+
           <section class="panel" aria-labelledby="b8-hist-heading">
             <div class="panel-head">
               <div>
@@ -3487,7 +3682,7 @@
             <article class="peek-card">
               <div class="peek-card-top">
                 <span class="peek-card-title">Composite safety score</span>
-                <span class="state-chip" id="b10-pk-score-chip">...</span>
+                <span class="state-chip is-clickable-pill" id="b10-pk-score-chip">...</span>
               </div>
               <p class="peek-card-human" id="b10-pk-score-human">Calculating live score...</p>
               <p class="peek-card-why" id="b10-pk-score-why">Tracks locks, caps, thermal sensors, and audit status.</p>
@@ -3566,7 +3761,7 @@
                   <h2 id="b10-caps-heading">Live Anti-Ban Rate Ceilings (SQLite)</h2>
                   <span class="panel-sub">Real-time consumption against hard Meta &amp; budget limits</span>
                 </div>
-                <span class="state-chip ok" id="b10-score-pill">100/100</span>
+                <span class="state-chip ok is-clickable-pill" id="b10-score-pill">100/100</span>
               </div>
               <div class="tool-body">
                 <div class="dna-bars" id="b10-rate-bars"></div>
@@ -3590,6 +3785,46 @@
                 <button type="button" class="btn btn-sm" id="b10-btn-prune-storage">Prune Stale Storage</button>
               </div>
               <div class="dna-obj-list" id="b10-audit-checks"></div>
+            </div>
+          </section>
+
+          <!-- Instant Alerts (Telegram / Webhook) -->
+          <section class="panel" id="b10-alerts-panel" aria-labelledby="b10-alerts-heading">
+            <div class="panel-head">
+              <div>
+                <h3 id="b10-alerts-heading">Instant Alerts (Telegram / Webhook)</h3>
+                <span class="panel-sub">Push real-time alerts for hot buyers and failed uploads</span>
+              </div>
+            </div>
+            <div class="tool-body">
+              <div class="grid-2col">
+                <div>
+                  <label class="field-label" for="b10-alert-tg-token">Telegram Bot Token</label>
+                  <input id="b10-alert-tg-token" type="password" class="field-input" placeholder="123456:ABC-DEF...">
+                </div>
+                <div>
+                  <label class="field-label" for="b10-alert-tg-chat">Telegram Chat ID</label>
+                  <input id="b10-alert-tg-chat" type="text" class="field-input" placeholder="-1001234567890">
+                </div>
+              </div>
+              <div>
+                <label class="field-label" for="b10-alert-webhook">Webhook URL (optional)</label>
+                <input id="b10-alert-webhook" type="url" class="field-input" placeholder="https://hooks.example.com/station">
+              </div>
+              <div class="alerts-checkbox-row">
+                <label class="alert-check-label">
+                  <input type="checkbox" id="b10-alert-hot-buyer" checked>
+                  <span>Alert on Hot Buyer / VIP DM</span>
+                </label>
+                <label class="alert-check-label">
+                  <input type="checkbox" id="b10-alert-failed-upload" checked>
+                  <span>Alert on Failed Upload / Publish</span>
+                </label>
+              </div>
+              <div class="tool-actions">
+                <button type="button" id="b10-btn-save-alerts" class="btn btn-primary btn-sm">Save Alert Settings</button>
+                <button type="button" id="b10-btn-test-alerts" class="btn btn-sm">Send Test Alert</button>
+              </div>
             </div>
           </section>
         </div>
@@ -3984,6 +4219,19 @@
                 <label class="field-label" for="b12-f-search">Search</label>
                 <input id="b12-f-search" type="search" class="auth-input" style="font-family:var(--font-sans);margin:0" placeholder="Buyer, error code, service...">
               </div>
+              <div>
+                <label class="field-label" for="b12-time-filter">Quick Window</label>
+                <select id="b12-time-filter" class="field-input">
+                  <option value="all">All Time</option>
+                  <option value="12h">Last 12h</option>
+                  <option value="24h">Last 24h</option>
+                  <option value="7d">Last 7d</option>
+                </select>
+              </div>
+              <div style="flex:1;min-width:min(160px,100%)">
+                <label class="field-label" for="b12-search-input">Live Filter</label>
+                <input id="b12-search-input" type="search" class="field-input" placeholder="Filter logs by keyword or error...">
+              </div>
               <button type="button" class="btn btn-sm" id="b12-f-apply">Apply</button>
             </div>
           </section>
@@ -4098,40 +4346,40 @@
 
   <!-- Thumb-Zone Mobile Bottom Navigation (visible <= 860px) -->
   <nav class="mobile-bottom-nav" aria-label="Quick navigation">
-    <button type="button" class="mobile-bottom-btn" data-bottom-block="1" aria-current="page">
+    <button type="button" class="mobile-bottom-btn" data-ws="today" data-bottom-block="1" aria-current="page">
       <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
         <path d="M3.5 9.2 10 3.5l6.5 5.7V16.5a1 1 0 0 1-1 1h-3.8v-4.8H8.3v4.8H4.5a1 1 0 0 1-1-1V9.2Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
       </svg>
-      <span>Home</span>
+      <span>Today</span>
     </button>
-    <button type="button" class="mobile-bottom-btn" data-bottom-block="3">
+    <button type="button" class="mobile-bottom-btn" data-ws="profiles" data-bottom-block="13">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <circle cx="10" cy="6.5" r="3" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M4.5 16.2c.8-2.6 2.9-3.9 5.5-3.9s4.7 1.3 5.5 3.9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      </svg>
+      <span>Profiles</span>
+    </button>
+    <button type="button" class="mobile-bottom-btn" data-ws="inbox" data-bottom-block="3">
       <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
         <path d="M3.5 5.5A1.5 1.5 0 0 1 5 4h10a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 15 14H8l-3.8 2.8A.4.4 0 0 1 3.5 16.5V5.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
       </svg>
       <span>Inbox</span>
     </button>
-    <button type="button" class="mobile-bottom-btn" data-bottom-block="9">
+    <button type="button" class="mobile-bottom-btn" data-ws="studio" data-bottom-block="7">
       <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
         <rect x="3" y="4" width="14" height="12" rx="2.2" stroke="currentColor" stroke-width="1.7"/>
         <path d="M8.2 7.5 13 10l-4.8 2.5V7.5Z" fill="currentColor"/>
       </svg>
-      <span>Reels</span>
+      <span>Studio</span>
     </button>
-    <button type="button" class="mobile-bottom-btn" data-bottom-block="8">
-      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <path d="M4 14.5 8 10.5l3 2.5 5-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M13.2 7H16v2.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <span>Money</span>
-    </button>
-    <button type="button" class="mobile-bottom-btn" id="bottom-more-btn" aria-controls="mobile-drawer" aria-expanded="false">
+    <button type="button" class="mobile-bottom-btn" id="bottom-more-btn" data-ws="system" data-bottom-block="10" aria-controls="mobile-drawer" aria-expanded="false">
       <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
         <rect x="3.2" y="3.2" width="5.5" height="5.5" rx="1.3" stroke="currentColor" stroke-width="1.7"/>
         <rect x="11.3" y="3.2" width="5.5" height="5.5" rx="1.3" stroke="currentColor" stroke-width="1.7"/>
         <rect x="3.2" y="11.3" width="5.5" height="5.5" rx="1.3" stroke="currentColor" stroke-width="1.7"/>
         <rect x="11.3" y="11.3" width="5.5" height="5.5" rx="1.3" stroke="currentColor" stroke-width="1.7"/>
       </svg>
-      <span>Blocks</span>
+      <span>System</span>
     </button>
   </nav>
 
@@ -4180,7 +4428,11 @@
         <h1 id="auth-title">Unlock Station Node Control</h1>
         <p style="margin-bottom:14px">Enter your phone node access code to view telemetry and control the S20 FE. Stays signed in for 30 days on this device.</p>
         <label class="auth-label" for="auth-pass">Access code</label>
-        <input id="auth-pass" name="passphrase" type="password" class="auth-input" autocomplete="current-password" required autofocus placeholder="Enter node access code">
+        <div class="pass-input-wrap">
+          <input id="auth-pass" name="passphrase" type="password" class="auth-input" autocomplete="current-password" required autofocus placeholder="Enter node access code">
+          <button type="button" id="auth-pass-toggle" class="pass-eye-btn" aria-label="Show passphrase">👁</button>
+        </div>
+        <p class="auth-hint">Lost your code? Check <code>~/station-node-control/data/passphrase.txt</code> on the node.</p>
         <p class="auth-error" id="auth-error" role="alert" hidden></p>
       </div>
       <div class="dialog-actions">
@@ -4230,6 +4482,137 @@
         </div>
         <div id="translator-output" class="translator-output" dir="ltr">Your translation will appear here.</div>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Block 13 Video Detail Deep-Dive Modal -->
+  <dialog id="b13-video-detail-dialog" class="modal-dialog modal-lg" closedby="any" aria-labelledby="b13-vd-title">
+    <div class="dialog-body">
+      <div class="vd-head">
+        <h2 id="b13-vd-title">Video Details</h2>
+        <button type="button" id="b13-vd-close" class="btn btn-ghost btn-sm" aria-label="Close video details">✕</button>
+      </div>
+      <div class="vd-player-wrap">
+        <video id="b13-vd-player" class="vd-player" controls playsinline preload="metadata"></video>
+        <div id="b13-vd-no-file" class="vd-no-file" hidden>Local MP4 is not stored on this phone node (metrics synced from Meta Insights).</div>
+      </div>
+      <div class="vd-metrics-bar">
+        <div id="b13-vd-metrics" class="vd-metrics"></div>
+        <button type="button" id="b13-vd-clone-btn" class="btn btn-primary btn-sm">🧬 Clone Winner (1→5)</button>
+      </div>
+      <div class="vd-tabs" role="tablist" aria-label="Video deep-dive tabs">
+        <button type="button" class="ws-tab active" role="tab" data-vd-tab="comments">Comments</button>
+        <button type="button" class="ws-tab" role="tab" data-vd-tab="objections">Objections</button>
+        <button type="button" class="ws-tab" role="tab" data-vd-tab="compare">Compare A vs B</button>
+      </div>
+      <div id="b13-vd-comments" class="vd-tab-panel"></div>
+      <div id="b13-vd-objections" class="vd-tab-panel" hidden></div>
+      <div id="b13-vd-compare" class="vd-tab-panel" hidden>
+        <div class="vd-compare-controls">
+          <label class="field-label" for="b13-vd-compare-select">Compare against Reel</label>
+          <select id="b13-vd-compare-select" class="field-input"></select>
+        </div>
+        <div id="b13-vd-compare-body" class="vd-compare-body"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Block 13 Add/Edit Page Modal -->
+  <dialog id="b13-page-modal" class="modal-dialog" closedby="any" aria-labelledby="b13-pm-title">
+    <form id="b13-pm-form">
+      <div class="dialog-body">
+        <h2 id="b13-pm-title">Add / Edit Profile Page</h2>
+        <div class="pm-grid">
+          <div>
+            <label class="field-label" for="b13-pm-key">Persona Key</label>
+            <input id="b13-pm-key" type="text" class="field-input" required placeholder="e.g. sofia">
+          </div>
+          <div>
+            <label class="field-label" for="b13-pm-name">Page Name</label>
+            <input id="b13-pm-name" type="text" class="field-input" required placeholder="e.g. Sofía Bienestar">
+          </div>
+          <div>
+            <label class="field-label" for="b13-pm-asset">Meta Page / Asset ID</label>
+            <input id="b13-pm-asset" type="text" class="field-input" placeholder="asset_id or handle">
+          </div>
+          <div>
+            <label class="field-label" for="b13-pm-mode">Automation Mode</label>
+            <select id="b13-pm-mode" class="field-input">
+              <option value="auto">Auto (24/7 Safe)</option>
+              <option value="approval">Approval Required</option>
+              <option value="paused">Paused</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="b13-pm-cap">Hourly Cap</label>
+            <input id="b13-pm-cap" type="number" min="1" max="50" class="field-input" value="6">
+          </div>
+          <div>
+            <label class="field-label" for="b13-pm-audience">Target Audience</label>
+            <input id="b13-pm-audience" type="text" class="field-input" placeholder="e.g. US Hispanic 40+">
+          </div>
+        </div>
+        <label class="field-label" for="b13-pm-bio">Bio Link (LinkTw.in / Store)</label>
+        <input id="b13-pm-bio" type="url" class="field-input" placeholder="https://linktw.in/...">
+        <label class="field-label" for="b13-pm-dm">Default DM CTA Link</label>
+        <input id="b13-pm-dm" type="url" class="field-input" placeholder="https://www.amazon.com/...">
+        <label class="field-label" for="b13-pm-voice">Persona Voice &amp; Compliance Rules</label>
+        <textarea id="b13-pm-voice" class="field-textarea" rows="3" placeholder="Warm, helpful Mexican-Spanish tone; never make medical claims..."></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="b13-pm-cancel" class="btn btn-sm">Cancel</button>
+        <button type="submit" id="b13-pm-save" class="btn btn-primary btn-sm">Save Profile</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Buyer CRM Timeline & Manual Reply Modal -->
+  <dialog id="buyer-crm-dialog" class="modal-dialog modal-lg" closedby="any" aria-labelledby="buyer-crm-title">
+    <div class="dialog-body">
+      <div class="vd-head">
+        <h2 id="buyer-crm-title">Buyer CRM</h2>
+        <button type="button" id="buyer-crm-close" class="btn btn-ghost btn-sm" aria-label="Close Buyer CRM">✕</button>
+      </div>
+      <div class="buyer-crm-top">
+        <div id="buyer-crm-meta" class="buyer-crm-meta"></div>
+        <div class="buyer-crm-actions">
+          <button type="button" id="buyer-crm-btn-vip" class="btn btn-sm">⭐ Mark VIP</button>
+          <button type="button" id="buyer-crm-btn-block" class="btn btn-sm btn-danger">⊘ Block</button>
+          <a id="buyer-crm-meta-link" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">Open in Meta Suite ↗</a>
+        </div>
+      </div>
+      <div id="buyer-crm-timeline" class="buyer-crm-timeline"></div>
+      <div class="buyer-crm-composer">
+        <label class="field-label" for="buyer-crm-manual-text">Manual Reply</label>
+        <textarea id="buyer-crm-manual-text" class="field-input" rows="2" placeholder="Type manual reply (works even when Pocket AI is offline)..."></textarea>
+        <div class="buyer-crm-composer-actions">
+          <button type="button" id="buyer-crm-btn-manual-send" class="btn btn-primary btn-sm">Save &amp; Mark Sent</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Block 7 Calendar Inline Edit Modal -->
+  <dialog id="b7-edit-modal" class="modal-dialog" closedby="any" aria-labelledby="b7-edit-title">
+    <div class="dialog-body">
+      <h2 id="b7-edit-title">Edit Scheduled Reel</h2>
+      <input type="hidden" id="b7-edit-id">
+      <label class="field-label" for="b7-edit-caption">Caption</label>
+      <textarea id="b7-edit-caption" class="field-textarea" rows="3" placeholder="Update #ad caption..."></textarea>
+      <label class="field-label" for="b7-edit-time">Scheduled Time</label>
+      <input id="b7-edit-time" type="datetime-local" class="field-input">
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="b7-edit-cancel" class="btn btn-sm">Cancel</button>
+      <button type="button" id="b7-edit-save" class="btn btn-primary btn-sm">Save Changes</button>
+    </div>
+  </dialog>
+
+  <!-- Global Cmd+K Quick Search Modal -->
+  <dialog id="cmd-k-dialog" class="modal-dialog cmd-k-dialog" closedby="any" aria-label="Quick search">
+    <div class="cmd-k-box">
+      <input type="search" id="cmd-k-input" class="field-input" placeholder="Jump to profile, video, buyer, or block... (Esc to close)" autofocus>
+      <div id="cmd-k-results" class="cmd-k-results"></div>
     </div>
   </dialog>
 

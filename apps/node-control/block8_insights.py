@@ -973,23 +973,45 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
     )
     funnel = compute_funnel_metrics(meta, b5, attribution_totals=attribution_shares.get("totals"))
 
-    # Top Reels performance from last_sync.json meta_content_rows (enriched with page_key & engagement %)
+    # Top Reels performance from last_sync.json meta_content_rows (enriched with page_key, engagement %, & pro-rated est clicks/rev)
     raw_rows = last_sync.get("meta_content_rows") or []
     total_meta_views = max(1, int(meta.get("views") or 0))
+    acc_by_pk = {str(a.get("page_key") or "").strip().lower(): a for a in per_account}
+    page_reel_views: dict[str, int] = {}
+    for r in raw_rows:
+        if not isinstance(r, dict):
+            continue
+        r_pk = _infer_page_key_from_name(r.get("page") or "Sofía Bienestar")
+        page_reel_views[r_pk] = page_reel_views.get(r_pk, 0) + max(0, int(r.get("views") or 0))
+
     top_reels: list[dict[str, Any]] = []
     for r in raw_rows:
         if not isinstance(r, dict):
             continue
         pg_name = r.get("page") or "Sofía Bienestar"
+        pk = _infer_page_key_from_name(pg_name)
         views_i = int(r.get("views") or 0)
         likes_i = int(r.get("likes") or 0)
         cmts_i = int(r.get("comments") or 0)
         shares_i = int(r.get("shares") or 0)
         saves_i = int(r.get("saves") or 0)
         eng_tot = likes_i + cmts_i + shares_i + saves_i
+
+        acc = acc_by_pk.get(pk) or {}
+        pg_views_denom = max(int(acc.get("views") or 0), page_reel_views.get(pk, 0))
+        pg_clicks = int(acc.get("linktwin_clicks") or 0) or int(acc.get("lens_clicks") or 0)
+        pg_sales = float(acc.get("sales_usd") or 0.0)
+        if views_i > 0 and pg_views_denom > 0:
+            pg_share = views_i / pg_views_denom
+            est_clicks = round(pg_clicks * pg_share, 1) if pg_clicks > 0 else 0.0
+            est_rev = round(pg_sales * pg_share, 2) if pg_sales > 0 else 0.0
+        else:
+            est_clicks = 0.0
+            est_rev = 0.0
+
         top_reels.append({
             "page": pg_name,
-            "page_key": _infer_page_key_from_name(pg_name),
+            "page_key": pk,
             "caption": (r.get("caption") or "")[:95],
             "published": r.get("published_label") or "",
             "views": views_i,
@@ -1002,12 +1024,41 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
             "shares": shares_i,
             "saves": saves_i,
             "engagement_rate_pct": round(100.0 * eng_tot / views_i, 2) if views_i > 0 else None,
+            "est_clicks": est_clicks,
+            "est_revenue_usd": est_rev,
+            "is_estimated": True,
         })
     top_reels.sort(key=lambda x: -x["views"])
-    top_reels = top_reels[:18]
+    top_reels = top_reels[:60]
 
     cfg = load_config()
     history = get_telemetry_history(12, db_path=db_path)
+    trend_points = [
+        {
+            "ts": float(h.get("ts") or 0.0),
+            "label": str(h.get("time") or ""),
+            "views": int(h.get("meta_views") or 0),
+            "clicks": int(h.get("lt_clicks") or 0),
+            "atc": int(h.get("lens_atc") or 0),
+            "orders": int(h.get("lens_orders") or 0),
+            "sales_usd": round(float(h.get("lens_sales_usd") or 0.0), 2),
+        }
+        for h in reversed(history)
+    ]
+
+    eff_clicks = int(funnel.get("lens_clicks") or 0) or int(funnel.get("linktwin_clicks") or 0)
+    tot_sales = float(funnel.get("sales_usd") or 0.0)
+    tot_views = int(funnel.get("views") or 0)
+    tot_orders = int(funnel.get("orders") or 0)
+    eff_reels = len(top_reels) if top_reels else int(ops.get("published_total") or 0)
+    unit_economics = {
+        "usd_per_click": round(tot_sales / eff_clicks, 2) if eff_clicks > 0 else 0.0,
+        "usd_per_1k_views": round(tot_sales / (tot_views / 1000.0), 2) if tot_views > 0 else 0.0,
+        "usd_per_reel": round(tot_sales / eff_reels, 2) if eff_reels > 0 else 0.0,
+        "aov_usd": round(tot_sales / tot_orders, 2) if tot_orders > 0 else 0.0,
+        "click_to_order_pct": round(100.0 * tot_orders / eff_clicks, 2) if eff_clicks > 0 else 0.0,
+    }
+
     humanized = build_block8_humanized(meta, funnel, ops, top_reels, cfg)
     res = {
         "ok": True,
@@ -1022,6 +1073,8 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         "attribution_shares": attribution_shares,
         "top_reels": top_reels,
         "history": history,
+        "trend_points": trend_points,
+        "unit_economics": unit_economics,
         "humanized": humanized,
     }
     if use_cache:

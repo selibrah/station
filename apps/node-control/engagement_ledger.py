@@ -269,6 +269,16 @@ def init_ledger_db(db_path: Path | None = None) -> sqlite3.Connection:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS buyer_flags (
+                    actor_norm TEXT NOT NULL,
+                    page_key TEXT NOT NULL,
+                    vip INTEGER NOT NULL DEFAULT 0,
+                    blocked INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY(actor_norm, page_key)
+                );
                 """
             )
             has_brave = conn.execute(
@@ -1137,9 +1147,9 @@ def operator_item_action(
     reason: str = "",
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Perform an operator override ('lock_never', 'unlock', 'mark_confirmed') on an item."""
+    """Perform an operator override ('lock_never', 'unlock', 'mark_confirmed', 'mark_sent', 'ignore_forever', 'skip') on an item."""
     act = (action or "").strip().lower()
-    if act not in ("lock_never", "unlock", "mark_confirmed"):
+    if act not in ("lock_never", "unlock", "mark_confirmed", "mark_sent", "ignore_forever", "skip"):
         return {"ok": False, "error": f"Unsupported action '{action}'"}
 
     now = time.time()
@@ -1166,6 +1176,18 @@ def operator_item_action(
                         """,
                         (new_status, locked_by, new_reason, now, int(item_id)),
                     )
+                elif act in ("ignore_forever", "skip"):
+                    new_status = "skipped"
+                    locked_by = "operator"
+                    new_reason = reason.strip() or "Ignored permanently by operator"
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET status = ?, locked_by = ?, reason = ?, updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (new_status, locked_by, new_reason, now, int(item_id)),
+                    )
                 elif act == "unlock":
                     new_status = "waiting"
                     locked_by = ""
@@ -1178,7 +1200,7 @@ def operator_item_action(
                         """,
                         (new_status, locked_by, new_reason, now, int(item_id)),
                     )
-                else:  # mark_confirmed
+                else:  # mark_confirmed / mark_sent
                     new_status = "replied"
                     locked_by = "operator"
                     new_reason = reason.strip() or "Confirmed delivered by operator"
@@ -1459,5 +1481,425 @@ def get_item_traces(item_id: int, db_path: Path | None = None) -> list[dict[str,
                 (int(item_id),),
             ).fetchall()
             return [_parse_attempt_row(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def _meta_inbox_url(asset_id: str) -> str:
+    aid = str(asset_id or "").strip()
+    if aid:
+        return f"https://business.facebook.com/latest/inbox/all?asset_id={aid}"
+    return "https://business.facebook.com/latest/inbox/all"
+
+
+def _load_buyer_flag_map(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT actor_norm, page_key, vip, blocked, note, updated_at FROM buyer_flags"
+    ).fetchall()
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in rows:
+        out[(str(r["actor_norm"]), str(r["page_key"]))] = {
+            "vip": bool(r["vip"]),
+            "blocked": bool(r["blocked"]),
+            "note": str(r["note"] or ""),
+            "updated_at": float(r["updated_at"] or 0.0),
+        }
+    return out
+
+
+def _resolve_flags_for_actor(
+    flag_map: dict[tuple[str, str], dict[str, Any]],
+    actor_norm: str,
+    page_key: str = "",
+) -> dict[str, Any]:
+    pk = (page_key or "").strip().lower()
+    specific = flag_map.get((actor_norm, pk)) if pk else None
+    global_f = flag_map.get((actor_norm, "all"))
+    if specific and global_f:
+        return {
+            "vip": bool(specific["vip"] or global_f["vip"]),
+            "blocked": bool(specific["blocked"] or global_f["blocked"]),
+            "note": specific["note"] or global_f["note"],
+        }
+    if specific:
+        return {"vip": specific["vip"], "blocked": specific["blocked"], "note": specific["note"]}
+    if global_f:
+        return {"vip": global_f["vip"], "blocked": global_f["blocked"], "note": global_f["note"]}
+    # Fallback: check any page flag for actor_norm
+    for (a_norm, _), val in flag_map.items():
+        if a_norm == actor_norm:
+            return {"vip": val["vip"], "blocked": val["blocked"], "note": val["note"]}
+    return {"vip": False, "blocked": False, "note": ""}
+
+
+def search_engagement(
+    q: str = "",
+    page_key: str = "all",
+    channel: str = "all",
+    status: str = "all",
+    post_title: str = "",
+    limit: int = 80,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Case-insensitive substring search over engagement_items with buyer CRM flags and Meta inbox links."""
+    q_clean = str(q or "").strip()
+    pk_filter = (page_key or "all").strip().lower() or "all"
+    ch_filter = (channel or "all").strip().lower() or "all"
+    st_filter = (status or "all").strip().lower() or "all"
+    pt_clean = str(post_title or "").strip()
+    lim = max(1, min(500, int(limit or 80)))
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if pk_filter != "all":
+        clauses.append("LOWER(page_key) = ?")
+        params.append(pk_filter)
+    if ch_filter != "all":
+        if ch_filter in ("dm", "direct_dm"):
+            clauses.append("channel IN ('direct_dm', 'dm')")
+        elif ch_filter == "comments":
+            clauses.append("channel IN ('public_comment', 'c2dm', 'comment')")
+        else:
+            clauses.append("channel = ?")
+            params.append(ch_filter)
+    if st_filter != "all":
+        if st_filter == "locked":
+            clauses.append("status IN ('unconfirmed_locked', 'locked_never', 'sending')")
+        elif st_filter == "failed":
+            clauses.append("status IN ('failed_before_send', 'failed')")
+        else:
+            clauses.append("status = ?")
+            params.append(st_filter)
+    if q_clean:
+        like_q = f"%{q_clean.lower()}%"
+        clauses.append(
+            "(LOWER(actor_name) LIKE ? OR LOWER(inbound_text) LIKE ? OR LOWER(outbound_text) LIKE ? OR LOWER(post_title) LIKE ?)"
+        )
+        params.extend([like_q, like_q, like_q, like_q])
+    if pt_clean:
+        clauses.append("LOWER(post_title) LIKE ?")
+        params.append(f"%{pt_clean.lower()}%")
+
+    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    page_assets = {
+        str(pg.get("page_key") or "").strip().lower(): str(pg.get("asset_id") or "").strip()
+        for pg in pages_registry.load_pages()
+    }
+
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            flag_map = _load_buyer_flag_map(conn)
+            rows = conn.execute(
+                f"SELECT * FROM engagement_items {where_sql} ORDER BY updated_ts DESC, id DESC LIMIT ?",
+                [*params, lim],
+            ).fetchall()
+            items: list[dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                pk_row = str(d.get("page_key") or "").strip().lower()
+                aid = str(d.get("asset_id") or page_assets.get(pk_row) or "").strip()
+                fl = _resolve_flags_for_actor(flag_map, str(d.get("actor_norm") or ""), pk_row)
+                d["vip"] = fl["vip"]
+                d["blocked"] = fl["blocked"]
+                d["buyer_note"] = fl["note"]
+                d["meta_inbox_url"] = _meta_inbox_url(aid)
+                items.append(d)
+            return {
+                "ok": True,
+                "q": q_clean,
+                "page_key": pk_filter,
+                "channel": ch_filter,
+                "status": st_filter,
+                "post_title": pt_clean,
+                "total": len(items),
+                "items": items,
+            }
+        finally:
+            conn.close()
+
+
+def get_buyer_timeline(
+    actor_name: str,
+    page_key: str = "",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return full cross-channel CRM timeline, anti-dup contacted_channels, flags, and commented videos."""
+    a_norm = normalize_actor(actor_name)
+    if not a_norm:
+        return {"ok": False, "error": "actor_name is required"}
+    pk_filter = (page_key or "").strip().lower()
+    if pk_filter == "all":
+        pk_filter = ""
+
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            flag_map = _load_buyer_flag_map(conn)
+            if pk_filter:
+                item_rows = conn.execute(
+                    "SELECT * FROM engagement_items WHERE actor_norm = ? AND LOWER(page_key) = ? ORDER BY updated_ts DESC, id DESC",
+                    (a_norm, pk_filter),
+                ).fetchall()
+            else:
+                item_rows = conn.execute(
+                    "SELECT * FROM engagement_items WHERE actor_norm = ? ORDER BY updated_ts DESC, id DESC",
+                    (a_norm,),
+                ).fetchall()
+            items = [dict(r) for r in item_rows]
+            item_ids = [int(it["id"]) for it in items]
+
+            attempts: list[dict[str, Any]] = []
+            if item_ids:
+                placeholders = ",".join("?" for _ in item_ids)
+                att_rows = conn.execute(
+                    f"SELECT * FROM engagement_attempts WHERE item_id IN ({placeholders}) ORDER BY created_at DESC LIMIT 200",
+                    item_ids,
+                ).fetchall()
+                attempts = [_parse_attempt_row(r) for r in att_rows]
+
+            contacted_channels = {"dm": False, "c2dm": False, "public_comment": False}
+            for it in items:
+                ch = str(it.get("channel") or "").lower()
+                st = str(it.get("status") or "").lower()
+                if st == "replied" or float(it.get("replied_ts") or 0) > 0:
+                    if ch in ("direct_dm", "dm"):
+                        contacted_channels["dm"] = True
+                    elif ch == "c2dm":
+                        contacted_channels["c2dm"] = True
+                    elif ch in ("public_comment", "comment"):
+                        contacted_channels["public_comment"] = True
+            for att in attempts:
+                ch = str(att.get("channel") or "").lower()
+                outc = str(att.get("outcome") or "").lower()
+                if outc in ("replied", "replied_confirmed", "sent"):
+                    if ch in ("direct_dm", "dm"):
+                        contacted_channels["dm"] = True
+                    elif ch == "c2dm":
+                        contacted_channels["c2dm"] = True
+                    elif ch in ("public_comment", "comment"):
+                        contacted_channels["public_comment"] = True
+
+            videos_commented: list[str] = []
+            seen_videos: set[str] = set()
+            for it in items:
+                pt = str(it.get("post_title") or "").strip()
+                if pt and pt not in seen_videos:
+                    seen_videos.add(pt)
+                    videos_commented.append(pt)
+
+            flags = _resolve_flags_for_actor(flag_map, a_norm, pk_filter or "all")
+            aid = ""
+            for it in items:
+                if str(it.get("asset_id") or "").strip():
+                    aid = str(it["asset_id"]).strip()
+                    break
+            if not aid and pk_filter:
+                aid = str(pages_registry.get_page(pk_filter).get("asset_id") or "").strip()
+
+            return {
+                "ok": True,
+                "actor_name": (items[0]["actor_name"] if items else str(actor_name)),
+                "actor_norm": a_norm,
+                "page_key": pk_filter or "all",
+                "items": items,
+                "attempts": attempts,
+                "contacted_channels": contacted_channels,
+                "flags": flags,
+                "videos_commented": videos_commented,
+                "meta_inbox_url": _meta_inbox_url(aid),
+            }
+        finally:
+            conn.close()
+
+
+def set_buyer_flag(
+    actor_name: str,
+    page_key: str = "all",
+    vip: bool | None = None,
+    blocked: bool | None = None,
+    note: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Set VIP / blocked / note CRM flags for a buyer actor."""
+    a_norm = normalize_actor(actor_name)
+    if not a_norm:
+        return {"ok": False, "error": "actor_name is required"}
+    pk = (page_key or "all").strip().lower() or "all"
+    now = time.time()
+
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                existing = conn.execute(
+                    "SELECT vip, blocked, note FROM buyer_flags WHERE actor_norm = ? AND page_key = ?",
+                    (a_norm, pk),
+                ).fetchone()
+                cur_vip = bool(existing["vip"]) if existing else False
+                cur_blk = bool(existing["blocked"]) if existing else False
+                cur_note = str(existing["note"] or "") if existing else ""
+
+                new_vip = cur_vip if vip is None else bool(vip)
+                new_blk = cur_blk if blocked is None else bool(blocked)
+                new_note = cur_note if note is None else str(note).strip()[:500]
+
+                conn.execute(
+                    """
+                    INSERT INTO buyer_flags (actor_norm, page_key, vip, blocked, note, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(actor_norm, page_key) DO UPDATE SET
+                        vip = excluded.vip,
+                        blocked = excluded.blocked,
+                        note = excluded.note,
+                        updated_at = excluded.updated_at
+                    """,
+                    (a_norm, pk, int(new_vip), int(new_blk), new_note, now),
+                )
+            return {
+                "ok": True,
+                "actor_name": str(actor_name).strip(),
+                "actor_norm": a_norm,
+                "page_key": pk,
+                "vip": new_vip,
+                "blocked": new_blk,
+                "note": new_note,
+                "updated_at": now,
+            }
+        finally:
+            conn.close()
+
+
+def bulk_operator_action(
+    item_ids: list[int],
+    action: str,
+    note: str = "",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Apply mark_sent, unlock, or ignore_forever across a list of engagement item IDs."""
+    act = (action or "").strip().lower()
+    action_map = {
+        "mark_sent": "mark_confirmed",
+        "mark_confirmed": "mark_confirmed",
+        "unlock": "unlock",
+        "ignore_forever": "ignore_forever",
+        "skip": "ignore_forever",
+        "lock_never": "lock_never",
+    }
+    mapped = action_map.get(act)
+    if not mapped:
+        return {"ok": False, "error": f"Unsupported bulk action '{action}'", "updated": 0, "errors": []}
+
+    updated = 0
+    errors: list[dict[str, Any]] = []
+    for raw_id in (item_ids or []):
+        try:
+            iid = int(raw_id)
+        except Exception:
+            errors.append({"item_id": raw_id, "error": "Invalid item_id"})
+            continue
+        res = operator_item_action(iid, mapped, reason=note, db_path=db_path)
+        if res.get("ok"):
+            updated += 1
+        else:
+            errors.append({"item_id": iid, "error": res.get("error") or "Update failed"})
+    return {"ok": True, "action": act, "updated": updated, "errors": errors}
+
+
+def record_manual_reply(
+    item_id: int,
+    reply_text: str,
+    mark_sent: bool = True,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Save an operator's manually typed reply text onto an engagement item (works even if Pocket AI is offline)."""
+    text = str(reply_text or "").strip()[:2000]
+    if not text:
+        return {"ok": False, "error": "reply_text is required"}
+    now = time.time()
+
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                row = conn.execute(
+                    "SELECT * FROM engagement_items WHERE id = ?",
+                    (int(item_id),),
+                ).fetchone()
+                if row is None:
+                    return {"ok": False, "error": f"Item {item_id} not found"}
+
+                if mark_sent:
+                    new_status = "replied"
+                    outcome = "replied"
+                    err_code = ""
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET outbound_text = ?,
+                            draft_text = ?,
+                            status = 'replied',
+                            locked_by = 'operator',
+                            reason = 'Manual dashboard reply',
+                            attempt_count = attempt_count + 1,
+                            last_attempt_ts = ?,
+                            replied_ts = ?,
+                            updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (text, text, now, now, now, int(item_id)),
+                    )
+                else:
+                    new_status = str(row["status"])
+                    outcome = "draft_saved"
+                    err_code = ""
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET outbound_text = ?,
+                            draft_text = ?,
+                            updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (text, text, now, int(item_id)),
+                    )
+
+                att_id = f"att_{int(now * 1000)}_{uuid.uuid4().hex[:8]}"
+                conn.execute(
+                    """
+                    INSERT INTO engagement_attempts(
+                        attempt_id, item_id, idem_key, page_key, asset_id,
+                        channel, actor_name, post_title, sweep_id, trigger,
+                        outcome, error_code, total_ms, steps_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'manual_dashboard', ?, ?, 0, ?, ?)
+                    """,
+                    (
+                        att_id,
+                        int(row["id"]),
+                        row["idem_key"],
+                        row["page_key"],
+                        row["asset_id"],
+                        row["channel"],
+                        row["actor_name"],
+                        row["post_title"],
+                        outcome,
+                        err_code,
+                        json.dumps(
+                            [{"step": "manual_reply", "status": "ok", "detail": text[:160]}],
+                            ensure_ascii=False,
+                        ),
+                        now,
+                    ),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM engagement_items WHERE id = ?",
+                    (int(item_id),),
+                ).fetchone()
+            return {
+                "ok": True,
+                "mark_sent": bool(mark_sent),
+                "status": new_status,
+                "item": dict(updated) if updated else {},
+            }
         finally:
             conn.close()

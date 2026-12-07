@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -24,7 +25,13 @@ import block4_comments
 import block5_links
 import block6_factory
 import block7_publisher
+import block8_insights
 import pages_registry
+
+try:
+    import engagement_ledger  # type: ignore[import-not-found]
+except ImportError:
+    engagement_ledger = None  # type: ignore[assignment]
 
 ACCENT_MAP: dict[str, str] = {
     "sofia": "sofia",
@@ -579,4 +586,481 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
             "total_pub_today": total_pub_today,
         },
         "profiles": profiles,
+    }
+
+
+_STOPWORDS = frozenset({
+    "para", "con", "los", "las", "una", "uno", "unos", "unas", "por", "que", "del",
+    "como", "pero", "este", "esta", "esto", "ese", "esa", "muy", "mas", "sin",
+    "the", "and", "for", "with", "this", "that", "from", "mp4", "reel", "video",
+    "sofia", "carlos", "lupita", "rootation", "ad",
+})
+
+_OBJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("precio/cuesta", re.compile(r"\b(precio|cuesta|cuanto|cuánto|vale|caro|barato|cost|price)\b", re.I)),
+    ("azúcar/sugar", re.compile(r"\b(az[uú]car|sugar|dulce|keto|carb|carbohidratos|glucosa|diab)\b", re.I)),
+    ("dónde/amazon/link", re.compile(r"\b(d[oó]nde|donde|amazon|link|enlace|compro|comprar|consigo|tienda|walmart|target)\b", re.I)),
+    ("funciona/sirve", re.compile(r"\b(funciona|sirve|bueno|buena|resultado|efectivo|ayuda|beneficio|como se toma|dosis)\b", re.I)),
+    ("envío/costco", re.compile(r"\b(env[ií]o|envian|shipping|costco|sam|sams|delivery|llega)\b", re.I)),
+)
+
+
+def _fold_text(text: str) -> str:
+    raw = unicodedata.normalize("NFKD", str(text or ""))
+    return "".join(ch for ch in raw if not unicodedata.combining(ch)).lower()
+
+
+def _tokenize_match(text: str) -> set[str]:
+    folded = _fold_text(text)
+    folded = re.sub(r"\.(mp4|mov|m4v|mkv)$", "", folded)
+    tokens = re.findall(r"[a-z0-9]{3,}", folded)
+    return {t for t in tokens if t not in _STOPWORDS}
+
+
+def _norm_key_str(text: str) -> str:
+    folded = _fold_text(text)
+    folded = re.sub(r"\.(mp4|mov|m4v|mkv)$", "", folded)
+    return re.sub(r"[^a-z0-9]+", " ", folded).strip()
+
+
+def _text_similarity_score(a: str, b: str) -> float:
+    na = _norm_key_str(a)
+    nb = _norm_key_str(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    if (len(na) >= 12 and na in nb) or (len(nb) >= 12 and nb in na):
+        return 0.85
+    ta = _tokenize_match(a)
+    tb = _tokenize_match(b)
+    if not ta or not tb:
+        return 0.0
+    inter = ta & tb
+    if not inter:
+        return 0.0
+    union = ta | tb
+    jaccard = len(inter) / len(union)
+    # Boost when at least 2 meaningful tokens overlap
+    if len(inter) >= 2:
+        return max(jaccard, 0.45 + 0.1 * min(4, len(inter)))
+    # Single distinct long token (>=6 chars) gives weak match
+    if any(len(t) >= 6 for t in inter):
+        return max(jaccard, 0.30)
+    return jaccard
+
+
+def _scan_playable_media_index() -> list[dict[str, Any]]:
+    """Index MP4/video files across block6_factory READY_DIR, ARCHIVE_DIR, and DOWNLOADS_DIR."""
+    folders: list[tuple[str, Path | None]] = [
+        ("ready", getattr(block6_factory, "READY_DIR", None)),
+        ("archive", getattr(block6_factory, "ARCHIVE_DIR", None)),
+        ("downloads", getattr(block6_factory, "DOWNLOADS_DIR", None)),
+    ]
+    found: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for folder_name, root in folders:
+        if not isinstance(root, Path) or not root.is_dir():
+            continue
+        try:
+            root_res = root.resolve()
+            entries = sorted(root.iterdir(), key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if name.startswith(".") or name.startswith("._") or name.endswith(".tmp"):
+                continue
+            if entry.suffix.lower() not in _VIDEO_EXTS:
+                continue
+            safe = _safe_existing_file(entry, root_res)
+            if safe is None or name in seen_names:
+                continue
+            seen_names.add(name)
+            found.append({
+                "name": name,
+                "folder": folder_name,
+                "path": safe,
+                "tokens": _tokenize_match(name),
+                "norm": _norm_key_str(name),
+            })
+    return found
+
+
+def _match_playable_file(
+    video: dict[str, Any],
+    media_index: list[dict[str, Any]],
+    pk: str,
+) -> dict[str, Any] | None:
+    fn = str(video.get("filename") or "").strip()
+    cap = str(video.get("caption") or "").strip()
+    if fn:
+        fn_low = fn.lower()
+        for m in media_index:
+            if m["name"].lower() == fn_low:
+                return m
+        fn_norm = _norm_key_str(fn)
+        if fn_norm:
+            for m in media_index:
+                if m["norm"] == fn_norm:
+                    return m
+    # Fallback: match by caption tokens against files belonging to this page_key (or general)
+    query_str = cap or fn
+    if not query_str:
+        return None
+    best: dict[str, Any] | None = None
+    best_score = 0.0
+    for m in media_index:
+        inferred = pages_registry.infer_page_key_from_filename(m["name"])
+        if inferred != pk and pk not in m["name"].lower():
+            continue
+        sc = _text_similarity_score(query_str, m["name"])
+        if sc > best_score:
+            best_score = sc
+            best = m
+    return best if best_score >= 0.40 else None
+
+
+def _count_objections(comments_list: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for cm in comments_list:
+        txt = _fold_text(str(cm.get("inbound_text") or ""))
+        if not txt:
+            continue
+        for label, pat in _OBJECTION_PATTERNS:
+            if pat.search(txt):
+                counts[label] = counts.get(label, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dict[str, Any]:
+    """Per-Profile Video-by-Video Deep-Dive uniting Meta Insights, Block 7 schedule/publishes, Block 6 MP4s, and Ledger comments."""
+    pk_req = (page_key or "sofia").strip().lower() or "sofia"
+    pg = pages_registry.get_page(pk_req, pages_file)
+    pk = str(pg.get("page_key") or pk_req).strip().lower()
+    page_name = str(pg.get("page_name") or pk)
+    asset_id = str(pg.get("asset_id") or "").strip()
+    page_name_low = page_name.strip().lower()
+
+    # a) Meta Reel performance rows from Block 8
+    try:
+        b8 = block8_insights.collect_block8_status()
+    except Exception:
+        b8 = {}
+    top_reels = b8.get("top_reels") if isinstance(b8.get("top_reels"), list) else []
+    per_acc = b8.get("per_account") if isinstance(b8.get("per_account"), list) else []
+    acc_row = next((a for a in per_acc if isinstance(a, dict) and str(a.get("page_key") or "").lower() == pk), {})
+    page_lens_clicks = int(acc_row.get("lens_clicks") or 0)
+    page_sales_usd = float(acc_row.get("sales_usd") or 0.0)
+
+    videos: list[dict[str, Any]] = []
+    for r in top_reels:
+        if not isinstance(r, dict):
+            continue
+        r_pk = str(r.get("page_key") or "").strip().lower()
+        r_pg_low = str(r.get("page") or "").strip().lower()
+        if r_pk != pk and r_pg_low != page_name_low:
+            continue
+        videos.append({
+            "video_id": str(r.get("video_id") or r.get("id") or ""),
+            "page_key": pk,
+            "caption": str(r.get("caption") or "").strip(),
+            "filename": str(r.get("filename") or "").strip(),
+            "published": str(r.get("published") or "").strip(),
+            "status": str(r.get("status") or "published"),
+            "source": "meta_insights",
+            "views": int(r.get("views") or 0),
+            "viewers": int(r.get("viewers") or 0),
+            "hold_3s_pct": r.get("hold_3s_pct"),
+            "avg_watch_sec": r.get("avg_watch_sec"),
+            "likes": int(r.get("likes") or 0),
+            "comments": int(r.get("comments") or 0),
+            "shares": int(r.get("shares") or 0),
+            "saves": int(r.get("saves") or 0),
+            "engagement_rate_pct": r.get("engagement_rate_pct"),
+            "est_clicks": r.get("est_clicks"),
+            "est_revenue_usd": r.get("est_revenue_usd"),
+            "scheduled_human": "",
+            "scheduled_ts": None,
+            "error": "",
+            "playable_file": "",
+            "playable_folder": "",
+            "video_url": "",
+            "thumb_url": "",
+        })
+
+    # b) Merge published_reels and Block 7 schedule items for this page_key
+    def _find_matching_video(caption: str, filename: str) -> dict[str, Any] | None:
+        best_v: dict[str, Any] | None = None
+        best_sc = 0.0
+        for v in videos:
+            if filename and v.get("filename") and str(v["filename"]).lower() == filename.lower():
+                return v
+            sc = max(
+                _text_similarity_score(caption, v.get("caption") or ""),
+                _text_similarity_score(filename, v.get("caption") or ""),
+                _text_similarity_score(caption, v.get("filename") or ""),
+                _text_similarity_score(filename, v.get("filename") or ""),
+            )
+            if sc > best_sc:
+                best_sc = sc
+                best_v = v
+        return best_v if best_sc >= 0.45 else None
+
+    for row in _load_published_rows():
+        row_aid = str(row.get("asset_id") or "").strip()
+        row_pname = str(row.get("page_name") or "").strip().lower()
+        row_fn = str(row.get("filename") or "").strip()
+        row_cap = str(row.get("caption") or "").strip()
+        inferred_pk = pages_registry.infer_page_key_from_filename(row_fn) if row_fn else ""
+        if not (
+            (asset_id and row_aid == asset_id)
+            or (row_pname and row_pname == page_name_low)
+            or (inferred_pk == pk)
+        ):
+            continue
+        match = _find_matching_video(row_cap, row_fn)
+        if match is not None:
+            if not match["filename"] and row_fn:
+                match["filename"] = row_fn
+            if not match["caption"] and row_cap:
+                match["caption"] = row_cap
+            if not match["published"] and row.get("time"):
+                match["published"] = str(row["time"])
+        else:
+            videos.append({
+                "video_id": "",
+                "page_key": pk,
+                "caption": row_cap or row_fn,
+                "filename": row_fn,
+                "published": str(row.get("time") or ""),
+                "status": "published" if row.get("mode") == "publish_now" else str(row.get("mode") or "draft"),
+                "source": "published_reels",
+                "views": 0,
+                "viewers": 0,
+                "hold_3s_pct": None,
+                "avg_watch_sec": None,
+                "likes": 0,
+                "comments": 0,
+                "shares": 0,
+                "saves": 0,
+                "engagement_rate_pct": None,
+                "est_clicks": 0,
+                "est_revenue_usd": 0.0,
+                "scheduled_human": "",
+                "scheduled_ts": None,
+                "error": "",
+                "playable_file": "",
+                "playable_folder": "",
+                "video_url": "",
+                "thumb_url": "",
+            })
+
+    try:
+        schedule_items = block7_publisher.load_schedule()
+    except Exception:
+        schedule_items = []
+    for it in schedule_items:
+        if not isinstance(it, dict):
+            continue
+        it_fn = str(it.get("filename") or "").strip()
+        it_pk = str(it.get("page_key") or "").strip().lower() or (
+            pages_registry.infer_page_key_from_filename(it_fn) if it_fn else ""
+        )
+        if it_pk != pk:
+            continue
+        it_cap = str(it.get("caption") or "").strip()
+        it_status = str(it.get("status") or "scheduled").strip().lower()
+        match = _find_matching_video(it_cap, it_fn)
+        if match is not None:
+            if not match["filename"] and it_fn:
+                match["filename"] = it_fn
+            if it_status in ("scheduled", "failed", "publishing"):
+                match["status"] = it_status
+            if it.get("scheduled_human"):
+                match["scheduled_human"] = str(it.get("scheduled_human") or "")
+            if it.get("scheduled_ts") is not None:
+                match["scheduled_ts"] = it.get("scheduled_ts")
+            if it.get("error"):
+                match["error"] = str(it.get("error") or "")
+        else:
+            videos.append({
+                "video_id": str(it.get("id") or ""),
+                "page_key": pk,
+                "caption": it_cap or it_fn,
+                "filename": it_fn,
+                "published": str(it.get("scheduled_human") or ""),
+                "status": it_status,
+                "source": "block7_schedule",
+                "views": 0,
+                "viewers": 0,
+                "hold_3s_pct": None,
+                "avg_watch_sec": None,
+                "likes": 0,
+                "comments": 0,
+                "shares": 0,
+                "saves": 0,
+                "engagement_rate_pct": None,
+                "est_clicks": 0,
+                "est_revenue_usd": 0.0,
+                "scheduled_human": str(it.get("scheduled_human") or ""),
+                "scheduled_ts": it.get("scheduled_ts"),
+                "error": str(it.get("error") or ""),
+                "playable_file": "",
+                "playable_folder": "",
+                "video_url": "",
+                "thumb_url": "",
+            })
+
+    # c) Playable MP4 file matching via block6_factory directories
+    media_index = _scan_playable_media_index()
+    for v in videos:
+        hit = _match_playable_file(v, media_index, pk)
+        if hit is not None:
+            v["playable_file"] = hit["name"]
+            v["playable_folder"] = hit["folder"]
+            v["video_url"] = f"/api/v1/block6/video?file={quote(hit['name'])}&folder=auto"
+            if hit["folder"] == "ready":
+                v["thumb_url"] = f"/api/v1/block6/thumb?file={quote(hit['name'])}"
+
+    # d) Per-video comments & replies from engagement_ledger.db
+    comment_rows: list[dict[str, Any]] = []
+    dm_count = 0
+    init_db_fn = getattr(engagement_ledger, "init_ledger_db", None) if engagement_ledger is not None else None
+    if callable(init_db_fn):
+        try:
+            conn = init_db_fn()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT id, actor_name, channel, status, inbound_text, outbound_text,
+                           post_title, first_seen_ts, updated_ts, score, tier
+                    FROM engagement_items
+                    WHERE LOWER(page_key) = ? OR (? != '' AND asset_id = ?)
+                    ORDER BY updated_ts DESC, id DESC
+                    """,
+                    (pk, asset_id, asset_id),
+                ).fetchall()
+            finally:
+                conn.close()
+            for r in rows:
+                ch = str(r["channel"] or "").strip().lower()
+                if ch in ("direct_dm", "dm"):
+                    dm_count += 1
+                    continue
+                if ch in ("public_comment", "c2dm", "comment"):
+                    comment_rows.append({
+                        "id": int(r["id"]),
+                        "actor_name": str(r["actor_name"] or ""),
+                        "channel": ch,
+                        "status": str(r["status"] or ""),
+                        "inbound_text": str(r["inbound_text"] or ""),
+                        "outbound_text": str(r["outbound_text"] or ""),
+                        "post_title": str(r["post_title"] or ""),
+                        "created_at": float(r["first_seen_ts"] or r["updated_ts"] or 0.0),
+                        "score": int(r["score"] or 0),
+                        "tier": str(r["tier"] or ""),
+                    })
+        except Exception:
+            pass
+
+    for v in videos:
+        v["_matched_comments"] = []
+
+    unmatched_comments: list[dict[str, Any]] = []
+    for cm in comment_rows:
+        pt = str(cm.get("post_title") or "").strip()
+        best_idx = -1
+        best_sc = 0.0
+        if pt and videos:
+            for idx, v in enumerate(videos):
+                sc = max(
+                    _text_similarity_score(pt, v.get("caption") or ""),
+                    _text_similarity_score(pt, v.get("filename") or ""),
+                )
+                if sc > best_sc:
+                    best_sc = sc
+                    best_idx = idx
+        if best_idx >= 0 and best_sc >= 0.30:
+            videos[best_idx]["_matched_comments"].append(cm)
+        else:
+            unmatched_comments.append(cm)
+
+    # Apportion clicks & revenue if Meta row didn't supply them directly, and compute views_vs_avg + comment rollups
+    total_views = sum(int(v.get("views") or 0) for v in videos)
+    avg_views = round(total_views / len(videos), 1) if videos and total_views > 0 else 0.0
+
+    for v in videos:
+        matched = v.pop("_matched_comments", [])
+        v["ledger_comments_count"] = len(matched)
+        v["comments_replied"] = sum(1 for c in matched if c["status"] == "replied")
+        v["comments_waiting"] = sum(1 for c in matched if c["status"] == "waiting")
+        v["comments_locked"] = sum(
+            1 for c in matched if c["status"] in ("unconfirmed_locked", "locked_never", "sending")
+        )
+        v["comments_failed"] = sum(1 for c in matched if c["status"] == "failed_before_send")
+        v["comments_list"] = [
+            {
+                "id": c["id"],
+                "actor_name": c["actor_name"],
+                "channel": c["channel"],
+                "status": c["status"],
+                "inbound_text": c["inbound_text"],
+                "outbound_text": c["outbound_text"],
+                "created_at": c["created_at"],
+                "score": c["score"],
+                "tier": c["tier"],
+            }
+            for c in matched[:50]
+        ]
+        v["top_objections"] = _count_objections(matched)
+
+        v_views = int(v.get("views") or 0)
+        v["views_vs_avg"] = round(v_views / avg_views, 2) if (v_views > 0 and avg_views > 0) else 0.0
+
+        if v.get("est_clicks") is None:
+            v["est_clicks"] = (
+                int(round(page_lens_clicks * (v_views / total_views)))
+                if (total_views > 0 and page_lens_clicks > 0 and v_views > 0)
+                else 0
+            )
+        else:
+            v["est_clicks"] = int(v["est_clicks"] or 0)
+
+        if v.get("est_revenue_usd") is None:
+            v["est_revenue_usd"] = (
+                round(page_sales_usd * (v_views / total_views), 2)
+                if (total_views > 0 and page_sales_usd > 0 and v_views > 0)
+                else 0.0
+            )
+        else:
+            v["est_revenue_usd"] = round(float(v["est_revenue_usd"] or 0.0), 2)
+
+    replied_count = sum(1 for c in comment_rows if c["status"] == "replied")
+    waiting_count = sum(1 for c in comment_rows if c["status"] == "waiting")
+    locked_count = sum(
+        1 for c in comment_rows if c["status"] in ("unconfirmed_locked", "locked_never", "sending")
+    )
+
+    est_clicks_sum = sum(int(v.get("est_clicks") or 0) for v in videos)
+    est_rev_sum = round(sum(float(v.get("est_revenue_usd") or 0.0) for v in videos), 2)
+    summary = {
+        "total_videos": len(videos),
+        "total_views": total_views,
+        "avg_views_per_video": avg_views,
+        "total_comments_meta": sum(int(v.get("comments") or 0) for v in videos),
+        "total_comments_ledger": len(comment_rows),
+        "dm_count": dm_count,
+        "replied_count": replied_count,
+        "waiting_count": waiting_count,
+        "locked_count": locked_count,
+        "est_clicks": est_clicks_sum if est_clicks_sum > 0 else page_lens_clicks,
+        "est_revenue_usd": est_rev_sum if est_rev_sum > 0 else round(page_sales_usd, 2),
+    }
+    return {
+        "ok": True,
+        "page": pg,
+        "summary": summary,
+        "videos": videos,
+        "unmatched_comments": unmatched_comments,
     }

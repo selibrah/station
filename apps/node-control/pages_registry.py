@@ -450,10 +450,18 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
         # Auto-enable Lupita / new page if owner just pasted a valid asset_id!
         if aid and len(aid) >= 8 and "enabled" not in updates:
             target["enabled"] = True
+    if "page_id" in updates:
+        target["page_id"] = re.sub(r"[^0-9]", "", str(updates["page_id"] or ""))[:24]
     if "bio_link" in updates and str(updates["bio_link"]).strip():
         target["bio_link"] = str(updates["bio_link"]).strip()[:140]
     if "dm_link" in updates and str(updates["dm_link"]).strip():
         target["dm_link"] = str(updates["dm_link"]).strip()[:140]
+    if "voice_style" in updates and updates["voice_style"] is not None:
+        target["voice_style"] = str(updates["voice_style"]).strip()[:240]
+    if "audience" in updates and updates["audience"] is not None:
+        target["audience"] = str(updates["audience"]).strip()[:240]
+    if "language" in updates and str(updates["language"]).strip():
+        target["language"] = str(updates["language"]).strip()[:20]
     if "dm_paused" in updates and updates["dm_paused"] is not None:
         target["dm_paused"] = bool(updates["dm_paused"])
     if "comments_paused" in updates and updates["comments_paused"] is not None:
@@ -502,6 +510,69 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
 
     save_pages(pages, pages_file)
     return {"ok": True, "page": copy.deepcopy(target), "pages": pages}
+
+
+def update_page_fields(page_key: str, updates: dict[str, Any], pages_file: Path | None = None) -> dict[str, Any]:
+    """Alias for update_page supporting all editable page profile & quota fields."""
+    return update_page(page_key, updates, pages_file=pages_file)
+
+
+def create_page(payload: dict[str, Any], pages_file: Path | None = None) -> dict[str, Any]:
+    """Validate and create a new managed Facebook Page entry in pages_registry."""
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "Invalid payload"}
+    raw_name = str(payload.get("page_name") or "").strip()[:60]
+    raw_key = str(payload.get("page_key") or "").strip() or raw_name
+    pk = re.sub(r"[^a-z0-9_]+", "_", raw_key.lower()).strip("_")[:24]
+    if not pk or not re.fullmatch(r"[a-z0-9_]{1,24}", pk):
+        return {"ok": False, "error": "page_key is required (lowercase a-z, 0-9, _)"}
+    if not raw_name:
+        return {"ok": False, "error": "page_name is required"}
+
+    pages = load_pages(pages_file)
+    if any(str(pg.get("page_key") or "").strip().lower() == pk for pg in pages):
+        return {"ok": False, "error": f"Page '{pk}' already exists"}
+
+    asset_id = re.sub(r"[^0-9]", "", str(payload.get("asset_id") or ""))[:24]
+    page_id = re.sub(r"[^0-9]", "", str(payload.get("page_id") or ""))[:24]
+    bio_link = str(payload.get("bio_link") or "").strip()[:140]
+    dm_link = str(payload.get("dm_link") or "").strip()[:140] or bio_link
+    voice_style = str(payload.get("voice_style") or "").strip()[:240]
+    audience = str(payload.get("audience") or "").strip()[:240]
+    mode = str(payload.get("mode") or "exploit").strip()
+    if mode not in ("exploit", "crazy_lab"):
+        mode = "exploit"
+    try:
+        daily_reel_cap = max(1, min(6, int(payload.get("daily_reel_cap") or 2)))
+    except Exception:
+        daily_reel_cap = 2
+    enabled = bool(payload.get("enabled", True))
+    now = time.time()
+
+    new_pg: dict[str, Any] = {
+        "page_key": pk,
+        "page_name": raw_name,
+        "asset_id": asset_id,
+        "page_id": page_id,
+        "bio_link": bio_link,
+        "dm_link": dm_link,
+        "dm_paused": bool(payload.get("dm_paused", False)),
+        "comments_paused": bool(payload.get("comments_paused", False)),
+        "language": str(payload.get("language") or "es-US").strip()[:20] or "es-US",
+        "audience": audience,
+        "mode": mode,
+        "enabled": enabled,
+        "persona_asset": str(payload.get("persona_asset") or "").strip()[:80],
+        "voice_style": voice_style,
+        "daily_reel_cap": daily_reel_cap,
+        "limits_v28_migrated": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+    _backfill_page_v28(new_pg)
+    pages.append(new_pg)
+    save_pages(pages, pages_file)
+    return {"ok": True, "page": copy.deepcopy(new_pg), "pages": pages}
 
 
 def set_page_block_pause(

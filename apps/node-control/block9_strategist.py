@@ -377,21 +377,26 @@ def parse_ab_brief_output(raw: str, *, page_key: str = "sofia") -> dict[str, str
     def grab(tag: str) -> str:
         m = re.search(rf"{tag}\s*:\s*(.+?)(?=\n\s*[A-Z_]+\s*:|\Z)", txt, re.I | re.S)
         return block2_ai.sanitize_plain_text(m.group(1)) if m else ""
-    pg = pages_registry.get_page(page_key or "sofia")
+    pg = pages_registry.get_page(page_key or "sofia") or {}
+    pk = str(pg.get("page_key") or page_key or "sofia").strip().lower()
+    pg_name = str(pg.get("page_name") or pk.title())
     return {
-        "title": grab("TITLE") or f"Next {pg['page_name']} A/B Hook Test",
+        "title": grab("TITLE") or f"Next {pg_name} A/B Hook Test",
         "hypothesis": grab("HYPOTHESIS"),
         "isolated_variable": grab("VARIABLE"),
         "arm_a_hook": grab("ARM_A"),
         "arm_b_hook": grab("ARM_B"),
-        "visual_prompt": grab("VISUAL") or _default_visual_for_page(pg["page_key"]),
+        "visual_prompt": grab("VISUAL") or _default_visual_for_page(pk),
     }
 
 
 def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = None) -> dict[str, Any]:
     """Use $0 Pocket Station AI grounded in WINNING/BLACKLISTED genes + live funnel + Clientele DNA to design the next A/B test."""
-    pg = pages_registry.get_page(page_key or "sofia")
-    pk = str(pg.get("page_key") or "sofia").strip().lower()
+    pg = pages_registry.get_page(page_key or "sofia") or {}
+    pk = str(pg.get("page_key") or page_key or "sofia").strip().lower()
+    pg_name = str(pg.get("page_name") or pk.title())
+    pg_audience = str(pg.get("audience") or "US Latino wellness buyers")
+    pg_voice = str(pg.get("voice_style") or "warm authentic US Spanish")
     b8 = block8_insights.collect_block8_status()
     funnel = b8["funnel"]
     bneck = diagnose_bottleneck(funnel)
@@ -415,7 +420,7 @@ def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = No
     )
 
     prompt = (
-        f"You are Rootation's Chief Growth Strategist for {pg['page_name']} ({pg['audience']} — {pg['voice_style']}, selling sugar-free Berberine + Ceylon Cinnamon gummies on Amazon EE. UU., 150% Bio commission).\n"
+        f"You are Rootation's Chief Growth Strategist for {pg_name} ({pg_audience} — {pg_voice}, selling sugar-free Berberine + Ceylon Cinnamon gummies on Amazon EE. UU., 150% Bio commission).\n"
         f"LIVE FUNNEL: {funnel['views']:,} views, {funnel.get('hold_3s_pct')}% 3s hold, {funnel.get('us_pct')}% US clicks, {funnel['atc']} ATC, {funnel['orders']} orders (${funnel['sales_usd']:.2f}).\n"
         f"TIGHTEST BOTTLENECK: {bneck['label']} — {bneck['action']}\n"
         f"TOP REAL CLIENTELE DNA OBJECTION: {top_obj}\n"
@@ -457,7 +462,7 @@ def generate_ai_growth_brief(*, page_key: str = "", brief_file: Path | None = No
     brief = {
         "ok": True,
         "page_key": pk,
-        "page_name": pg["page_name"],
+        "page_name": pg_name,
         "generated_at": time.time(),
         "generated_at_human": time.strftime("%m-%d %H:%M", time.localtime()),
         "latency_ms": int(data.get("latency_ms") or round((time.monotonic() - t0) * 1000)),
@@ -930,9 +935,9 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
 
     usage = get_autopilot_today_usage()
     ledger = block2_ai.inspect_flow_ledger()
-    pg = _next_autopilot_page(page_key=page_key)
+    pg = _next_autopilot_page(page_key=page_key) or {}
     pk = str(pg.get("page_key") or "sofia").strip().lower()
-    pg_name = str(pg.get("page_name") or "Sofía Bienestar")
+    pg_name = str(pg.get("page_name") or pk.title())
     pg_limits = _get_effective_page_limits(pk)
 
     if not dry_run:
@@ -1363,14 +1368,18 @@ def generate_crazy_lab_brief(
     lab_brief_file: Path | None = None,
 ) -> dict[str, Any]:
     """Generate a wild, pattern-interrupting Creative Sandbox Reel brief for Doña Lupita Sin Filtro ($0 Pocket AI)."""
-    pg = pages_registry.get_page(page_key or "lupita")
+    pg = pages_registry.get_page(page_key or "lupita") or {}
+    pk = str(pg.get("page_key") or page_key or "lupita").strip().lower()
+    pg_name = str(pg.get("page_name") or pk.title())
+    pg_voice = str(pg.get("voice_style") or "warm authentic US Spanish")
+    pg_persona = str(pg.get("persona_asset") or pg.get("reference_photo") or "")
     fmt_pick = next((a for a in CRAZY_LAB_ARCHETYPES if a["id"] == wild_format), None)
     if not fmt_pick:
         fmt_pick = CRAZY_LAB_ARCHETYPES[int(time.time() // 60) % len(CRAZY_LAB_ARCHETYPES)]
 
     idea_line = f"OWNER CUSTOM WILD IDEA TO INCORPORATE: {custom_idea.strip()[:220]}\n" if (custom_idea or "").strip() else ""
     prompt = (
-        f"You are the Crazy Creative Director for '{pg['page_name']}' ({pg['voice_style']}).\n"
+        f"You are the Crazy Creative Director for '{pg_name}' ({pg_voice}).\n"
         "This is our WILD VIRAL LAB PAGE on US Hispanic Facebook Reels — we test hilarious, unforgettable, zero-filter 8-second micro-scenarios!\n"
         f"SELECTED WILD ARCHETYPE: {fmt_pick['label']} — {fmt_pick['vibe']}\n"
         f"{idea_line}\n"
@@ -1412,9 +1421,9 @@ def generate_crazy_lab_brief(
     lint = block2_ai.lint_flow_prompt(spoken_line=out["hook"], visual_prompt=out["visual"], role="hook")
     brief = {
         "ok": True,
-        "page_key": pg["page_key"],
-        "page_name": pg["page_name"],
-        "persona_asset": pg["persona_asset"],
+        "page_key": pk,
+        "page_name": pg_name,
+        "persona_asset": pg_persona,
         "archetype_id": fmt_pick["id"],
         "archetype_label": fmt_pick["label"],
         "title": out["title"] or f"Lupita Lab: {fmt_pick['label']}",
@@ -1693,7 +1702,9 @@ def _fallback_clone_hooks(pk: str, pg_name: str, win_genes: list[dict[str, Any]]
 def build_winner_clones(page_key: str = "sofia", count: int = 3) -> dict[str, Any]:
     """Build 1..5 pre-flight-linted Spanish A/B hook clone briefs from Block 8 winners, winning genes & graduated Lab hooks."""
     pk = (page_key or "sofia").strip().lower()
-    pg = pages_registry.get_page(pk)
+    pg = pages_registry.get_page(pk) or {}
+    pg_name = str(pg.get("page_name") or pk.title())
+    pg_voice = str(pg.get("voice_style") or "warm authentic US Spanish")
     n = max(1, min(5, int(count or 3)))
 
     b8 = block8_insights.collect_block8_status()
@@ -1716,7 +1727,7 @@ def build_winner_clones(page_key: str = "sofia", count: int = 3) -> dict[str, An
         reels_txt = "; ".join(f"{r.get('caption', '')[:60]} (hold={r.get('hold_3s_pct')}%, eng={r.get('engagement_rate_pct')}%)" for r in winners[:3]) or "Top Rootation Reels"
         grad_txt = "; ".join(f"{e.get('arm_a_hook', '')[:60]}" for e in graduated[:2]) or "none"
         prompt = (
-            f"Create {n} fresh US Spanish 8s Reel hook clones for {pg['page_name']} ({pg['voice_style']}).\n"
+            f"Create {n} fresh US Spanish 8s Reel hook clones for {pg_name} ({pg_voice}).\n"
             f"TOP WINNERS: {reels_txt}\nWINNING GENES: {wins_txt}\nGRADUATED LAB HOOKS: {grad_txt}\n"
             "STRICT RULES: Each hook 12-16 words MAX, anchor Costco/Walmart/Amazon EE. UU., ZERO medical words (no medicina/cura/diabetes/insulina).\n"
             f"Output {n} lines strictly as: CLONE_1: <title> | <hook>\n...\nCLONE_{n}: <title> | <hook>"
@@ -1740,7 +1751,7 @@ def build_winner_clones(page_key: str = "sofia", count: int = 3) -> dict[str, An
                     if lint.get("ok"):
                         clones.append({
                             "clone_id": f"CLN-{pk.upper()}-{len(clones) + 1}",
-                            "title": c_title or f"{pg['page_name']} Winner Clone #{len(clones) + 1}",
+                            "title": c_title or f"{pg_name} Winner Clone #{len(clones) + 1}",
                             "source_winner": (winners[0].get("caption") if winners else "AI Winner Clone")[:100],
                             "arm_a_hook": c_hook,
                             "visual_prompt": visual,
@@ -1753,7 +1764,7 @@ def build_winner_clones(page_key: str = "sofia", count: int = 3) -> dict[str, An
         pass
 
     if len(clones) < n:
-        fb = _fallback_clone_hooks(pk, pg["page_name"], win_genes, winners, n)
+        fb = _fallback_clone_hooks(pk, pg_name, win_genes, winners, n)
         for item in fb:
             if len(clones) >= n:
                 break
@@ -1763,7 +1774,7 @@ def build_winner_clones(page_key: str = "sofia", count: int = 3) -> dict[str, An
     payload = {
         "ok": True,
         "page_key": pk,
-        "page_name": pg["page_name"],
+        "page_name": pg_name,
         "count": len(clones),
         "created_at": time.time(),
         "created_at_human": time.strftime("%m-%d %H:%M", time.localtime()),

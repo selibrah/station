@@ -448,16 +448,110 @@ def list_ready_reels() -> list[dict[str, Any]]:
 
 def resolve_safe_media_path(filename: str, folder: str = "ready") -> Path | None:
     """Strictly validate filename against allowed phone media directories (zero path traversal)."""
-    clean = Path(filename or "").name
-    if not clean or clean != filename or _is_hidden_or_appledouble(clean):
+    raw_name = str(filename or "")
+    if not raw_name or ".." in raw_name or "/" in raw_name or "\\" in raw_name:
         return None
-    base = READY_DIR if folder == "ready" else (GENERATED_DIR if folder == "generated" else (ASSETS_DIR if folder == "assets" else DOWNLOADS_DIR))
-    cand = (base / clean).resolve()
+    clean = Path(raw_name).name
+    if not clean or clean != raw_name or _is_hidden_or_appledouble(clean):
+        return None
+    folder_map = {
+        "ready": READY_DIR,
+        "archive": ARCHIVE_DIR,
+        "downloads": DOWNLOADS_DIR,
+        "generated": GENERATED_DIR,
+        "assets": ASSETS_DIR,
+    }
+    f_key = str(folder or "ready").strip().lower()
+    if f_key == "auto":
+        roots = (READY_DIR, ARCHIVE_DIR, DOWNLOADS_DIR, GENERATED_DIR, ASSETS_DIR)
+    elif f_key in folder_map:
+        roots = (folder_map[f_key],)
+    else:
+        roots = (DOWNLOADS_DIR,)
+    for base in roots:
+        try:
+            base_res = base.resolve()
+            cand = (base / clean).resolve()
+            cand.relative_to(base_res)
+        except (ValueError, OSError):
+            continue
+        if cand.exists() and cand.is_file():
+            return cand
+    return None
+
+
+def save_uploaded_video(filename: str, raw_bytes: bytes, target: str = "downloads") -> dict[str, Any]:
+    """Validate, sanitize, and atomically write an uploaded MP4/MOV/WEBM (<= 150 MB)."""
+    if not raw_bytes:
+        return {"ok": False, "error": "Empty upload"}
+    max_bytes = 150 * 1024 * 1024
+    if len(raw_bytes) > max_bytes:
+        return {"ok": False, "error": f"File too large ({round(len(raw_bytes) / (1024 * 1024), 1)} MB > 150 MB limit)"}
+
+    base_name = Path(str(filename or "").replace("\\", "/")).name
+    ext = Path(base_name).suffix.lower()
+    if ext not in (".mp4", ".mov", ".webm"):
+        return {"ok": False, "error": f"Unsupported format '{ext or '(none)'}'; allowed: .mp4, .mov, .webm"}
+
+    safe_stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", Path(base_name).stem).strip("._-")
+    if not safe_stem:
+        safe_stem = f"upload_{int(time.time())}"
+    safe_name = f"{safe_stem}{ext}"
+
+    tgt = "ready" if str(target or "").strip().lower() == "ready" else "downloads"
+    dest_dir = READY_DIR if tgt == "ready" else DOWNLOADS_DIR
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = (dest_dir / safe_name).resolve()
     try:
-        cand.relative_to(base.resolve())
+        dest_path.relative_to(dest_dir.resolve())
     except ValueError:
-        return None
-    return cand if cand.exists() and cand.is_file() else None
+        return {"ok": False, "error": "Invalid target path"}
+
+    tmp_path = dest_dir / f".{safe_name}.{os.getpid()}.{int(time.time() * 1000)}.tmp"
+    try:
+        tmp_path.write_bytes(raw_bytes)
+        tmp_path.replace(dest_path)
+    except Exception as e:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {"ok": False, "error": f"Write failed: {e}"}
+
+    invalidate_block6_cache()
+    size_mb = round(len(raw_bytes) / (1024 * 1024), 2)
+    return {
+        "ok": True,
+        "filename": safe_name,
+        "folder": tgt,
+        "size_mb": size_mb,
+        "path": str(dest_path),
+    }
+
+
+def preview_clones(
+    page_key: str = "sofia",
+    count: int = 5,
+    target_lang: str = "es-US",
+    source_angle: str = "",
+    use_ai: bool = True,
+) -> dict[str, Any]:
+    """Safely delegate clone script previews to lipsync_cloner if available."""
+    _load_studio_modules()
+    fn = getattr(lipsync_cloner, "generate_clone_scripts", None) if lipsync_cloner is not None else None
+    if not callable(fn):
+        return {"ok": False, "clones": [], "error": "lipsync_cloner unavailable"}
+    try:
+        clones = fn(
+            page_key=page_key,
+            count=count,
+            target_lang=target_lang,
+            source_angle=source_angle,
+            use_ai=use_ai,
+        )
+        return {"ok": True, "clones": clones if isinstance(clones, list) else []}
+    except Exception as e:
+        return {"ok": False, "clones": [], "error": str(e)[:180]}
 
 
 def archive_ready_reel(filename: str, reason: str = "") -> dict[str, Any]:

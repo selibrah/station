@@ -13,9 +13,12 @@ phone node (zero Mac dependency). Provides:
 """
 from __future__ import annotations
 
+import base64
+import csv
 import hashlib
 import hmac
 import inspect
+import io
 import json
 import mimetypes
 import os
@@ -28,12 +31,18 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    ZoneInfo = None  # type: ignore[assignment]
 
 import block2_ai
 import block3_closer
@@ -62,7 +71,7 @@ try:
 except ImportError:
     lipsync_cloner = None  # type: ignore[assignment]
 
-APP_VERSION = "3.1.0-ux-sync-perfection"
+APP_VERSION = "3.2.0-daily-os"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path.home() / "station-node-control" / "data")))
@@ -70,6 +79,7 @@ CONFIG_FILE = DATA_DIR / "config.json"
 EVENTS_FILE = DATA_DIR / "events.jsonl"
 AUTH_FILE = DATA_DIR / "auth.json"
 PASS_HINT_FILE = DATA_DIR / "passphrase.txt"
+ALERTS_FILE = DATA_DIR / "alerts_config.json"
 
 HOST = os.environ.get("NODE_CONTROL_HOST", "0.0.0.0")
 PORT = int(os.environ.get("NODE_CONTROL_PORT", "19840"))
@@ -477,9 +487,15 @@ def translate_text_local(
     )
     if not ok or not isinstance(data, dict) or data.get("ok") is False:
         err_detail = data.get("error") if isinstance(data, dict) else str(data)
+        err_low = str(err_detail or "").lower()
+        if code == 0 or any(tok in err_low for tok in ("refused", "offline", "timed out", "urlopen", "unreachable")):
+            return {
+                "ok": False,
+                "error": "Pocket AI is offline on the phone — start Pocket AI in Block 2 or type a manual reply.",
+            }
         return {
             "ok": False,
-            "error": f"Pocket AI unreachable or failed (HTTP {code}): {str(err_detail or 'offline')[:180]}",
+            "error": f"Pocket AI could not translate right now (HTTP {code}): {str(err_detail or 'error')[:120]}. You can still type a manual reply.",
         }
 
     out_text = str(data.get("text") or "").strip()
@@ -869,6 +885,8 @@ def build_humanized_summary(
     is_hot = (temp is not None and temp >= 40.0)
     is_warm = (temp is not None and temp >= 36.0)
     low_batt = (pct is not None and not is_plugged and pct <= 35)
+    temp_str = f" ({temp}°C)" if temp is not None else ""
+    pct_str = f"{pct}%" if pct is not None else "unknown%"
 
     # 1. Power card
     if not battery.get("available"):
@@ -882,22 +900,22 @@ def build_humanized_summary(
         power_card = {
             "chip": "Check charger" if low_batt else "Running hot",
             "level": "fault",
-            "headline": f"Battery is at {pct}% ({temp}°C) and needs attention.",
+            "headline": f"Battery is at {pct_str}{temp_str} and needs attention.",
             "detail": "Plug the USB-C charger back in and keep the phone on a cool flat surface.",
         }
     elif not is_plugged:
         power_card = {
             "chip": "On battery",
             "level": "warn",
-            "headline": f"Charger is unplugged — running on {pct}% battery ({temp}°C).",
+            "headline": f"Charger is unplugged — running on {pct_str} battery{temp_str}.",
             "detail": "Reconnect power so the phone never shuts down overnight.",
         }
     else:
-        cap_note = "capped safely at 85%" if (pct is not None and 83 <= pct <= 87 and battery.get("status") == "NOT_CHARGING") else f"at {pct}%"
+        cap_note = "capped safely at 85%" if (pct is not None and 83 <= pct <= 87 and battery.get("status") == "NOT_CHARGING") else f"at {pct_str}"
         power_card = {
             "chip": "Warm" if is_warm else "Safe",
             "level": "warn" if is_warm else "ok",
-            "headline": f"Plugged into power, {'warm' if is_warm else 'cool'} ({temp}°C), and {cap_note}.",
+            "headline": f"Plugged into power, {'warm' if is_warm else 'cool'}{temp_str}, and {cap_note}.",
             "detail": "Built for 24/7 desk operation — Samsung Battery Protect prevents overcharging." if battery.get("status") == "NOT_CHARGING" else "Steady AC power connected and healthy.",
         }
 
@@ -1098,6 +1116,526 @@ def collect_runtime_snapshot(force: bool = False, force_sensors: bool = False) -
         _RUNTIME_CACHE["ts"] = time.monotonic()
         _RUNTIME_CACHE["data"] = snap
     return dict(snap)
+
+
+DEFAULT_ALERTS_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "telegram_bot_token": "",
+    "telegram_chat_id": "",
+    "webhook_url": "",
+    "alert_on_locked": True,
+    "alert_on_thermal": True,
+    "alert_on_failed_reel": True,
+    "alert_on_sale": True,
+}
+
+
+def _redact_token(text: str, token: str) -> str:
+    s = str(text or "")
+    tok = str(token or "").strip()
+    if tok:
+        s = s.replace(tok, "***REDACTED***")
+    s = re.sub(r"bot[0-9A-Za-z:_-]{12,}", "bot***REDACTED***", s)
+    return s
+
+
+def load_alerts_config(alerts_file: Path | None = None) -> dict[str, Any]:
+    p = alerts_file or ALERTS_FILE
+    cfg = dict(DEFAULT_ALERTS_CONFIG)
+    try:
+        if p.exists():
+            raw = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(raw, dict):
+                cfg.update(raw)
+    except Exception:
+        pass
+    cfg["enabled"] = bool(cfg.get("enabled", False))
+    cfg["telegram_bot_token"] = str(cfg.get("telegram_bot_token") or "").strip()
+    cfg["telegram_chat_id"] = str(cfg.get("telegram_chat_id") or "").strip()
+    cfg["webhook_url"] = str(cfg.get("webhook_url") or "").strip()
+    for k in ("alert_on_locked", "alert_on_thermal", "alert_on_failed_reel", "alert_on_sale"):
+        cfg[k] = bool(cfg.get(k, True))
+    return cfg
+
+
+def save_alerts_config(updates: dict[str, Any], alerts_file: Path | None = None) -> dict[str, Any]:
+    p = alerts_file or ALERTS_FILE
+    cfg = load_alerts_config(p)
+    if isinstance(updates, dict):
+        if "enabled" in updates:
+            cfg["enabled"] = bool(updates["enabled"])
+        if "telegram_bot_token" in updates and updates["telegram_bot_token"] is not None:
+            tok = str(updates["telegram_bot_token"]).strip()
+            if not tok.startswith("***"):
+                cfg["telegram_bot_token"] = tok[:200]
+        if "telegram_chat_id" in updates and updates["telegram_chat_id"] is not None:
+            cfg["telegram_chat_id"] = str(updates["telegram_chat_id"]).strip()[:80]
+        if "webhook_url" in updates and updates["webhook_url"] is not None:
+            wurl = str(updates["webhook_url"]).strip()[:400]
+            if not wurl or wurl.startswith(("http://", "https://")):
+                cfg["webhook_url"] = wurl
+        for k in ("alert_on_locked", "alert_on_thermal", "alert_on_failed_reel", "alert_on_sale"):
+            if k in updates:
+                cfg[k] = bool(updates[k])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+    return cfg
+
+
+def _public_alerts_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    out = dict(cfg)
+    tok = str(out.get("telegram_bot_token") or "")
+    out["has_telegram_token"] = bool(tok)
+    out["telegram_bot_token_masked"] = (f"...{tok[-4:]}" if len(tok) >= 6 else ("***" if tok else ""))
+    return out
+
+
+def send_test_alert(message: str = "", alerts_file: Path | None = None) -> dict[str, Any]:
+    """Send a test alert via Telegram Bot API and/or generic JSON webhook without leaking tokens."""
+    cfg = load_alerts_config(alerts_file)
+    msg = str(message or "").strip() or f"Station Node Control {APP_VERSION} test alert ({NODE_NAME})"
+    tok = str(cfg.get("telegram_bot_token") or "").strip()
+    chat_id = str(cfg.get("telegram_chat_id") or "").strip()
+    webhook_url = str(cfg.get("webhook_url") or "").strip()
+
+    if not (tok and chat_id) and not webhook_url:
+        return {
+            "ok": False,
+            "error": "Configure a Telegram Bot Token + Chat ID or Webhook URL first.",
+            "deliveries": [],
+        }
+
+    deliveries: list[dict[str, Any]] = []
+    any_ok = False
+
+    if tok and chat_id:
+        tg_url = f"https://api.telegram.org/bot{tok}/sendMessage"
+        ok, code, ms, data = http_json(
+            "POST",
+            tg_url,
+            {"chat_id": chat_id, "text": msg},
+            timeout=10.0,
+        )
+        tg_ok = bool(ok and isinstance(data, dict) and data.get("ok") is not False)
+        if tg_ok:
+            any_ok = True
+        deliveries.append({
+            "channel": "telegram",
+            "ok": tg_ok,
+            "status": code,
+            "latency_ms": ms,
+            "error": "" if tg_ok else _redact_token(str(data), tok)[:180],
+        })
+
+    if webhook_url:
+        if not webhook_url.startswith(("http://", "https://")):
+            deliveries.append({
+                "channel": "webhook",
+                "ok": False,
+                "status": 0,
+                "latency_ms": 0,
+                "error": "Webhook URL must start with http:// or https://",
+            })
+        else:
+            ok, code, ms, data = http_json(
+                "POST",
+                webhook_url,
+                {
+                    "text": msg,
+                    "source": "station-node-control",
+                    "version": APP_VERSION,
+                    "node": NODE_NAME,
+                    "ts": time.time(),
+                },
+                timeout=10.0,
+            )
+            if ok:
+                any_ok = True
+            deliveries.append({
+                "channel": "webhook",
+                "ok": bool(ok),
+                "status": code,
+                "latency_ms": ms,
+                "error": "" if ok else _redact_token(str(data), tok)[:180],
+            })
+
+    return {
+        "ok": any_ok,
+        "deliveries": deliveries,
+        "error": "" if any_ok else (deliveries[0]["error"] if deliveries else "Alert delivery failed"),
+    }
+
+
+def _sleep_wake_in_sec(now_ts: float | None = None) -> int:
+    ts = time.time() if now_ts is None else float(now_ts)
+    try:
+        tz = ZoneInfo("America/New_York") if ZoneInfo is not None else timezone(timedelta(hours=-5))
+    except Exception:
+        tz = timezone(timedelta(hours=-5))
+    dt = datetime.fromtimestamp(ts, tz=tz)
+    if not (1 <= dt.hour < 7):
+        return 0
+    wake_dt = dt.replace(hour=7, minute=0, second=0, microsecond=0)
+    return max(0, int((wake_dt - dt).total_seconds()))
+
+
+def _fallback_calendar_7d() -> dict[str, Any]:
+    items = block7_publisher.load_schedule()
+    now = time.time()
+    horizon = now + 7 * 86400.0
+    scheduled = sorted(
+        [
+            it for it in items
+            if isinstance(it, dict) and it.get("status") == "scheduled"
+        ],
+        key=lambda x: float(x.get("scheduled_ts") or 0.0),
+    )
+    upcoming = [it for it in scheduled if float(it.get("scheduled_ts") or 0.0) <= horizon]
+    failed = [it for it in items if isinstance(it, dict) and it.get("status") == "failed"]
+    return {
+        "ok": True,
+        "up_next": scheduled[0] if scheduled else None,
+        "scheduled": upcoming,
+        "failed": failed,
+        "total_scheduled": len(scheduled),
+        "total_failed": len(failed),
+    }
+
+
+def build_today_morning_brief() -> dict[str, Any]:
+    """Aggregate Today Morning Brief: Money, Attention Queue, Up Next, Pages Pulse, Overnight Summary."""
+    now = time.time()
+    runtime = collect_runtime_snapshot(False)
+    try:
+        b8 = block8_insights.collect_block8_status()
+    except Exception:
+        b8 = {}
+    try:
+        b10 = block10_safety.collect_block10_status(runtime)
+    except Exception:
+        b10 = {}
+
+    funnel = b8.get("funnel") if isinstance(b8.get("funnel"), dict) else {}
+    history = b8.get("history") if isinstance(b8.get("history"), list) else []
+    per_account = b8.get("per_account") if isinstance(b8.get("per_account"), list) else []
+    acc_by_pk = {str(a.get("page_key") or "").lower(): a for a in per_account if isinstance(a, dict)}
+
+    sales_usd = round(float(funnel.get("sales_usd") or 0.0), 2)
+    orders = int(funnel.get("orders") or 0)
+    lt_clicks = int(funnel.get("linktwin_clicks") or 0)
+    lens_clicks = int(funnel.get("lens_clicks") or 0)
+    clicks = lens_clicks if lens_clicks > 0 else lt_clicks
+    atc = int(funnel.get("atc") or 0)
+    views = int(funnel.get("views") or 0)
+    aov_usd = round(float(funnel.get("aov_usd") or (sales_usd / orders if orders > 0 else 0.0)), 2)
+    rpm_usd = round(float(funnel.get("rpm_usd") or (sales_usd / (views / 1000.0) if views > 0 else 0.0)), 2)
+
+    trend_points = [
+        {
+            "ts": h.get("ts"),
+            "time": h.get("time"),
+            "views": int(h.get("meta_views") or 0),
+            "clicks": int(h.get("lt_clicks") or 0),
+            "atc": int(h.get("lens_atc") or 0),
+            "orders": int(h.get("lens_orders") or 0),
+            "sales_usd": round(float(h.get("lens_sales_usd") or 0.0), 2),
+        }
+        for h in reversed(history)
+        if isinstance(h, dict)
+    ]
+
+    unit_econ_fn = getattr(block9_strategist, "compute_unit_economics", None)
+    if callable(unit_econ_fn):
+        try:
+            unit_economics = unit_econ_fn(funnel=funnel)
+        except Exception:
+            unit_economics = {}
+    else:
+        epc_usd = round(sales_usd / clicks, 2) if clicks > 0 else 0.0
+        unit_economics = {
+            "aov_usd": aov_usd,
+            "rpm_usd": rpm_usd,
+            "epc_usd": epc_usd,
+            "click_to_atc_pct": funnel.get("click_to_atc_pct"),
+            "atc_to_order_pct": funnel.get("atc_to_order_pct"),
+        }
+
+    money = {
+        "sales_usd": sales_usd,
+        "orders": orders,
+        "clicks": clicks,
+        "linktwin_clicks": lt_clicks,
+        "lens_clicks": lens_clicks,
+        "atc": atc,
+        "views": views,
+        "aov_usd": aov_usd,
+        "rpm_usd": rpm_usd,
+        "trend_points": trend_points,
+        "unit_economics": unit_economics,
+    }
+
+    # Engagement overview & per-account inbox counts
+    ov = _safe_engagement_overview(page_key="all", channel="all", queue="all", limit=60)
+    ov_counts = ov.get("counts") if isinstance(ov.get("counts"), dict) else {}
+    ov_per_acc = ov.get("per_account") if isinstance(ov.get("per_account"), list) else []
+    eng_by_pk = {str(r.get("page_key") or "").lower(): r for r in ov_per_acc if isinstance(r, dict)}
+    locked_total = int(ov_counts.get("locked") or 0)
+
+    # Schedule & Calendar 7d
+    cal_fn = getattr(block7_publisher, "get_calendar_7d", None)
+    if callable(cal_fn):
+        try:
+            cal = cal_fn()
+        except Exception:
+            cal = _fallback_calendar_7d()
+    else:
+        cal = _fallback_calendar_7d()
+
+    schedule_items = block7_publisher.load_schedule()
+    failed_reels = [
+        it for it in schedule_items
+        if isinstance(it, dict) and str(it.get("status") or "").lower() == "failed"
+    ]
+
+    # Attention queue
+    attention_queue: list[dict[str, Any]] = []
+    if locked_total > 0:
+        first_locked_pk = next(
+            (str(r.get("page_key") or "") for r in ov_per_acc if int(r.get("locked_review_count") or 0) > 0),
+            "all",
+        )
+        attention_queue.append({
+            "id": "inbox_locked_review",
+            "severity": "warn",
+            "title": f"{locked_total} Needs Review item(s) in Inbox",
+            "detail": "Unconfirmed sends locked fail-closed until you mark sent, unlock, or ignore.",
+            "target_block": "engagement",
+            "target_tab": "locked",
+            "target_page": first_locked_pk,
+        })
+
+    if failed_reels:
+        first_fail_pk = str(failed_reels[0].get("page_key") or "")
+        attention_queue.append({
+            "id": "block7_failed_reels",
+            "severity": "fault",
+            "title": f"{len(failed_reels)} Failed Reel upload(s)",
+            "detail": str(failed_reels[0].get("error") or failed_reels[0].get("filename") or "Check Block 7 queue"),
+            "target_block": "block7",
+            "target_tab": "schedule",
+            "target_page": first_fail_pk,
+        })
+
+    storage_free_gb = b10.get("storage_free_gb")
+    if storage_free_gb is None:
+        storage_free_gb = ((runtime.get("hardware") or {}).get("storage") or {}).get("free_gb")
+    if storage_free_gb is not None and float(storage_free_gb) < 15.0:
+        attention_queue.append({
+            "id": "low_storage",
+            "severity": "warn",
+            "title": f"Low storage headroom ({float(storage_free_gb):.1f} GB free)",
+            "detail": "Below 15.0 GB auto-prune threshold — prune stale clips in Block 10.",
+            "target_block": "block10",
+            "target_tab": "storage",
+            "target_page": "",
+        })
+
+    score_info = b10.get("score") if isinstance(b10.get("score"), dict) else {}
+    safety_score = int(score_info.get("score") if score_info.get("score") is not None else 100)
+    if safety_score < 100:
+        for idx, note in enumerate(score_info.get("notes") or []):
+            attention_queue.append({
+                "id": f"safety_note_{idx}",
+                "severity": str(score_info.get("level") or "warn"),
+                "title": f"Safety Score {safety_score}/100",
+                "detail": str(note),
+                "target_block": "block10",
+                "target_tab": "safety",
+                "target_page": "",
+            })
+
+    # Up next + circadian sleep window
+    is_sleeping = False
+    try:
+        is_sleeping = bool(block3_closer.is_us_sleep_window(now))
+    except Exception:
+        is_sleeping = False
+    wake_in_sec = _sleep_wake_in_sec(now) if is_sleeping else 0
+    up_next = {
+        "item": cal.get("up_next") if isinstance(cal, dict) else None,
+        "scheduled_count": int(cal.get("total_scheduled") or 0) if isinstance(cal, dict) else 0,
+        "is_sleeping": is_sleeping,
+        "wake_in_sec": wake_in_sec,
+        "sleep_window_label": "US Night Sleep (01:00–07:00 EST)" if is_sleeping else "Active US Window",
+    }
+
+    # Pages pulse
+    all_pages = pages_registry.load_pages()
+    active_pages = [pg for pg in all_pages if pg.get("enabled")] or all_pages[:1]
+    ready_reels = block6_factory.list_ready_reels()
+    ready_by_pk: dict[str, int] = {}
+    for r in ready_reels:
+        r_pk = str(r.get("page_key") or pages_registry.infer_page_key_from_filename(str(r.get("name") or ""))).lower()
+        ready_by_pk[r_pk] = ready_by_pk.get(r_pk, 0) + 1
+
+    try:
+        b7_rates = block7_publisher.get_publish_rates()
+        b7_by_page = b7_rates.get("by_page") or {}
+    except Exception:
+        b7_by_page = {}
+
+    pages_pulse: list[dict[str, Any]] = []
+    for pg in active_pages:
+        pk = str(pg.get("page_key") or "").strip().lower()
+        acc = acc_by_pk.get(pk) or {}
+        eng = eng_by_pk.get(pk) or {}
+        b7p = b7_by_page.get(pk) or {}
+        p_views = int(acc.get("views") or 0)
+        p_clicks = int(acc.get("lens_clicks") or acc.get("linktwin_clicks") or 0)
+        waiting_inbox = int(eng.get("waiting_dm") or 0) + int(eng.get("waiting_comment") or 0)
+        locked_inbox = int(eng.get("locked_review_count") or 0)
+        eff = pages_registry.get_effective_page_limits(pk, views_total=p_views, now_ts=now)
+        pages_pulse.append({
+            "page_key": pk,
+            "page_name": str(pg.get("page_name") or pk),
+            "views": p_views,
+            "clicks": p_clicks,
+            "waiting_inbox": waiting_inbox,
+            "locked_inbox": locked_inbox,
+            "ready_reels": int(ready_by_pk.get(pk, 0)),
+            "published_24h": int(b7p.get("day_count") or 0),
+            "daily_cap": int(eff.get("daily_reel_cap") or pg.get("daily_reel_cap") or 2),
+            "mode": str(pg.get("mode") or "exploit"),
+            "dm_paused": bool(pg.get("dm_paused", False)),
+            "comments_paused": bool(pg.get("comments_paused", False)),
+        })
+
+    # Overnight summary (last 12h from block12_chronicle + runtime health)
+    cutoff_12h = now - 12 * 3600.0
+    try:
+        recent_ev = [
+            e for e in block12_chronicle.query_events(window="24h", limit=200)
+            if float(e.get("ts") or e.get("created_at") or 0.0) >= cutoff_12h
+        ]
+    except Exception:
+        recent_ev = []
+    actions_12h = sum(int(e.get("occurrences") or 1) for e in recent_ev if e.get("category") == "action")
+    heals_12h = sum(int(e.get("occurrences") or 1) for e in recent_ev if e.get("category") == "heal")
+    errors_12h = sum(1 for e in recent_ev if e.get("severity") in ("warn", "error", "critical") and not e.get("resolved"))
+    svcs = runtime.get("services") if isinstance(runtime.get("services"), list) else []
+    down_svcs = [str(s.get("name") or s.get("id")) for s in svcs if s.get("state") == "fault"]
+
+    overnight_summary = {
+        "window_hours": 12,
+        "events_12h": len(recent_ev),
+        "actions_12h": actions_12h,
+        "heals_12h": heals_12h,
+        "errors_12h": errors_12h,
+        "highlights": [str(e.get("title") or e.get("summary") or "") for e in recent_ev[:5]],
+        "runtime": {
+            "battery": (runtime.get("hardware") or {}).get("battery") or {},
+            "storage": (runtime.get("hardware") or {}).get("storage") or {},
+            "services_ok": sum(1 for s in svcs if s.get("state") == "ok"),
+            "services_total": len(svcs),
+            "services_down": down_svcs,
+            "level": ((runtime.get("humanized") or {}).get("level") or "ok"),
+        },
+    }
+
+    return {
+        "ok": True,
+        "timestamp": now,
+        "money": money,
+        "attention_queue": attention_queue,
+        "up_next": up_next,
+        "pages_pulse": pages_pulse,
+        "overnight_summary": overnight_summary,
+    }
+
+
+def build_daily_summary_export(fmt: str = "whatsapp") -> dict[str, Any]:
+    """Build crisp WhatsApp text or CSV export of today's fleet KPIs and per-page breakdown."""
+    brief = build_today_morning_brief()
+    m = brief["money"]
+    pulses = brief["pages_pulse"]
+    ov = brief["overnight_summary"]
+    att = brief["attention_queue"]
+
+    if (fmt or "whatsapp").strip().lower() == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "page_key", "page_name", "mode", "views", "clicks",
+            "waiting_inbox", "locked_inbox", "ready_reels",
+            "published_24h", "daily_cap", "dm_paused", "comments_paused",
+        ])
+        for p in pulses:
+            writer.writerow([
+                p["page_key"], p["page_name"], p["mode"], p["views"], p["clicks"],
+                p["waiting_inbox"], p["locked_inbox"], p["ready_reels"],
+                p["published_24h"], p["daily_cap"], p["dm_paused"], p["comments_paused"],
+            ])
+        writer.writerow([
+            "FLEET_TOTAL", "All Active Pages", "-", m["views"], m["clicks"],
+            sum(p["waiting_inbox"] for p in pulses), sum(p["locked_inbox"] for p in pulses),
+            sum(p["ready_reels"] for p in pulses), sum(p["published_24h"] for p in pulses),
+            sum(p["daily_cap"] for p in pulses), "-", "-",
+        ])
+        return {"ok": True, "format": "csv", "csv": buf.getvalue()}
+
+    date_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(brief["timestamp"]))
+    lines = [
+        f"*Station Daily Brief* ({date_str})",
+        f"Sales: ${m['sales_usd']:,.2f} ({m['orders']} orders) | Views: {m['views']:,} | Clicks: {m['clicks']:,} | ATC: {m['atc']}",
+        f"AOV: ${m['aov_usd']:.2f} | RPM: ${m['rpm_usd']:.2f}",
+        "",
+        "*Pages Pulse:*",
+    ]
+    for p in pulses:
+        flags = []
+        if p["dm_paused"]:
+            flags.append("DM paused")
+        if p["comments_paused"]:
+            flags.append("Comments paused")
+        flag_s = f" [{', '.join(flags)}]" if flags else ""
+        lines.append(
+            f"- {p['page_name']}: {p['views']:,} views, {p['clicks']} clicks, "
+            f"{p['published_24h']}/{p['daily_cap']} reels, {p['waiting_inbox']} waiting / {p['locked_inbox']} review{flag_s}"
+        )
+    lines.append("")
+    lines.append(
+        f"Overnight (12h): {ov['actions_12h']} actions, {ov['heals_12h']} heals, {ov['errors_12h']} open warnings | Attention items: {len(att)}"
+    )
+    return {"ok": True, "format": "whatsapp", "text": "\n".join(lines)}
+
+
+def _resolve_block6_video_path(fname: str, folder: str = "auto") -> Path | None:
+    """Safely resolve an MP4 path across ready/archive/generated/downloads/assets folders."""
+    fld = (folder or "auto").strip().lower()
+    if fld != "auto":
+        hit = block6_factory.resolve_safe_media_path(fname, fld)
+        if hit is not None:
+            return hit
+        if fld == "archive":
+            arch_dir = getattr(block6_factory, "ARCHIVE_DIR", None)
+            clean = Path(fname or "").name
+            if isinstance(arch_dir, Path) and clean and clean == fname:
+                try:
+                    cand = (arch_dir / clean).resolve()
+                    cand.relative_to(arch_dir.resolve())
+                    if cand.is_file():
+                        return cand
+                except (OSError, ValueError):
+                    pass
+        return None
+
+    for candidate_folder in ("ready", "archive", "generated", "downloads", "assets"):
+        hit = _resolve_block6_video_path(fname, candidate_folder)
+        if hit is not None:
+            return hit
+    return None
 
 
 def action_focus_brave() -> dict[str, Any]:
@@ -1429,9 +1967,9 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _read_json_body(self) -> dict[str, Any]:
+    def _read_json_body(self, max_bytes: int = 65536) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or "0")
-        if length <= 0 or length > 65536:
+        if length <= 0 or length > max_bytes:
             return {}
         try:
             return json.loads(self.rfile.read(length).decode("utf-8"))
@@ -1604,6 +2142,91 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, block13_profiles.collect_profiles_overview())
             return
+        if path == "/api/v1/profiles/videos":
+            if not self._require_auth():
+                return
+            pk = _query_param(query, "page_key", "sofia") or "sofia"
+            self._send_json(HTTPStatus.OK, block13_profiles.collect_profile_videos(pk))
+            return
+        if path.startswith("/api/v1/profiles/") and path.endswith("/videos"):
+            if not self._require_auth():
+                return
+            pk_seg = path[len("/api/v1/profiles/"):-len("/videos")].strip("/")
+            if not pk_seg or "/" in pk_seg:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid page_key"})
+                return
+            self._send_json(HTTPStatus.OK, block13_profiles.collect_profile_videos(pk_seg))
+            return
+        if path == "/api/v1/today/brief":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, build_today_morning_brief())
+            return
+        if path == "/api/v1/engagement/search":
+            if not self._require_auth():
+                return
+            fn = getattr(engagement_ledger, "search_engagement", None) if engagement_ledger is not None else None
+            if not callable(fn):
+                self._send_json(HTTPStatus.OK, {"ok": False, "error": "engagement_ledger unavailable", "items": []})
+                return
+            lim_raw = _query_param(query, "limit", "80")
+            try:
+                lim = max(1, min(500, int(lim_raw)))
+            except Exception:
+                lim = 80
+            res = fn(
+                q=_query_param(query, "q", ""),
+                page_key=_query_param(query, "page_key", "all") or "all",
+                channel=_query_param(query, "channel", "all") or "all",
+                status=_query_param(query, "status", "all") or "all",
+                post_title=_query_param(query, "post_title", ""),
+                limit=lim,
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+        if path == "/api/v1/engagement/buyer":
+            if not self._require_auth():
+                return
+            actor = _query_param(query, "actor_name", "") or _query_param(query, "actor", "")
+            if not actor:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "actor_name is required"})
+                return
+            fn = getattr(engagement_ledger, "get_buyer_timeline", None) if engagement_ledger is not None else None
+            if not callable(fn):
+                self._send_json(HTTPStatus.OK, {"ok": False, "error": "engagement_ledger unavailable"})
+                return
+            pk = _query_param(query, "page_key", "")
+            self._send_json(HTTPStatus.OK, fn(actor, page_key=pk))
+            return
+        if path == "/api/v1/block7/calendar":
+            if not self._require_auth():
+                return
+            cal_fn = getattr(block7_publisher, "get_calendar_7d", None)
+            res = cal_fn() if callable(cal_fn) else _fallback_calendar_7d()
+            self._send_json(HTTPStatus.OK, res)
+            return
+        if path == "/api/v1/alerts/config":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "config": _public_alerts_config(load_alerts_config())})
+            return
+        if path == "/api/v1/export/daily-summary":
+            if not self._require_auth():
+                return
+            fmt = (_query_param(query, "format", "whatsapp") or "whatsapp").lower()
+            exp = build_daily_summary_export(fmt=fmt)
+            if fmt == "csv":
+                raw = str(exp.get("csv") or "").encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="station-daily-summary.csv"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self._send_json(HTTPStatus.OK, exp)
+            return
         if path == "/api/v1/profiles/asset":
             if not self._require_auth():
                 return
@@ -1699,8 +2322,10 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             from urllib.parse import parse_qs as _parse_qs
-            fname = (_parse_qs(query).get("file") or [""])[0]
-            mp4 = block6_factory.resolve_safe_media_path(fname, "ready")
+            qp = _parse_qs(query)
+            fname = (qp.get("file") or [""])[0]
+            folder = (qp.get("folder") or ["auto"])[0]
+            mp4 = _resolve_block6_video_path(fname, folder)
             if not mp4 or not mp4.exists():
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
@@ -1743,6 +2368,46 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Cross-origin POST rejected"})
             return
         path, _ = self._norm_path()
+        if path == "/api/v1/block6/upload":
+            if not self._require_auth():
+                return
+            invalidate_runtime_cache()
+            max_upload_json = 210 * 1024 * 1024
+            raw_len = int(self.headers.get("Content-Length") or "0")
+            if raw_len > max_upload_json:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Upload exceeds 150 MB limit"})
+                return
+            body = self._read_json_body(max_bytes=max_upload_json)
+            fn_save = getattr(block6_factory, "save_uploaded_video", None)
+            filename = str(body.get("filename") or "").strip()
+            content_b64 = str(body.get("content_b64") or "").strip()
+            if content_b64.startswith("data:") and "," in content_b64:
+                content_b64 = content_b64.split(",", 1)[1].strip()
+            target = str(body.get("target") or "ready").strip().lower()
+            try:
+                raw_bytes = base64.b64decode(content_b64, validate=True) if content_b64 else b""
+            except Exception:
+                raw_bytes = b""
+            if not filename or not raw_bytes:
+                res = {"ok": False, "error": "Valid filename and base64 content_b64 are required"}
+            elif callable(fn_save):
+                res = fn_save(filename=filename, raw_bytes=raw_bytes, target=target)
+            else:
+                # Safe fallback
+                clean_name = Path(filename).name
+                if not clean_name or clean_name != filename or len(raw_bytes) > 150 * 1024 * 1024:
+                    res = {"ok": False, "error": "Invalid filename or oversized video payload (>150 MB)"}
+                else:
+                    dest_dir = block6_factory.DOWNLOADS_DIR if target == "downloads" else block6_factory.READY_DIR
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest = (dest_dir / clean_name).resolve()
+                    dest.relative_to(dest_dir.resolve())
+                    dest.write_bytes(raw_bytes)
+                    res = {"ok": True, "filename": clean_name, "target": target, "size_bytes": len(raw_bytes)}
+            if res.get("ok"):
+                append_event("ok", f"Uploaded video '{res.get('filename', filename)}' -> {target}")
+            self._send_json(HTTPStatus.OK, res)
+            return
         body = self._read_json_body()
 
         if path == "/api/v1/auth/login":
@@ -2375,7 +3040,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 append_event("ok", f"Block 9 GRADUATED Lab winner '{body.get('title')}' -> Sofía & Carlos ({res['gene_id']})")
             self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
             return
-        if path == "/api/v1/pages/update":
+        if path == "/api/v1/pages/update" or path == "/api/v1/profiles/update":
             pk = str(body.get("page_key") or "")
             raw_pg = body if isinstance(body, dict) else {}
             pg_updates: dict[str, Any] = dict(raw_pg)
@@ -2393,11 +3058,155 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             ):
                 if k in raw_pg:
                     pg_updates[k] = raw_pg[k]
-            res = pages_registry.update_page(pk, pg_updates)
+            upd_fn = getattr(pages_registry, "update_page_fields", pages_registry.update_page)
+            res = upd_fn(pk, pg_updates)
             if res.get("ok"):
                 pg = res["page"]
                 append_event("ok", f"Multi-Page config updated: {pg['page_name']} (enabled={pg['enabled']}, mode={pg['mode']}, asset_id={pg['asset_id'] or 'pending'})")
-            self._send_json(HTTPStatus.OK, {"result": res, "block9": block9_strategist.collect_block9_status()})
+            self._send_json(HTTPStatus.OK, {"result": res, "page": res.get("page"), "pages": res.get("pages"), "block9": block9_strategist.collect_block9_status()})
+            return
+        if path == "/api/v1/profiles/create":
+            create_fn = getattr(pages_registry, "create_page", None)
+            if not callable(create_fn):
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "create_page unavailable"})
+                return
+            res = create_fn(body if isinstance(body, dict) else {})
+            if res.get("ok"):
+                pg = res["page"]
+                append_event("ok", f"Created new profile: {pg['page_name']} ({pg['page_key']})")
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+        if path == "/api/v1/engagement/buyer-flag":
+            fn = getattr(engagement_ledger, "set_buyer_flag", None) if engagement_ledger is not None else None
+            if not callable(fn):
+                self._send_json(HTTPStatus.OK, {"ok": False, "error": "engagement_ledger unavailable"})
+                return
+            res = fn(
+                actor_name=str(body.get("actor_name") or body.get("actor") or ""),
+                page_key=str(body.get("page_key") or "all") or "all",
+                vip=body.get("vip") if "vip" in body else None,
+                blocked=body.get("blocked") if "blocked" in body else None,
+                note=str(body["note"]) if "note" in body and body["note"] is not None else None,
+            )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+        if path == "/api/v1/engagement/bulk-action":
+            fn = getattr(engagement_ledger, "bulk_operator_action", None) if engagement_ledger is not None else None
+            if not callable(fn):
+                self._send_json(HTTPStatus.OK, {"ok": False, "error": "engagement_ledger unavailable"})
+                return
+            raw_ids = body.get("item_ids")
+            if not isinstance(raw_ids, list) or not raw_ids:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "item_ids list is required"})
+                return
+            act = str(body.get("action") or "").strip()
+            note = str(body.get("note") or body.get("reason") or "").strip()
+            res = fn(raw_ids, act, note=note)
+            if res.get("ok"):
+                append_event("ok", f"Bulk engagement action '{act}' applied to {res.get('updated', 0)} item(s)")
+            ov = _safe_engagement_overview(
+                page_key=str(body.get("page_key") or "all") or "all",
+                channel=str(body.get("channel") or "all") or "all",
+                queue=str(body.get("queue") or "all") or "all",
+                limit=60,
+            )
+            self._send_json(HTTPStatus.OK, {"ok": bool(res.get("ok")), "result": res, "overview": ov})
+            return
+        if path == "/api/v1/engagement/manual-reply":
+            fn = getattr(engagement_ledger, "record_manual_reply", None) if engagement_ledger is not None else None
+            if not callable(fn):
+                self._send_json(HTTPStatus.OK, {"ok": False, "error": "engagement_ledger unavailable"})
+                return
+            item_id = body.get("item_id")
+            reply_text = str(body.get("reply_text") or "").strip()
+            if item_id is None or item_id == "" or not reply_text:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "item_id and reply_text are required"})
+                return
+            mark_sent = bool(body.get("mark_sent", True))
+            res = fn(int(item_id), reply_text, mark_sent=mark_sent)
+            if res.get("ok"):
+                append_event("ok", f"Manual dashboard reply saved for item {item_id} (mark_sent={mark_sent})")
+            ov = _safe_engagement_overview(
+                page_key=str(body.get("page_key") or "all") or "all",
+                channel=str(body.get("channel") or "all") or "all",
+                queue=str(body.get("queue") or "all") or "all",
+                limit=60,
+            )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, {"ok": bool(res.get("ok")), "result": res, "overview": ov})
+            return
+        if path == "/api/v1/block7/retry":
+            item_id = str(body.get("id") or body.get("item_id") or "").strip()
+            retry_fn = getattr(block7_publisher, "retry_scheduled_reel", None) or getattr(block7_publisher, "retry_failed_reel", None)
+            if callable(retry_fn):
+                res = retry_fn(item_id)
+            else:
+                if not item_id:
+                    res = {"ok": False, "error": "id is required"}
+                else:
+                    items = block7_publisher.load_schedule()
+                    found = None
+                    for it in items:
+                        if str(it.get("id") or "") == item_id:
+                            it["status"] = "scheduled"
+                            it["error"] = ""
+                            if float(it.get("scheduled_ts") or 0) <= time.time():
+                                it["scheduled_ts"] = time.time() + 120.0
+                                it["scheduled_human"] = time.strftime("%m-%d %H:%M", time.localtime(it["scheduled_ts"]))
+                            found = dict(it)
+                            break
+                    if found is None:
+                        res = {"ok": False, "error": f"Schedule item '{item_id}' not found"}
+                    else:
+                        block7_publisher.save_schedule(items)
+                        res = {"ok": True, "item": found}
+            if res.get("ok"):
+                append_event("ok", f"Block 7 re-queued Reel '{item_id}' for retry")
+            self._send_json(HTTPStatus.OK, {"ok": bool(res.get("ok")), "result": res, "block7": block7_publisher.collect_block7_status()})
+            return
+        if path == "/api/v1/block7/update-item":
+            item_id = str(body.get("id") or body.get("item_id") or "").strip()
+            upd_fn = getattr(block7_publisher, "update_scheduled_reel", None) or getattr(block7_publisher, "update_schedule_item", None)
+            if callable(upd_fn):
+                cap_arg = str(body["caption"]) if ("caption" in body and body["caption"] is not None) else None
+                ts_raw = body.get("scheduled_for") if "scheduled_for" in body else body.get("scheduled_ts")
+                ts_arg = float(ts_raw) if ts_raw is not None else None
+                pk_arg = str(body["page_key"]) if ("page_key" in body and body["page_key"]) else None
+                res = upd_fn(item_id, caption=cap_arg, scheduled_for=ts_arg, page_key=pk_arg)
+            else:
+                if not item_id:
+                    res = {"ok": False, "error": "id is required"}
+                else:
+                    items = block7_publisher.load_schedule()
+                    found = None
+                    for it in items:
+                        if str(it.get("id") or "") == item_id:
+                            if "caption" in body and body["caption"] is not None:
+                                it["caption"] = str(body["caption"]).strip()
+                            if "scheduled_ts" in body and body["scheduled_ts"] is not None:
+                                it["scheduled_ts"] = float(body["scheduled_ts"])
+                                it["scheduled_human"] = time.strftime("%m-%d %H:%M", time.localtime(it["scheduled_ts"]))
+                            if "page_key" in body and body["page_key"]:
+                                it["page_key"] = str(body["page_key"]).strip().lower()
+                            found = dict(it)
+                            break
+                    if found is None:
+                        res = {"ok": False, "error": f"Schedule item '{item_id}' not found"}
+                    else:
+                        block7_publisher.save_schedule(items)
+                        res = {"ok": True, "item": found}
+            if res.get("ok"):
+                append_event("ok", f"Block 7 updated schedule item '{item_id}'")
+            self._send_json(HTTPStatus.OK, {"ok": bool(res.get("ok")), "result": res, "block7": block7_publisher.collect_block7_status()})
+            return
+        if path == "/api/v1/alerts/config":
+            saved = save_alerts_config(body if isinstance(body, dict) else {})
+            append_event("ok", f"Updated alerts configuration (enabled={saved['enabled']})")
+            self._send_json(HTTPStatus.OK, {"ok": True, "config": _public_alerts_config(saved)})
+            return
+        if path == "/api/v1/alerts/test":
+            res = send_test_alert(str(body.get("message") or ""))
+            append_event("ok" if res.get("ok") else "warn", f"Sent test alert (ok={res.get('ok')})")
+            self._send_json(HTTPStatus.OK, res)
             return
         if path == "/api/v1/block10/emergency-stop":
             res = block10_safety.emergency_stop_all(

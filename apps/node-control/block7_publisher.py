@@ -479,6 +479,44 @@ def next_us_prime_slots(now_ts: float | None = None) -> list[dict[str, Any]]:
     return slots[:4]
 
 
+def _fmt_scheduled_human(item: dict[str, Any]) -> str:
+    """Safely format a schedule item's human timestamp, never raising KeyError."""
+    if not isinstance(item, dict):
+        return "Scheduled"
+    existing = item.get("scheduled_human")
+    if existing:
+        return str(existing)
+    ts = item.get("scheduled_for")
+    if ts in (None, ""):
+        ts = item.get("scheduled_ts")
+    if ts not in (None, ""):
+        try:
+            return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(ts)))
+        except (TypeError, ValueError, OSError):
+            if isinstance(ts, str) and ts.strip():
+                return ts.strip()
+    return "Scheduled"
+
+
+def _item_schedule_ts(item: dict[str, Any]) -> float:
+    """Extract numeric epoch timestamp from scheduled_ts or scheduled_for."""
+    if not isinstance(item, dict):
+        return 0.0
+    for key in ("scheduled_ts", "scheduled_for"):
+        raw = item.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            if isinstance(raw, str):
+                try:
+                    return datetime.datetime.fromisoformat(raw.strip().replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    pass
+    return 0.0
+
+
 def load_schedule(sched_file: Path | None = None) -> list[dict[str, Any]]:
     with _SCHED_LOCK:
         p = sched_file or SCHEDULE_FILE
@@ -487,6 +525,9 @@ def load_schedule(sched_file: Path | None = None) -> list[dict[str, Any]]:
                 raw = json.loads(p.read_text(encoding="utf-8"))
                 if not isinstance(raw, list):
                     raise ValueError("block7_schedule must be a JSON list")
+                for it in raw:
+                    if isinstance(it, dict) and not it.get("scheduled_human"):
+                        it["scheduled_human"] = _fmt_scheduled_human(it)
                 return raw
         except Exception as e:
             logging.warning("block7 load_schedule corrupt JSON (%s): %s", p, e)
@@ -665,6 +706,170 @@ def remove_scheduled_reel(item_id: str, *, sched_file: Path | None = None) -> di
 
 
 cancel_scheduled_reel = remove_scheduled_reel
+
+
+def retry_scheduled_reel(item_id: str, sched_file: Path | None = None) -> dict[str, Any]:
+    """Reset a failed/cancelled schedule item back to scheduled at the next prime slot."""
+    with _SCHED_LOCK:
+        items = load_schedule(sched_file)
+        target = next((it for it in items if isinstance(it, dict) and it.get("id") == item_id), None)
+        if target is None:
+            return {"ok": False, "error": "Item not found"}
+
+        pk = (
+            str(target.get("page_key") or "").strip().lower()
+            or pages_registry.infer_page_key_from_filename(str(target.get("filename") or ""))
+            or "sofia"
+        )
+        slot: dict[str, Any] | None = None
+        try:
+            slot = next_staggered_prime_slot_for_page(
+                pk, existing_schedule=[x for x in items if x is not target]
+            )
+        except Exception:
+            slot = None
+
+        new_ts = float(slot["ts"]) if isinstance(slot, dict) and slot.get("ts") else (time.time() + 180.0)
+        target["status"] = "scheduled"
+        target["error"] = ""
+        target["scheduled_ts"] = new_ts
+        if "scheduled_for" in target:
+            target["scheduled_for"] = new_ts
+        target["scheduled_human"] = _fmt_scheduled_human({"scheduled_for": new_ts})
+        target.pop("publishing_started_at", None)
+        items.sort(key=lambda x: (0 if x.get("status") == "scheduled" else 1, _item_schedule_ts(x)))
+        save_schedule(items, sched_file)
+        return {"ok": True, "item": target}
+
+
+def update_scheduled_reel(
+    item_id: str,
+    caption: str | None = None,
+    scheduled_for: float | None = None,
+    page_key: str | None = None,
+    sched_file: Path | None = None,
+) -> dict[str, Any]:
+    """Inline-edit caption, scheduled timestamp, and/or page_key on a scheduled or failed item."""
+    with _SCHED_LOCK:
+        items = load_schedule(sched_file)
+        target = next((it for it in items if isinstance(it, dict) and it.get("id") == item_id), None)
+        if target is None:
+            return {"ok": False, "error": "Item not found"}
+
+        status = str(target.get("status") or "scheduled").strip().lower()
+        if status in ("published", "publishing"):
+            return {"ok": False, "error": f"Cannot edit item with status '{status}'"}
+
+        if caption is not None:
+            target["caption"] = str(caption).strip()
+        lint_ok, lint_errs, _ = lint_reel_caption(str(target.get("caption") or ""))
+
+        if scheduled_for is not None:
+            ts_val = float(scheduled_for)
+            target["scheduled_ts"] = ts_val
+            target["scheduled_for"] = ts_val
+            target["scheduled_human"] = _fmt_scheduled_human({"scheduled_for": ts_val})
+
+        if page_key is not None:
+            pk = str(page_key).strip().lower() or "sofia"
+            pg = pages_registry.get_page(pk) or {}
+            target["page_key"] = str(pg.get("page_key") or pk)
+            target["page_name"] = str(pg.get("page_name") or pk.title())
+            target["asset_id"] = str(pg.get("asset_id") or "")
+
+        items.sort(key=lambda x: (0 if x.get("status") == "scheduled" else 1, _item_schedule_ts(x)))
+        save_schedule(items, sched_file)
+        return {
+            "ok": True,
+            "item": target,
+            "lint_ok": lint_ok,
+            "lint_errors": lint_errs,
+        }
+
+
+def get_calendar_7d(sched_file: Path | None = None) -> dict[str, Any]:
+    """Build a 7-day (today + 6 days) schedule calendar plus the next upcoming scheduled Reel."""
+    now = time.time()
+    schedule = load_schedule(sched_file)
+    today = datetime.date.today()
+
+    days_by_date: dict[datetime.date, dict[str, Any]] = {}
+    days_list: list[dict[str, Any]] = []
+    for offset in range(7):
+        d = today + datetime.timedelta(days=offset)
+        entry: dict[str, Any] = {
+            "date": d.strftime("%Y-%m-%d"),
+            "label": f"{d.strftime('%a %b')} {d.day}",
+            "is_today": offset == 0,
+            "items": [],
+            "counts_by_page": {},
+        }
+        days_by_date[d] = entry
+        days_list.append(entry)
+
+    future_sched: list[tuple[float, dict[str, Any]]] = []
+    for it in schedule:
+        if not isinstance(it, dict):
+            continue
+        ts = _item_schedule_ts(it)
+        if ts <= 0:
+            continue
+        pk = (
+            str(it.get("page_key") or "").strip().lower()
+            or pages_registry.infer_page_key_from_filename(str(it.get("filename") or ""))
+            or "sofia"
+        )
+        status = str(it.get("status") or "scheduled")
+        if status == "scheduled" and ts > now:
+            future_sched.append((ts, it))
+
+        dt = datetime.datetime.fromtimestamp(ts)
+        day_entry = days_by_date.get(dt.date())
+        if day_entry is None:
+            continue
+        day_entry["items"].append({
+            "id": str(it.get("id") or ""),
+            "filename": str(it.get("filename") or ""),
+            "page_key": pk,
+            "page_name": str(it.get("page_name") or ""),
+            "status": status,
+            "time_hm": dt.strftime("%H:%M"),
+            "scheduled_ts": ts,
+            "scheduled_human": _fmt_scheduled_human(it),
+            "caption": str(it.get("caption") or ""),
+            "error": str(it.get("error") or ""),
+        })
+        counts = day_entry["counts_by_page"]
+        counts[pk] = int(counts.get(pk, 0)) + 1
+
+    for day_entry in days_list:
+        day_entry["items"].sort(key=lambda x: float(x.get("scheduled_ts") or 0.0))
+
+    up_next: dict[str, Any] | None = None
+    if future_sched:
+        future_sched.sort(key=lambda x: x[0])
+        nxt_ts, nxt_it = future_sched[0]
+        nxt_pk = (
+            str(nxt_it.get("page_key") or "").strip().lower()
+            or pages_registry.infer_page_key_from_filename(str(nxt_it.get("filename") or ""))
+            or "sofia"
+        )
+        up_next = {
+            "id": str(nxt_it.get("id") or ""),
+            "filename": str(nxt_it.get("filename") or ""),
+            "page_key": nxt_pk,
+            "scheduled_for": nxt_ts,
+            "scheduled_ts": nxt_ts,
+            "scheduled_human": _fmt_scheduled_human(nxt_it),
+            "in_sec": max(0, int(round(nxt_ts - now))),
+        }
+
+    return {
+        "ok": True,
+        "days": days_list,
+        "up_next": up_next,
+        "total_scheduled": sum(1 for it in schedule if isinstance(it, dict) and it.get("status") == "scheduled"),
+    }
 
 
 def recover_stale_publishing(max_age_sec: float = 600.0, *, sched_file: Path | None = None) -> int:
@@ -1384,7 +1589,7 @@ def build_block7_humanized(rates: dict[str, Any], schedule: list[dict[str, Any]]
     if job.get("running"):
         c_sch = {"chip": "Publishing...", "level": "warn", "headline": f"Working on {job.get('file')}...", "detail": job.get("stage") or "Brave Reels Composer active"}
     elif not cfg["scheduler_paused"]:
-        nxt = queued[0]["scheduled_human"] if queued else "Waiting for scheduled Reels"
+        nxt = _fmt_scheduled_human(queued[0]) if queued else "Waiting for scheduled Reels"
         c_sch = {"chip": "Auto-Sched ON", "level": "ok", "headline": f"US Prime-Time Scheduler active ({nxt}).", "detail": "Shares Brave lock cleanly with Blocks 3 & 4."}
     else:
         c_sch = {"chip": "Paused", "level": "warn", "headline": "Auto-Scheduler paused — manual publish/stage mode only.", "detail": "Resume anytime in Full Control."}
