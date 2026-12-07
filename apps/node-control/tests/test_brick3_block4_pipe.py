@@ -240,13 +240,13 @@ class TestBrick3Block4Pipe(unittest.TestCase):
         self.assertTrue(scan_stale["stale_right_pane"])
         self.assertEqual(scan_stale["comments_count"], 0)
 
-        # 3) 161-ref truncation on inbox/facebook -> taps Unread once -> shrinks under 160 -> parses comments cleanly!
+        # 3) 161-ref truncation on inbox/facebook -> taps Page comments once -> shrinks under 160 -> parses comments cleanly!
         truncated_161 = {
             "ok": True,
             "package": block4_comments.BRAVE_PKG,
             "elements": [
                 {"ref": "e1", "role": "input", "resource_id": "url_bar", "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&selected_item_id=1540171165836381", "bounds": [140, 80, 920, 145]},
-                {"ref": "e5", "role": "button", "label": "Unread", "bounds": [120, 210, 220, 245]},
+                {"ref": "e5", "role": "button", "label": "Page comments", "bounds": [200, 387, 302, 411]},
             ] + [
                 {"ref": f"e{20 + i}", "role": "text", "label": f"Post row {i}", "bounds": [60, 300 + i * 5, 340, 310 + i * 5]}
                 for i in range(159)
@@ -439,6 +439,83 @@ class TestBrick3Block4Pipe(unittest.TestCase):
         self.assertEqual(done["b3"], 6)
         self.assertEqual(done["b4"], 6)
         self.assertEqual(lock_counter["max_concurrent"], 1)
+
+    def test_06_shrink_never_taps_unread_and_rejects_no_comments(self) -> None:
+        els = [{"ref": f"x{i}", "role": "text", "label": f"filler {i}", "bounds": [120, 400 + i, 360, 415 + i]} for i in range(155)]
+        els[0] = {"ref": "e19", "role": "button", "label": "Unread", "bounds": [78, 387, 132, 411]}
+        els[1] = {"ref": "e21", "role": "button", "label": "Page comments", "bounds": [200, 387, 302, 411]}
+        snap = {"ok": True, "package": block4_comments.BRAVE_PKG, "elements": els}
+        wiped_snap = {
+            "ok": True,
+            "package": block4_comments.BRAVE_PKG,
+            "elements": [{"ref": "e24", "role": "text", "label": "No comments", "bounds": [144, 664, 352, 682]}],
+        }
+        tapped: list[str] = []
+
+        def fake_http(method: str, url: str, payload: dict | None = None, **kwargs):
+            if payload and payload.get("action") == "tap":
+                tapped.append(str(payload.get("target") or ""))
+            return True, 200, 5.0, {"ok": True}
+
+        with mock.patch.object(block4_comments, "_http_json", side_effect=fake_http), \
+             mock.patch.object(block4_comments, "_snap_comments_page", return_value=wiped_snap), \
+             mock.patch.object(block4_comments.time, "sleep"):
+            out_snap, ok = block4_comments._try_shrink_truncated_comments_snap(snap)
+        self.assertEqual(tapped, ["@e21"], f"Must tap Page comments (@e21), NEVER Unread (@e19): {tapped}")
+        self.assertFalse(ok, "Must reject filter result that wiped posts to 'No comments'")
+        self.assertIs(out_snap, snap)
+
+    def test_07_post_switch_resolves_fresh_ref_by_title_instead_of_stale_e32(self) -> None:
+        base_els = [
+            {"ref": "e1", "role": "input", "resource_id": "url_bar", "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&selected_item_id=1111111111", "bounds": [42, 88, 844, 235]},
+            {"ref": "e24", "role": "image", "label": "Facebook", "bounds": [101, 458, 115, 473]},
+            {"ref": "e25", "role": "text", "label": "4 frascos en Costco y Walmart vs 2 gomitas", "bounds": [127, 430, 385, 447]},
+            {"ref": "e26", "role": "text", "label": "Mario Mol commented", "bounds": [127, 446, 340, 463]},
+            {"ref": "e31", "role": "image", "label": "Facebook", "bounds": [101, 524, 115, 539]},
+            {"ref": "e32", "role": "text", "label": "Another post shifted into e32", "bounds": [127, 495, 385, 513]},
+            {"ref": "e33", "role": "text", "label": "Someone commented", "bounds": [127, 512, 340, 528]},
+            {"ref": "e38", "role": "image", "label": "Facebook", "bounds": [101, 591, 115, 605]},
+            {"ref": "e39", "role": "text", "label": "Lo único que sí mantuve cada noche con mi cena", "bounds": [127, 562, 385, 580]},
+            {"ref": "e40", "role": "text", "label": "Rosa Paulino commented", "bounds": [127, 578, 340, 594]},
+            # Right pane currently on Post #1
+            {"ref": "e60", "role": "button", "label": "Mario Mol", "bounds": [604, 994, 654, 1008]},
+            {"ref": "e62", "role": "text", "label": "Price", "bounds": [604, 1006, 684, 1025]},
+            {"ref": "e66", "role": "button", "label": "Reply", "bounds": [630, 1035, 656, 1048]},
+        ]
+        switched_els = [
+            {"ref": "e1", "role": "input", "resource_id": "url_bar", "label": "business.facebook.com/latest/inbox/facebook?asset_id=1538603465993151&selected_item_id=2222222222", "bounds": [42, 88, 844, 235]},
+            {"ref": "e26", "role": "text", "label": "Lo único que sí mantuve cada noche con mi cena", "bounds": [497, 355, 856, 372]},
+            {"ref": "e60", "role": "button", "label": "Rosa Paulino", "bounds": [604, 994, 700, 1008]},
+            {"ref": "e62", "role": "text", "label": "Precio", "bounds": [604, 1006, 684, 1025]},
+            {"ref": "e66", "role": "button", "label": "Reply", "bounds": [630, 1035, 656, 1048]},
+            {"ref": "e67", "role": "button", "label": "Send message", "bounds": [675, 1035, 742, 1048]},
+        ]
+        tapped: list[str] = []
+
+        def fake_http(method: str, url: str, payload: dict | None = None, **kwargs):
+            if payload and payload.get("action") == "tap":
+                tapped.append(str(payload.get("target") or ""))
+            return True, 200, 5.0, {"ok": True}
+
+        with mock.patch.object(block4_comments, "_http_json", side_effect=fake_http), \
+             mock.patch.object(
+                 block4_comments,
+                 "_snap_comments_page",
+                 side_effect=[
+                     {"ok": True, "package": block4_comments.BRAVE_PKG, "elements": base_els},
+                     {"ok": True, "package": block4_comments.BRAVE_PKG, "elements": switched_els},
+                 ],
+             ), \
+             mock.patch.object(block4_comments.time, "sleep"):
+            res = block4_comments.scan_facebook_comments(
+                post_ref="@e32",
+                post_title="Lo único que sí mantuve cada noche con mi cena",
+                page_key="sofia",
+                db_path=self.db_path,
+            )
+        self.assertEqual(tapped, ["@e39"], f"Must resolve shifted title to fresh @e39 instead of stale @e32: {tapped}")
+        self.assertFalse(res.get("stale_right_pane"))
+        self.assertEqual([c["author"] for c in res.get("comments", [])], ["Rosa Paulino"])
 
 
 if __name__ == "__main__":

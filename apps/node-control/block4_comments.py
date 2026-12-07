@@ -792,7 +792,7 @@ def run_auto_comments_sweep(
                     if active_t and active_t[:25] in (p.get("title") or "").lower():
                         continue
                     checked += 1
-                    scan2 = scan_facebook_comments(post_ref=p["ref"])
+                    scan2 = scan_facebook_comments(post_ref=p["ref"], post_title=p.get("title", ""))
                     if scan2.get("stale_right_pane"):
                         log("warn", f"Skipped stale right-pane on post '{p.get('title', '')[:45]}' — prevented cross-post duplicate")
                         continue
@@ -1488,11 +1488,6 @@ def _snap_comments_page(navigate: bool = False) -> dict[str, Any]:
 
 
 _TRUNCATED_FILTER_LABELS = (
-    "unread",
-    "no leídos",
-    "no leidos",
-    "unresolved",
-    "sin resolver",
     "page comments",
     "comentarios de la página",
     "comentarios de la pagina",
@@ -1500,7 +1495,7 @@ _TRUNCATED_FILTER_LABELS = (
 
 
 def _try_shrink_truncated_comments_snap(snap: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Tap Unread/Unresolved/Page comments filter ONCE when >=152 refs starve the right pane."""
+    """Tap Page comments filter ONCE when >=152 refs starve the right pane (NEVER tap Unread — wipes posts to 'No comments')."""
     els = snap.get("elements") or []
     if len(els) < 152:
         return snap, False
@@ -1526,11 +1521,20 @@ def _try_shrink_truncated_comments_snap(snap: dict[str, Any]) -> tuple[dict[str,
     shrunk = _snap_comments_page(navigate=False)
     block3_closer.assert_brave_valid(shrunk)
     if isinstance(shrunk, dict) and shrunk.get("ok"):
+        # Never accept a filter state that wiped the post list to 'No comments'
+        shrunk_els = shrunk.get("elements") or []
+        if any(str(e.get("label") or "").strip().lower() in ("no comments", "sin comentarios") for e in shrunk_els):
+            return snap, False
         return shrunk, True
     return snap, True
 
 
-def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path | None = None) -> dict[str, Any]:
+def scan_facebook_comments(
+    post_ref: str = "",
+    page_key: str = "",
+    db_path: Path | None = None,
+    post_title: str = "",
+) -> dict[str, Any]:
     """Scan Facebook Reels posts & comments directly in Brave (read-only, acquires _BRAVE_LOCK)."""
     with _PageContext(page_key=page_key):
         aid = _cur_aid()
@@ -1540,9 +1544,15 @@ def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path
             snap = _snap_comments_page(navigate=False)
             url = block3_closer.extract_url_bar(snap) if snap.get("ok") else ""
             m_open = any("Reply in Messenger" in (e.get("label") or "") for e in (snap.get("elements") or []))
+            left_empty_filter = any(
+                str(e.get("label") or "").strip().lower() in ("no comments", "sin comentarios")
+                and (e.get("bounds") or [0])[0] < 440
+                for e in (snap.get("elements") or [])
+            )
             on_fb_comments = (
                 snap.get("ok")
                 and not m_open
+                and not left_empty_filter
                 and (snap.get("package") or "").lower() == BRAVE_PKG
                 and "inbox/facebook" in url
                 and block3_closer.url_matches_asset_id(url, aid)
@@ -1563,7 +1573,7 @@ def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path
             posts = parse_comment_posts(snap)
             rates = get_comment_rates(db_path=db_path)
 
-            chosen_post_title = str(cache.get("active_post_title") or "")
+            chosen_post_title = str(post_title or cache.get("active_post_title") or "")
             # Open target post (or first post with new comments) if comments pane isn't showing comments yet
             comments = parse_post_comments(
                 snap,
@@ -1574,7 +1584,8 @@ def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path
                 db_path=db_path,
             )
             tried_shrink = False
-            if len(snap.get("elements") or []) >= 152 and not comments:
+            # Only shrink BEFORE tapping if we are NOT switching to a specific post_ref/post_title
+            if not post_ref and not post_title and len(snap.get("elements") or []) >= 152 and not comments:
                 snap, tried_shrink = _try_shrink_truncated_comments_snap(snap)
                 if tried_shrink:
                     posts = parse_comment_posts(snap) or posts
@@ -1587,15 +1598,28 @@ def scan_facebook_comments(post_ref: str = "", page_key: str = "", db_path: Path
                         db_path=db_path,
                     )
 
-            tap_ref = post_ref
-            if not tap_ref and not comments and posts:
+            # Always re-resolve target post against the FRESH posts list by post_title first (prevents stale @e32 taps!)
+            tap_ref = ""
+            if post_title and posts:
+                pt_norm = _normalize_actor(post_title)[:28]
+                matched = next(
+                    (p for p in posts if pt_norm and pt_norm in _normalize_actor(p.get("title") or "")),
+                    None,
+                )
+                if matched:
+                    tap_ref = matched["ref"]
+                    chosen_post_title = matched["title"]
+            if not tap_ref and post_ref:
+                matched_ref = next((p for p in posts if p["ref"] == post_ref), None)
+                if matched_ref:
+                    tap_ref = matched_ref["ref"]
+                    chosen_post_title = matched_ref["title"]
+                elif not posts:
+                    tap_ref = post_ref
+            if not tap_ref and not post_ref and not post_title and not comments and posts:
                 first_new = next((p for p in posts if p["has_new"]), posts[0])
                 tap_ref = first_new["ref"]
                 chosen_post_title = first_new["title"]
-            elif tap_ref:
-                m = next((p for p in posts if p["ref"] == tap_ref), None)
-                if m:
-                    chosen_post_title = m["title"]
 
             stale_right_pane = False
             if tap_ref:
