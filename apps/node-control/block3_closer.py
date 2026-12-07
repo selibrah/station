@@ -1709,11 +1709,27 @@ def _snapshot_is_truncated_right_pane(snap: dict[str, Any], active: dict[str, An
 
 
 def _search_inbox_for_buyer(snap: dict[str, Any], target_buyer: str, *, full_name: bool = False) -> dict[str, Any]:
-    """Type target_buyer into left-pane Search (re-anchoring ref after tap zoom) so thread collapses to 1 row (<160 refs)."""
+    """Type target_buyer into left-pane Search (dismissing banner, scrolling into view, re-anchoring ref after tap zoom)."""
     buyer_q = (target_buyer or "").strip()
     if not buyer_q:
         return snap
     els = snap.get("elements") or []
+    # Dismiss 'Connect to Instagram' banner ('Not now') if present so PEOPLE dropdown isn't pushed under the keyboard
+    if full_name:
+        not_now = next(
+            (
+                el for el in els
+                if el.get("role") == "button"
+                and (el.get("label") or "").strip().lower() == "not now"
+                and el.get("ref")
+            ),
+            None,
+        )
+        if not_now:
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": f"@{str(not_now['ref']).lstrip('@')}"}, timeout=8.0)
+            time.sleep(0.7)
+            snap = _snap_brave(ensure_open=False)
+            els = snap.get("elements") or []
     search_el = next(
         (
             el for el in els
@@ -1727,6 +1743,24 @@ def _search_inbox_for_buyer(snap: dict[str, Any], target_buyer: str, *, full_nam
         ),
         None,
     )
+    if search_el and full_name and len(search_el.get("bounds") or []) >= 4 and int(search_el["bounds"][1]) <= 245:
+        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "scroll", "value": "up"}, timeout=6.0)
+        time.sleep(0.7)
+        snap = _snap_brave(ensure_open=False)
+        els = snap.get("elements") or []
+        search_el = next(
+            (
+                el for el in els
+                if el.get("role") == "input"
+                and el.get("resource_id") != "url_bar"
+                and (el.get("label") or "").strip().lower() in ("search", "buscar")
+                and (el.get("bounds") or [])
+                and len(el.get("bounds") or []) >= 1
+                and (el.get("bounds") or [999])[0] < 440
+                and el.get("ref")
+            ),
+            None,
+        )
     if not search_el:
         return snap
     tokens = buyer_q.split()
@@ -1738,8 +1772,6 @@ def _search_inbox_for_buyer(snap: dict[str, Any], target_buyer: str, *, full_nam
     target_ref = f"@{str(search_el['ref']).lstrip('@')}"
     _, _, _, tap_resp = _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": target_ref}, timeout=8.0)
     time.sleep(0.5)
-    # Meta Business Suite zooms in on tap and shifts Search's ref (e.g. e17 -> e9).
-    # Phone Station's tap response already embeds the fresh post-tap `snapshot_text` (`@e9 i "Search" #js_26 [edit] [foc]`).
     fresh_ref = target_ref
     if isinstance(tap_resp, dict):
         snap_txt = str(tap_resp.get("snapshot_text") or "")
@@ -1751,7 +1783,8 @@ def _search_inbox_for_buyer(snap: dict[str, Any], target_buyer: str, *, full_nam
                 m_ref = re.search(r'@(e\d+)\s+i\s+"(?:Search|Buscar)"', snap_txt, re.I)
             if m_ref:
                 fresh_ref = f"@{m_ref.group(1)}"
-    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "type", "target": fresh_ref, "value": query, "submit": True}, timeout=10.0)
+    # Keep submit=False when full_name=True so Meta keeps the PEOPLE · Messenger dropdown open instead of message-body search!
+    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "type", "target": fresh_ref, "value": query, "submit": not full_name}, timeout=10.0)
     time.sleep(2.2)
     return _snap_brave(ensure_open=False)
 
@@ -3794,6 +3827,19 @@ def _open_verified_thread_for_nudge(
         threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
         match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
         if not match:
+            # Attempt 0: scroll down up to 5 left-pane viewports first (fast, exact Messenger row @ref for 20h-48h buyers!)
+            if attempt == 0:
+                for _sc in range(5):
+                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "scroll", "value": "down"}, timeout=6.0)
+                    time.sleep(1.1)
+                    snap = _snap_brave(ensure_open=False)
+                    assert_brave_valid(snap)
+                    verified_aid = verify_asset_id(snap, aid)
+                    threads = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
+                    match = next((t for t in threads if _actor_names_match(t["buyer"], target_buyer)), None)
+                    if match:
+                        break
+        if not match:
             snap = _search_inbox_for_buyer(snap, target_buyer, full_name=True)
             assert_brave_valid(snap)
             verified_aid = verify_asset_id(snap, aid)
@@ -3818,30 +3864,12 @@ def _open_verified_thread_for_nudge(
                         match = {"buyer": lbl, "ref": f"@{str(el['ref']).lstrip('@')}"}
                         break
         if match:
-            if match.get("tap_xy"):
-                tx, ty = match["tap_xy"]
-                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "x": tx, "y": ty}, timeout=8.0)
-            else:
-                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
+            # Phone Station /act requires ref-based tap (never raw x,y)
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["ref"]}, timeout=8.0)
             time.sleep(2.0)
             snap = _snap_brave(ensure_open=False)
             assert_brave_valid(snap)
             verified_aid = verify_asset_id(snap, aid)
-            # If tapping the PEOPLE dropdown row didn't dismiss the overlay, tap 'Search in Messenger...' to open full results
-            if match.get("search_all_ref") and _find_search_dropdown_match(snap, target_buyer):
-                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match["search_all_ref"]}, timeout=8.0)
-                time.sleep(2.2)
-                snap = _snap_brave(ensure_open=False)
-                assert_brave_valid(snap)
-                verified_aid = verify_asset_id(snap, aid)
-                threads_s = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
-                match_s = next((t for t in threads_s if _actor_names_match(t["buyer"], target_buyer)), None)
-                if match_s:
-                    _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match_s["ref"]}, timeout=8.0)
-                    time.sleep(2.0)
-                    snap = _snap_brave(ensure_open=False)
-                    assert_brave_valid(snap)
-                    verified_aid = verify_asset_id(snap, aid)
 
         active = parse_active_thread(snap, pname)
         if _snapshot_is_truncated_right_pane(snap, active):
@@ -3869,7 +3897,7 @@ def _open_verified_thread_for_nudge(
                     active = parse_active_thread(snap, pname)
 
         if not active.get("reply_ref") and not active.get("buyer_messages"):
-            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "swipe", "direction": "left"}, timeout=6.0)
+            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "scroll", "value": "left"}, timeout=6.0)
             time.sleep(0.9)
             snap = _snap_brave(ensure_open=False)
             assert_brave_valid(snap)
