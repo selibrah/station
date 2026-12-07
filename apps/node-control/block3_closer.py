@@ -40,6 +40,7 @@ import buyer_memory
 import node_platform
 import pages_registry
 import pipeline_guardrails
+import qa_screenshots
 
 try:
     import engagement_ledger  # type: ignore[import-not-found]
@@ -3502,6 +3503,23 @@ def send_approved_dm(
                     item_id, attempt_id, outbound_text=clean_text, steps=steps, total_ms=total_ms, db_path=db_path
                 )
                 pipeline_guardrails.record_channel_success("direct_dm")
+                qa_rec = qa_screenshots.capture_qa_evidence(
+                    channel="direct_dm",
+                    page_key=pk,
+                    asset_id=verified_aid,
+                    page_name=pname,
+                    actor_name=locked_buyer,
+                    stage="post_send_verified",
+                    outcome="ok",
+                    inbound_text=cached_preview,
+                    outbound_text=clean_text,
+                    draft_source=str((active_draft or {}).get("draft_source") or ""),
+                    allow_no_link=bool(is_no_link_draft),
+                    is_non_us_latam=bool((active_draft or {}).get("is_non_us_latam")),
+                    captured_while_locked=True,
+                    extra={"like_restored": like_restored, "bubble_found": bubble_found, "latency_ms": total_ms},
+                    db_path=db_path,
+                )
                 cache["active_draft"] = None
                 for ld in cache.get("leads") or []:
                     if _actor_names_match(ld.get("buyer", ""), locked_buyer):
@@ -3518,6 +3536,7 @@ def send_approved_dm(
                     "latency_ms": total_ms,
                     "item_id": item_id,
                     "attempt_id": attempt_id,
+                    "qa_capture_id": qa_rec.get("capture_id", ""),
                     "error": "",
                 }
 
@@ -3534,6 +3553,23 @@ def send_approved_dm(
                 actor_name=locked_buyer,
                 page_key=pk,
                 snapshot=last_post_snap,
+            )
+            qa_screenshots.capture_qa_evidence(
+                channel="direct_dm",
+                page_key=pk,
+                asset_id=verified_aid,
+                page_name=pname,
+                actor_name=locked_buyer,
+                stage="unconfirmed_locked",
+                outcome="fail",
+                inbound_text=cached_preview,
+                outbound_text=clean_text,
+                draft_source=str((active_draft or {}).get("draft_source") or ""),
+                allow_no_link=bool(is_no_link_draft),
+                error_code="UNCONFIRMED_SEND",
+                reason=lock_err,
+                captured_while_locked=True,
+                db_path=db_path,
             )
             cache["active_draft"] = None
             for ld in cache.get("leads") or []:
@@ -4599,6 +4635,19 @@ def send_followup_nudge(
                     item_id, attempt_id, outbound_text=clean_text, steps=steps, total_ms=total_ms, db_path=db_path
                 )
                 pipeline_guardrails.record_channel_success("direct_dm_nudge", now=now)
+                qa_rec = qa_screenshots.capture_qa_evidence(
+                    channel="direct_dm_nudge",
+                    page_key=pk,
+                    asset_id=verified_aid,
+                    actor_name=locked_buyer,
+                    stage=f"post_nudge_r{r_num}_verified",
+                    outcome="ok",
+                    outbound_text=clean_text,
+                    allow_no_link=True,
+                    captured_while_locked=True,
+                    extra={"round": r_num, "latency_ms": total_ms},
+                    db_path=db_path,
+                )
                 return {
                     "ok": True,
                     "sent": True,
@@ -4610,6 +4659,7 @@ def send_followup_nudge(
                     "latency_ms": total_ms,
                     "item_id": item_id,
                     "attempt_id": attempt_id,
+                    "qa_capture_id": qa_rec.get("capture_id", ""),
                     "error": "",
                 }
 
@@ -4625,6 +4675,20 @@ def send_followup_nudge(
                 actor_name=locked_buyer,
                 page_key=pk,
                 snapshot=last_post_snap,
+            )
+            qa_screenshots.capture_qa_evidence(
+                channel="direct_dm_nudge",
+                page_key=pk,
+                asset_id=verified_aid,
+                actor_name=locked_buyer,
+                stage=f"nudge_r{r_num}_unconfirmed_locked",
+                outcome="fail",
+                outbound_text=clean_text,
+                allow_no_link=True,
+                error_code="UNCONFIRMED_NUDGE_SEND",
+                reason=lock_err,
+                captured_while_locked=True,
+                db_path=db_path,
             )
             return {
                 "ok": False,

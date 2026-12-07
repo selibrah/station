@@ -34,6 +34,7 @@ import block3_closer
 import buyer_memory
 import pages_registry
 import pipeline_guardrails
+import qa_screenshots
 
 try:
     import engagement_ledger  # type: ignore
@@ -2612,6 +2613,20 @@ def send_public_comment_reply(
             if sent_ok:
                 _ledger_confirm(item_id, attempt_id, outbound_text=clean, steps=steps, total_ms=ms, db_path=db_path)
                 pipeline_guardrails.record_channel_success("public_comment")
+                qa_screenshots.capture_qa_evidence(
+                    channel="public_comment",
+                    page_key=pk,
+                    asset_id=verified_aid,
+                    actor_name=author.strip(),
+                    stage="post_send_verified",
+                    outcome="ok",
+                    inbound_text=str((cache.get("active_draft") or {}).get("comment_text") or ""),
+                    outbound_text=clean,
+                    allow_no_link=True,
+                    captured_while_locked=True,
+                    extra={"latency_ms": ms},
+                    db_path=db_path,
+                )
                 conn = block3_closer.init_db(db_path)
                 try:
                     conn.execute(
@@ -2642,6 +2657,20 @@ def send_public_comment_reply(
                 actor_name=author,
                 page_key=pk,
                 snapshot=last_post_snap or mid_snap,
+            )
+            qa_screenshots.capture_qa_evidence(
+                channel="public_comment",
+                page_key=pk,
+                asset_id=verified_aid,
+                actor_name=author.strip(),
+                stage="unconfirmed_locked",
+                outcome="fail",
+                outbound_text=clean,
+                allow_no_link=True,
+                error_code="UNCONFIRMED_SEND",
+                reason="Ambiguous post-send after 5x1.5s verification polls",
+                captured_while_locked=True,
+                db_path=db_path,
             )
             logger.warning("Block 4 public comment ambiguous after submit for %s — locked permanently (unconfirmed_locked)", author)
             return {
@@ -2987,6 +3016,19 @@ def send_c2dm_private_reply(
             if sent_ok:
                 _ledger_confirm(item_id, attempt_id, outbound_text=clean, steps=steps, total_ms=ms, db_path=db_path)
                 pipeline_guardrails.record_channel_success("c2dm")
+                qa_screenshots.capture_qa_evidence(
+                    channel="c2dm",
+                    page_key=pk,
+                    asset_id=verified_aid,
+                    actor_name=author.strip(),
+                    stage="post_send_verified",
+                    outcome="ok",
+                    inbound_text=str((cache.get("active_draft") or {}).get("comment_text") or ""),
+                    outbound_text=clean,
+                    captured_while_locked=True,
+                    extra={"latency_ms": ms},
+                    db_path=db_path,
+                )
                 conn = block3_closer.init_db(db_path)
                 try:
                     conn.execute(
@@ -3023,6 +3065,19 @@ def send_c2dm_private_reply(
                 actor_name=author,
                 page_key=pk,
                 snapshot=last_after_snap or modal_snap,
+            )
+            qa_screenshots.capture_qa_evidence(
+                channel="c2dm",
+                page_key=pk,
+                asset_id=verified_aid,
+                actor_name=author.strip(),
+                stage="unconfirmed_locked",
+                outcome="fail",
+                outbound_text=clean,
+                error_code="UNCONFIRMED_SEND",
+                reason="Could not confirm C2DM modal closed after Send Message tap",
+                captured_while_locked=True,
+                db_path=db_path,
             )
             logger.warning("Block 4 C2DM ambiguous after submit for %s — locked permanently (unconfirmed_locked)", author)
             return {

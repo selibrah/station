@@ -61,6 +61,7 @@ import node_platform
 import pages_registry
 import pc_tunnel_setup
 import pipeline_guardrails
+import qa_screenshots
 
 try:
     import engagement_ledger  # type: ignore[import-not-found]
@@ -2153,6 +2154,36 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, block8_insights.build_hook_revenue_attribution())
             return
+        if path == "/api/v1/qa/evidence":
+            if not self._require_auth():
+                return
+            lim = int(_query_param(query, "limit", "20") or 20)
+            ch = _query_param(query, "channel", "")
+            pk = _query_param(query, "page_key", "")
+            out_f = _query_param(query, "outcome", "")
+            act = _query_param(query, "actor", "")
+            self._send_json(
+                HTTPStatus.OK,
+                qa_screenshots.list_qa_evidence(limit=lim, channel=ch, page_key=pk, outcome=out_f, actor_query=act),
+            )
+            return
+        if path.startswith("/api/v1/qa/evidence/"):
+            if not self._require_auth():
+                return
+            fname = path.split("/api/v1/qa/evidence/", 1)[1]
+            img_path = qa_screenshots.resolve_qa_image_path(fname)
+            if not img_path:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            raw = img_path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if path == "/api/v1/block9/status":
             if not self._require_auth():
                 return
@@ -2762,6 +2793,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                     "nudges": buyer_memory.list_nudge_candidates(page_key=pk or "all"),
                 },
             )
+            return
+        if path == "/api/v1/qa/capture":
+            note = str(body.get("note") or "").strip()
+            rec = qa_screenshots.capture_live_context_snapshot(note=note)
+            self._send_json(HTTPStatus.OK, {"ok": bool(rec.get("ok")), "capture": rec})
             return
         if path == "/api/v1/block3/auto-sweep":
             pk = str(body.get("page_key") or "").strip()

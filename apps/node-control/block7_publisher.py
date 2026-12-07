@@ -1783,9 +1783,44 @@ def start_publish_job(
                     "finished_at": time.time(),
                     "error_stage": "",
                 })
+                try:
+                    import qa_screenshots
+                    qa_screenshots.capture_qa_evidence(
+                        channel="reel_publish",
+                        page_key=pk,
+                        asset_id=verified_aid,
+                        page_name=target_page_name,
+                        actor_name=filename,
+                        stage="post_publish_verified",
+                        outcome="ok",
+                        outbound_text=caption.strip(),
+                        captured_while_locked=True,
+                        extra={"ai_label_set": bool(ai_label_set), "file_sha256": str(file_sha or "")[:16]},
+                        db_path=db_path,
+                    )
+                except Exception:
+                    pass
                 log("ok", f"Block 7 PUBLISHED Reel '{filename}' to {target_page_name} (ai_label={ai_label_set})")
         except Exception as e:
             err_stage = "post_submit" if submit_tapped else "pre_publish"
+            try:
+                import qa_screenshots
+                qa_screenshots.capture_qa_evidence(
+                    channel="reel_publish",
+                    page_key=pk,
+                    asset_id=target_aid,
+                    page_name=target_page_name,
+                    actor_name=filename,
+                    stage=f"publish_{err_stage}_error",
+                    outcome="fail",
+                    outbound_text=caption.strip(),
+                    error_code=err_stage.upper(),
+                    reason=str(e)[:220],
+                    captured_while_locked=True,
+                    db_path=db_path,
+                )
+            except Exception:
+                pass
             _PUB_JOB.update({
                 "running": False,
                 "state": "error",
