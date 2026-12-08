@@ -893,11 +893,26 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
 
         if not candidates:
             pending_cnt = int(scan.get("pending_count", 0) or 0)
+            nudge_res = _maybe_run_auto_nudge_slot(pk, cfg, log, force=force)
+            if nudge_res.get("sent"):
+                n_buyer = str(nudge_res.get("buyer") or "")
+                _AUTO_STATE["last_summary"] = f"Inbox clear · Auto-Nudge R{nudge_res.get('round', 1)} sent to {n_buyer}"
+                return {
+                    "ok": True,
+                    "sent_count": 0,
+                    "sent_buyers": [],
+                    "nudged_buyers": [n_buyer],
+                    "nudge_sent_count": 1,
+                    "items_found": pending_cnt,
+                    "summary": _AUTO_STATE["last_summary"],
+                }
             _AUTO_STATE["last_summary"] = f"Inbox checked ({pending_cnt} waiting, 0 eligible >= {cfg['min_score']})"
             return {
                 "ok": True,
                 "sent_count": 0,
                 "sent_buyers": [],
+                "nudged_buyers": [],
+                "nudge_sent_count": 0,
                 "items_found": pending_cnt,
                 "summary": _AUTO_STATE["last_summary"],
             }
@@ -966,16 +981,29 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
                 time.sleep(jitter)
                 scan_brave_inbox(ensure_open=True, page_key=pk)
 
+        nudged_buyers: list[str] = []
+        if len(sent_buyers) < int(cfg.get("max_per_sweep") or 3):
+            nudge_res = _maybe_run_auto_nudge_slot(pk, cfg, log, force=force)
+            if nudge_res.get("sent") and nudge_res.get("buyer"):
+                nudged_buyers.append(str(nudge_res["buyer"]))
+
         summary = (
             f"Sent {len(sent_buyers)} DM(s): {', '.join(sent_buyers)}"
+            + (f" + Nudge: {', '.join(nudged_buyers)}" if nudged_buyers else "")
             if sent_buyers
-            else f"0 sent ({'; '.join(skipped_reasons[:2]) or 'no eligible hot leads'})"
+            else (
+                f"Auto-Nudge sent to {', '.join(nudged_buyers)}"
+                if nudged_buyers
+                else f"0 sent ({'; '.join(skipped_reasons[:2]) or 'no eligible hot leads'})"
+            )
         )
         _AUTO_STATE["last_summary"] = summary
         return {
             "ok": True,
             "sent_count": len(sent_buyers),
             "sent_buyers": sent_buyers,
+            "nudged_buyers": nudged_buyers,
+            "nudge_sent_count": len(nudged_buyers),
             "items_found": max(int(scan.get("pending_count", 0) or 0), len(candidates)),
             "skipped": skipped_reasons,
             "summary": summary,
@@ -1005,6 +1033,65 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
         if _AUTO_STATE["state"] != "halted_checkpoint":
             _AUTO_STATE["state"] = "paused" if is_closer_paused() else "idle"
         _SWEEP_GUARD_LOCK.release()
+
+
+def _maybe_run_auto_nudge_slot(
+    pk: str,
+    cfg: dict[str, Any],
+    log: Any,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Run at most 1 safe Brick #5 recovery nudge per sweep when auto_nudge_enabled=True."""
+    if not bool(cfg.get("auto_nudge_enabled", False)):
+        return {"ran": False, "sent": False, "reason": "auto_nudge_disabled"}
+    if (is_closer_paused() or _is_page_dm_paused(pk)) and not force:
+        return {"ran": False, "sent": False, "reason": "paused"}
+    if cfg.get("circadian_sleep_enabled", True) and is_us_sleep_window() and not force:
+        return {"ran": False, "sent": False, "reason": "circadian_sleep"}
+    mc_fn = getattr(pages_registry, "is_manychat_managed", None)
+    if callable(mc_fn) and mc_fn(pk):
+        return {"ran": False, "sent": False, "reason": "manychat_managed"}
+    br_open, _ = pipeline_guardrails.is_channel_open("direct_dm_nudge")
+    if br_open:
+        return {"ran": False, "sent": False, "reason": "nudge_breaker_open"}
+    n_rates = get_rate_stats("direct_dm_nudge")
+    if not n_rates.get("allowed"):
+        return {"ran": False, "sent": False, "reason": str(n_rates.get("reason") or "nudge_rate_limit")}
+
+    listed = buyer_memory.list_nudge_candidates(page_key=pk)
+    cands = listed.get("candidates") or []
+    now = time.time()
+    recent_fails = _AUTO_STATE.get("recent_fail_buyers") or {}
+    picked = None
+    for cand in cands:
+        bname = str(cand.get("display_name") or cand.get("buyer_key") or "").strip()
+        if not bname:
+            continue
+        bkey = f"nudge:{_normalize_actor(bname) or bname.lower()}"
+        last_fail = float(recent_fails.get(bkey) or 0.0)
+        if last_fail and (now - last_fail) < 3600.0:
+            continue
+        picked = (bname, bkey, int(cand.get("round") or 1))
+        break
+    if not picked:
+        return {"ran": False, "sent": False, "reason": "no_eligible_nudge_candidates"}
+
+    bname, bkey, r_num = picked
+    _AUTO_STATE["state"] = "nudging"
+    _AUTO_STATE["current_buyer"] = bname
+    res = send_followup_nudge(bname, round_num=r_num, page_key=pk, trigger="auto")
+    if res.get("sent"):
+        _AUTO_STATE["auto_sent_total"] += 1
+        log("ok", f"Auto-Nudge SENT R{r_num} recovery DM to {bname} ({res.get('latency_ms')} ms)")
+        return {"ran": True, "sent": True, "buyer": bname, "round": r_num, "result": res}
+    if res.get("nudge_cancelled_replied"):
+        _AUTO_STATE["recent_fail_buyers"][bkey] = now
+        log("ok", f"Auto-Nudge cancelled for {bname} — buyer already replied live!")
+        return {"ran": True, "sent": False, "cancelled_replied": True, "buyer": bname, "result": res}
+    _AUTO_STATE["recent_fail_buyers"][bkey] = now
+    log("warn", f"Auto-Nudge skipped {bname}: {res.get('error') or res.get('reason') or 'not sent'}")
+    return {"ran": True, "sent": False, "buyer": bname, "result": res}
 
 
 def get_auto_status() -> dict[str, Any]:

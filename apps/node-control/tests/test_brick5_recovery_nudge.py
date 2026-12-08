@@ -525,6 +525,32 @@ class TestBrick5RecoveryNudge(unittest.TestCase):
         self.assertEqual(act["reply_ref"], "@e68")
         self.assertEqual(block3_closer.verify_header_lock(act, "Rosa Paulino"), "Rosa Paulino")
 
+    def test_11_auto_nudge_daemon_slot_respects_toggle_and_fires_max_one(self):
+        """Auto-Nudge slot sends 0 when auto_nudge_enabled=False, and at most 1 safe R1 nudge when True."""
+        block3_closer._AUTO_STATE["recent_fail_buyers"] = {}
+        fake_cands = {
+            "candidates": [
+                {"display_name": "Elena Morales", "page_key": "sofia", "round": 1},
+                {"display_name": "Carmen Diaz", "page_key": "sofia", "round": 1},
+            ]
+        }
+        with mock.patch.object(block3_closer.buyer_memory, "list_nudge_candidates", return_value=fake_cands), \
+             mock.patch.object(block3_closer, "get_rate_stats", return_value={"allowed": True, "reason": "ok"}), \
+             mock.patch.object(block3_closer, "is_closer_paused", return_value=False), \
+             mock.patch.object(block3_closer, "_is_page_dm_paused", return_value=False), \
+             mock.patch.object(block3_closer, "is_us_sleep_window", return_value=False), \
+             mock.patch.object(block3_closer.pipeline_guardrails, "is_channel_open", return_value=(False, {})), \
+             mock.patch.object(block3_closer, "send_followup_nudge", return_value={"ok": True, "sent": True, "latency_ms": 210.0}) as m_send:
+            off_res = block3_closer._maybe_run_auto_nudge_slot("sofia", {"auto_nudge_enabled": False}, lambda *_a: None)
+            self.assertFalse(off_res["ran"])
+            m_send.assert_not_called()
+
+            on_res = block3_closer._maybe_run_auto_nudge_slot("sofia", {"auto_nudge_enabled": True, "circadian_sleep_enabled": True}, lambda *_a: None)
+            self.assertTrue(on_res["ran"])
+            self.assertTrue(on_res["sent"])
+            self.assertEqual(on_res["buyer"], "Elena Morales")
+            m_send.assert_called_once_with("Elena Morales", round_num=1, page_key="sofia", trigger="auto")
+
 
 if __name__ == "__main__":
     unittest.main()
