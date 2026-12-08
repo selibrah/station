@@ -908,6 +908,41 @@ def _ensure_flow_ingredients_attached(required_assets: list[str]) -> int:
         if not has_drawer:
             ing_btn = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Add ingredients"), None)
             if not ing_btn:
+                # Self-heal when Google Flow opens in 'Frames' (Start/End) mode instead of 'Ingredients' mode
+                st_btn = next(
+                    (
+                        "@" + str(e["ref"])
+                        for e in els
+                        if e.get("label") == "Settings trigger"
+                        or (e.get("role") == "button" and str(e.get("label") or "").strip().lower() in ("settings", "ajustes"))
+                    ),
+                    None,
+                )
+                if st_btn:
+                    _phone_act({"action": "tap", "target": st_btn})
+                    time.sleep(0.9)
+                    s_mode = _phone_snap()
+                    mode_els = s_mode.get("elements") or []
+                    for mlbl in ("Video", "Ingredients"):
+                        mref = next(("@" + str(e["ref"]) for e in mode_els if e.get("label") == mlbl), None)
+                        if mref:
+                            _phone_act({"action": "tap", "target": mref})
+                            time.sleep(0.45)
+                    st_close = next(
+                        (
+                            "@" + str(e["ref"])
+                            for e in mode_els
+                            if e.get("label") == "Settings trigger"
+                            or (e.get("role") == "button" and str(e.get("label") or "").strip().lower() in ("settings", "ajustes"))
+                        ),
+                        st_btn,
+                    )
+                    _phone_act({"action": "tap", "target": st_close})
+                    time.sleep(0.8)
+                    s = _phone_snap()
+                    els = s.get("elements") or []
+                    ing_btn = next(("@" + str(e["ref"]) for e in els if e.get("label") == "Add ingredients"), None)
+            if not ing_btn:
                 raise RuntimeError("PRODUCT LOCK: 'Add ingredients' button not found in Flow — 0 credits spent")
             _phone_act({"action": "tap", "target": ing_btn})
             time.sleep(1.5)
