@@ -891,9 +891,16 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
             recent_fail_buyers=_AUTO_STATE["recent_fail_buyers"],
         )
 
+        visible_buyers = {
+            _normalize_actor(str(ld.get("buyer") or ""))
+            for ld in (scan.get("leads") or [])
+            if str(ld.get("buyer") or "").strip()
+        }
+        visible_buyers.discard("")
+
         if not candidates:
             pending_cnt = int(scan.get("pending_count", 0) or 0)
-            nudge_res = _maybe_run_auto_nudge_slot(pk, cfg, log, force=force)
+            nudge_res = _maybe_run_auto_nudge_slot(pk, cfg, log, force=force, visible_buyers=visible_buyers)
             if nudge_res.get("sent"):
                 n_buyer = str(nudge_res.get("buyer") or "")
                 _AUTO_STATE["last_summary"] = f"Inbox clear · Auto-Nudge R{nudge_res.get('round', 1)} sent to {n_buyer}"
@@ -983,7 +990,7 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
 
         nudged_buyers: list[str] = []
         if len(sent_buyers) < int(cfg.get("max_per_sweep") or 3):
-            nudge_res = _maybe_run_auto_nudge_slot(pk, cfg, log, force=force)
+            nudge_res = _maybe_run_auto_nudge_slot(pk, cfg, log, force=force, visible_buyers=visible_buyers)
             if nudge_res.get("sent") and nudge_res.get("buyer"):
                 nudged_buyers.append(str(nudge_res["buyer"]))
 
@@ -1041,6 +1048,7 @@ def _maybe_run_auto_nudge_slot(
     log: Any,
     *,
     force: bool = False,
+    visible_buyers: set[str] | None = None,
 ) -> dict[str, Any]:
     """Run at most 1 safe Brick #5 recovery nudge per sweep when auto_nudge_enabled=True."""
     if not bool(cfg.get("auto_nudge_enabled", False)):
@@ -1063,24 +1071,38 @@ def _maybe_run_auto_nudge_slot(
     cands = listed.get("candidates") or []
     now = time.time()
     recent_fails = _AUTO_STATE.get("recent_fail_buyers") or {}
-    picked = None
+    vis_norm = {v for v in (visible_buyers or set()) if v}
+
+    eligible: list[tuple[bool, str, str, int]] = []
     for cand in cands:
         bname = str(cand.get("display_name") or cand.get("buyer_key") or "").strip()
         if not bname:
             continue
-        bkey = f"nudge:{_normalize_actor(bname) or bname.lower()}"
+        norm_name = _normalize_actor(bname) or bname.lower()
+        bkey = f"nudge:{norm_name}"
         last_fail = float(recent_fails.get(bkey) or 0.0)
         if last_fail and (now - last_fail) < 3600.0:
             continue
-        picked = (bname, bkey, int(cand.get("round") or 1))
-        break
-    if not picked:
+        in_viewport = bool(vis_norm and any(_actor_names_match(norm_name, v) for v in vis_norm))
+        eligible.append((in_viewport, bname, bkey, int(cand.get("round") or 1)))
+    if not eligible:
         return {"ran": False, "sent": False, "reason": "no_eligible_nudge_candidates"}
 
-    bname, bkey, r_num = picked
+    # Prefer warm buyers already visible in the live inbox viewport (1-tap ref open, zero search dropdown risk)
+    eligible.sort(key=lambda item: (0 if item[0] else 1))
+    _, bname, bkey, r_num = eligible[0]
     _AUTO_STATE["state"] = "nudging"
     _AUTO_STATE["current_buyer"] = bname
-    res = send_followup_nudge(bname, round_num=r_num, page_key=pk, trigger="auto")
+    try:
+        res = send_followup_nudge(bname, round_num=r_num, page_key=pk, trigger="auto")
+    except CloserSafetyAbort as se:
+        msg = str(se)
+        low_msg = msg.lower()
+        if "checkpoint" in low_msg or "login" in low_msg or "captcha" in low_msg or "blocked" in low_msg:
+            raise
+        _AUTO_STATE["recent_fail_buyers"][bkey] = now
+        log("warn", f"Auto-Nudge Header-Lock skipped {bname} (inbound DMs unaffected): {msg}")
+        return {"ran": True, "sent": False, "skipped_header_lock": True, "buyer": bname, "error": msg}
     if res.get("sent"):
         _AUTO_STATE["auto_sent_total"] += 1
         log("ok", f"Auto-Nudge SENT R{r_num} recovery DM to {bname} ({res.get('latency_ms')} ms)")
@@ -1810,21 +1832,20 @@ def _search_inbox_for_buyer(snap: dict[str, Any], target_buyer: str, *, full_nam
         return snap
     els = snap.get("elements") or []
     # Dismiss 'Connect to Instagram' banner ('Not now') if present so PEOPLE dropdown isn't pushed under the keyboard
-    if full_name:
-        not_now = next(
-            (
-                el for el in els
-                if el.get("role") == "button"
-                and (el.get("label") or "").strip().lower() == "not now"
-                and el.get("ref")
-            ),
-            None,
-        )
-        if not_now:
-            _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": f"@{str(not_now['ref']).lstrip('@')}"}, timeout=8.0)
-            time.sleep(0.7)
-            snap = _snap_brave(ensure_open=False)
-            els = snap.get("elements") or []
+    not_now = next(
+        (
+            el for el in els
+            if el.get("role") == "button"
+            and (el.get("label") or "").strip().lower() == "not now"
+            and el.get("ref")
+        ),
+        None,
+    )
+    if not_now:
+        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": f"@{str(not_now['ref']).lstrip('@')}"}, timeout=8.0)
+        time.sleep(0.7)
+        snap = _snap_brave(ensure_open=False)
+        els = snap.get("elements") or []
     search_el = next(
         (
             el for el in els
@@ -3161,8 +3182,12 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
                             verified_aid = verify_asset_id(snap, aid)
                             threads2 = parse_inbox_threads(snap, asset_id=verified_aid, page_name=pname)
                             match2 = next((t for t in threads2 if _actor_names_match(t["buyer"], target_buyer)), None)
+                            if not match2:
+                                match2 = _find_search_dropdown_match(snap, target_buyer)
+                            if not match2:
+                                match2 = _find_direct_left_pane_buyer_el(snap, target_buyer, require_visible=False)
                         if match2:
-                            preview = preview or match2["preview"]
+                            preview = preview or match2.get("preview", "")
                             _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": match2["ref"]}, timeout=8.0)
                             time.sleep(2.0)
                             snap = _snap_brave(ensure_open=False)
@@ -4169,8 +4194,17 @@ def _find_search_dropdown_match(snap: dict[str, Any], target_buyer: str) -> dict
             continue
         low = lbl.lower()
         if "people" in low and ("messenger" in low or "instagram" in low):
-            # Extract trailing person prefix after the last '·'
-            tail = buyer_memory.normalize_buyer_key(lbl.rsplit("·", 1)[-1])
+            # Extract non-empty person segment(s) after PEOPLE · Messenger/Instagram (handles trailing '·' truncation!)
+            parts = [buyer_memory.normalize_buyer_key(seg) for seg in lbl.split("·")]
+            parts = [p for p in parts if p]
+            tail = ""
+            try:
+                p_idx = next(i for i, p in enumerate(parts) if p == "people")
+                after_people = [p for p in parts[p_idx + 1:] if p not in ("messenger", "instagram")]
+                if after_people:
+                    tail = after_people[-1]
+            except StopIteration:
+                tail = parts[-1] if parts else ""
             if tail and (tgt_norm.startswith(tail) or tail.startswith(first_tok)):
                 tx = (int(b[0]) + int(b[2])) // 2
                 if e_search_all and int(b[3]) > int(e_search_all["bounds"][3]) + 8:
@@ -4338,6 +4372,11 @@ def _open_verified_thread_for_nudge(
                     page_key=pk,
                     snapshot=snap,
                 )
+                try:
+                    # Restore clean inbox URL so a failed nudge Search never pollutes the next inbound DM sweep
+                    _snap_brave(navigate_inbox=True)
+                except Exception:
+                    pass
                 raise
     raise CloserSafetyAbort(f"Could not lock buyer '{target_buyer}' for nudge")
 
