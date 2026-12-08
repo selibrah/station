@@ -346,6 +346,11 @@ def compute_account_quality_score(
 
 def _node_identity() -> tuple[str, str]:
     env_id = (os.environ.get("NODE_CONTROL_NODE_ID") or "").strip()
+    if node_platform.IS_ANDROID:
+        pks = {str(p.get("page_key") or "").lower() for p in pages_registry.load_pages()}
+        if "phone2" in env_id.lower() or "redmi" in env_id.lower() or bool({"elena", "marisol", "hector"} & pks):
+            return env_id or "phone2", "Phone #2 · Redmi 13C (4G)"
+        return env_id or "s20fe", "Phone #1 · Galaxy S20 FE"
     fleet = block11_fleet.load_fleet()
     local_node = next((n for n in fleet if n.get("node_id") == block11_fleet.LOCAL_NODE_ID), None)
     if local_node:
@@ -353,13 +358,6 @@ def _node_identity() -> tuple[str, str]:
         lbl = str(local_node.get("label") or local_node.get("name") or "").strip()
         if lbl and lbl.lower() != "localhost":
             return nid, lbl
-    if "phone2" in env_id.lower() or "redmi" in env_id.lower():
-        return env_id, "Phone #2 · Redmi 13C (4G)"
-    if node_platform.IS_ANDROID:
-        pks = {str(p.get("page_key") or "").lower() for p in pages_registry.load_pages()}
-        if "elena" in pks or "marisol" in pks or "hector" in pks:
-            return env_id or "phone2", "Phone #2 · Redmi 13C (4G)"
-        return env_id or "s20fe", "Phone #1 · Galaxy S20 FE"
     host = socket.gethostname().strip() or block11_fleet.LOCAL_NODE_ID
     return env_id or host, host
 
