@@ -226,24 +226,26 @@ def collect_hw_gates(*, force: bool = False) -> dict[str, Any]:
             return dict(cached)
 
     is_android = str(getattr(node_platform, "DEVICE_TYPE", "")).lower() == "android"
-    a11y_ok = True
+    a11y_ok: bool
     a11y_latency_ms: float | None = None
     if is_android:
-        t0 = time.monotonic()
-        a11y_ok = tcp_open("127.0.0.1", 19827, 0.8)
-        a11y_latency_ms = round((time.monotonic() - t0) * 1000, 1)
+        ok_a11y, lat_a11y = tcp_open("127.0.0.1", 19827, 0.8)
+        a11y_ok = bool(ok_a11y)
+        a11y_latency_ms = float(lat_a11y)
     else:
-        a11y_ok = tcp_open("127.0.0.1", 19827, 0.3)
+        ok_a11y, lat_a11y = tcp_open("127.0.0.1", 19827, 0.3)
+        a11y_ok = bool(ok_a11y)
+        a11y_latency_ms = float(lat_a11y)
 
     batt = read_battery() or {}
-    temp_c = batt.get("temperature_c")
+    temp_c = batt.get("temperature") if batt.get("temperature") is not None else batt.get("temperature_c")
     batt_pct = batt.get("percentage")
     batt_status = str(batt.get("status") or "").lower()
-    plugged = batt_status in ("charging", "full") or str(batt.get("plugged") or "").lower() not in ("", "unplugged", "none")
+    plugged = batt_status in ("charging", "full", "ac_power") or str(batt.get("plugged") or "").lower() not in ("", "unplugged", "none", "unknown")
 
     free_gb: float | None = None
     try:
-        du = shutil.disk_usage(str(APP_DIR))
+        du = shutil.disk_usage(str(Path(__file__).resolve().parent))
         free_gb = round(du.free / (1024.0 ** 3), 2)
     except Exception:
         pass

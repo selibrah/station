@@ -345,12 +345,23 @@ def compute_account_quality_score(
 
 
 def _node_identity() -> tuple[str, str]:
-    host = socket.gethostname().strip() or block11_fleet.LOCAL_NODE_ID
+    env_id = (os.environ.get("NODE_CONTROL_NODE_ID") or "").strip()
     fleet = block11_fleet.load_fleet()
     local_node = next((n for n in fleet if n.get("node_id") == block11_fleet.LOCAL_NODE_ID), None)
     if local_node:
-        return str(local_node.get("node_id") or host), str(local_node.get("label") or host)
-    return host, host
+        nid = env_id or str(local_node.get("node_id") or block11_fleet.LOCAL_NODE_ID)
+        lbl = str(local_node.get("label") or local_node.get("name") or "").strip()
+        if lbl and lbl.lower() != "localhost":
+            return nid, lbl
+    if "phone2" in env_id.lower() or "redmi" in env_id.lower():
+        return env_id, "Phone #2 · Redmi 13C (4G)"
+    if node_platform.IS_ANDROID:
+        pks = {str(p.get("page_key") or "").lower() for p in pages_registry.load_pages()}
+        if "elena" in pks or "marisol" in pks or "hector" in pks:
+            return env_id or "phone2", "Phone #2 · Redmi 13C (4G)"
+        return env_id or "s20fe", "Phone #1 · Galaxy S20 FE"
+    host = socket.gethostname().strip() or block11_fleet.LOCAL_NODE_ID
+    return env_id or host, host
 
 
 def _safe_peer_endpoints() -> list[dict[str, str]]:
@@ -359,10 +370,28 @@ def _safe_peer_endpoints() -> list[dict[str, str]]:
     seen: set[str] = set()
     try:
         for p in block14_client_portal._default_peer_nodes_for_host():
-            ep = str(p.get("endpoint") or "").strip().rstrip("/")
-            if ep and ep not in seen:
+            if not isinstance(p, dict):
+                continue
+            cand_urls = list(p.get("urls") or [])
+            if p.get("endpoint"):
+                cand_urls.insert(0, str(p.get("endpoint")))
+            # Prefer HTTPS Funnel URL first for reliable Android Termux userspace networking
+            ep = ""
+            for u in cand_urls:
+                u_clean = str(u or "").strip().rstrip("/")
+                if u_clean.startswith("https://"):
+                    ep = u_clean
+                    break
+            if not ep and cand_urls:
+                ep = str(cand_urls[0] or "").strip().rstrip("/")
+            if ep and ep not in seen and ep.startswith(("http://", "https://")):
                 seen.add(ep)
-                peers.append({"label": str(p.get("label") or ep), "endpoint": ep})
+                raw_lbl = str(p.get("label") or p.get("node_id") or ep)
+                if raw_lbl.lower() == "wave 2":
+                    raw_lbl = "Phone #2 · Redmi 13C (4G)"
+                elif raw_lbl.lower() == "wave 1":
+                    raw_lbl = "Phone #1 · Galaxy S20 FE"
+                peers.append({"label": raw_lbl, "endpoint": ep})
     except Exception:
         pass
     try:

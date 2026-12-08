@@ -420,6 +420,9 @@ class TestAqsFleetHealthAndHttpSurface(unittest.TestCase):
             self.assertTrue(health["ok"])
             self.assertIn(15, health["blocks"])
             self.assertIn("hw_gates", health)
+            self.assertIsInstance(health["hw_gates"]["a11y_ok"], bool)
+            self.assertIsNotNone(health["hw_gates"]["free_gb"])
+            self.assertGreater(health["hw_gates"]["free_gb"], 0)
 
             # 2) /api/v1/qa/dashboard rejects unauthenticated requests with 401
             with self.assertRaises(urllib.error.HTTPError) as ctx:
