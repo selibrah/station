@@ -3528,6 +3528,29 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 append_event("ok", f"Block 10 Storage Prune: {res.get('reason') or '0 stale files removed'}")
             self._send_json(HTTPStatus.OK, {"result": res, "block10": block10_safety.collect_block10_status(collect_runtime_snapshot(False))})
             return
+        if path == "/api/v1/block10/acknowledge-locked":
+            ack_fn = getattr(engagement_ledger, "acknowledge_locked_items", None) if engagement_ledger is not None else None
+            if not callable(ack_fn):
+                res = {"ok": False, "error": "engagement_ledger unavailable"}
+            else:
+                raw_ids = body.get("item_ids")
+                item_ids = [int(x) for x in raw_ids] if isinstance(raw_ids, list) else None
+                note = str(body.get("note") or "Human reviewed — permanently closed against auto-retry").strip()
+                res = ack_fn(item_ids=item_ids, note=note)
+            if res.get("ok"):
+                append_event(
+                    "ok",
+                    f"Block 10 acknowledged {res.get('acknowledged', 0)} unconfirmed lock(s) -> reviewed_locked",
+                )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": bool(res.get("ok")),
+                    "result": res,
+                    "block10": block10_safety.collect_block10_status(collect_runtime_snapshot(False)),
+                },
+            )
+            return
         if path == "/api/v1/block11/probe-fleet":
             res = block11_fleet.probe_all_fleet_nodes()
             append_event("ok", f"Block 11 probed fleet: {res['online']} online, {res['offline']} offline, {res['slots']} ready slots")

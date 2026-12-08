@@ -24,6 +24,7 @@ import sqlite3
 import statistics
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -115,6 +116,243 @@ def parse_compact_number(raw: str) -> int:
 def parse_pct(raw: str) -> float | None:
     m = re.search(r"(\d+(?:\.\d+)?)\s*%", raw or "")
     return round(float(m.group(1)), 1) if m else None
+
+
+def _fold_gene_text(text: str) -> str:
+    """Fold Unicode combining marks, collapse whitespace, and lowercase for deterministic matching."""
+    raw = str(text or "")
+    folded = "".join(
+        ch for ch in unicodedata.normalize("NFKD", raw) if not unicodedata.combining(ch)
+    )
+    return re.sub(r"\s+", " ", folded).strip().lower()
+
+
+_META_CONTENT_UI_LABELS = frozenset({
+    "boost post", "create post", "views", "reach", "published", "all", "reels",
+    "posts", "stories", "see details", "view insights", "promote", "share",
+    "likes", "comments", "likes and reactions", "sort", "filter", "date",
+    "last 28 days", "last 7 days", "last 90 days", "export", "search",
+    "content", "insights", "overview", "top content", "impressions",
+    "engagement", "interactions", "saves", "shares",
+})
+
+_META_DATE_RE = re.compile(
+    r"^(?:"
+    r"(?:today|yesterday|hoy|ayer)(?:\s+at\s+.+|\s+\d{1,2}:\d{2}.*)?"
+    r"|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|ene|abr|ago|dic)[a-z]*(?:\s+\d{2,4})?(?:\s+at\s+.+)?"
+    r"|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|ene|abr|ago|dic)[a-z]*\s+\d{1,2}(?:,?\s+\d{2,4})?(?:\s+at\s+.+)?"
+    r"|\d{1,2}/\d{1,2}(?:/\d{2,4})?"
+    r"|\d+[hdwm](?:\s+ago)?"
+    r")$",
+    re.IGNORECASE,
+)
+
+_META_COMPACT_METRIC_RE = re.compile(r"^\d[\d,\.]*\s*[KMBkmb]?$")
+
+
+def _extract_el_xy(el: dict[str, Any]) -> tuple[int, int]:
+    b = el.get("bounds")
+    bx = int(b[0]) if isinstance(b, (list, tuple)) and len(b) >= 2 else 0
+    by = int(b[1]) if isinstance(b, (list, tuple)) and len(b) >= 2 else 0
+    x = int(el["x"]) if el.get("x") is not None else bx
+    y = int(el["y"]) if el.get("y") is not None else (int(el["top"]) if el.get("top") is not None else by)
+    return x, y
+
+
+def parse_meta_content_reels_snapshot(
+    snap: dict[str, Any],
+    *,
+    page_key: str,
+    page_name: str,
+) -> list[dict[str, Any]]:
+    """Parse Meta Business Suite /latest/insights/content accessibility snapshot into per-Reel rows."""
+    els = snap.get("elements") if isinstance(snap, dict) else None
+    if not isinstance(els, list) or not els:
+        return []
+
+    visible: list[dict[str, Any]] = []
+    for raw in els:
+        if not isinstance(raw, dict):
+            continue
+        lbl = re.sub(r"\s+", " ", str(raw.get("label") or raw.get("text") or "")).strip()
+        if not lbl:
+            continue
+        x, y = _extract_el_xy(raw)
+        if y < 280:
+            continue
+        visible.append({"x": x, "y": y, "role": str(raw.get("role") or "").strip().lower(), "label": lbl})
+
+    if not visible:
+        return []
+
+    visible.sort(key=lambda item: (item["y"], item["x"]))
+
+    bands: list[dict[str, Any]] = []
+    for item in visible:
+        if not bands or abs(item["y"] - bands[-1]["anchor_y"]) > 34:
+            bands.append({"anchor_y": item["y"], "items": [item]})
+        else:
+            bands[-1]["items"].append(item)
+
+    pk = str(page_key or "").strip().lower() or _infer_page_key_from_name(page_name)
+    pname = str(page_name or pk).strip()
+    out: list[dict[str, Any]] = []
+
+    for band in bands:
+        items = sorted(band["items"], key=lambda it: (it["x"], it["y"]))
+        caption_cand: dict[str, Any] | None = None
+        published = ""
+
+        for it in items:
+            lbl = it["label"]
+            low = lbl.lower()
+            if not published and _META_DATE_RE.match(lbl):
+                published = lbl
+                continue
+            if _META_COMPACT_METRIC_RE.match(lbl) or "%" in lbl or lbl in ("-", "--", "—"):
+                continue
+            if low in _META_CONTENT_UI_LABELS:
+                continue
+            if len(lbl) >= 12:
+                if caption_cand is None or len(lbl) > len(caption_cand["label"]):
+                    caption_cand = it
+
+        if caption_cand is None:
+            continue
+
+        # Locate numeric/compact metrics: prefer metrics following a "Views" label, else metrics to the right of caption
+        views_label_idx: int | None = None
+        for idx, it in enumerate(items):
+            low = it["label"].lower()
+            if low == "views" or low.startswith("views:") or low.startswith("views "):
+                views_label_idx = idx
+                break
+
+        metric_vals: list[int] = []
+        if views_label_idx is not None:
+            for it in items[views_label_idx + 1:]:
+                if _META_COMPACT_METRIC_RE.match(it["label"]):
+                    metric_vals.append(parse_compact_number(it["label"]))
+        else:
+            cap_x = caption_cand["x"]
+            for it in items:
+                if it is caption_cand:
+                    continue
+                if it["x"] >= cap_x and _META_COMPACT_METRIC_RE.match(it["label"]):
+                    metric_vals.append(parse_compact_number(it["label"]))
+            if not metric_vals:
+                cap_idx = items.index(caption_cand)
+                for it in items[cap_idx + 1:]:
+                    if _META_COMPACT_METRIC_RE.match(it["label"]):
+                        metric_vals.append(parse_compact_number(it["label"]))
+
+        if not metric_vals:
+            continue
+
+        views_i = max(0, int(metric_vals[0]))
+        likes_i = max(0, int(metric_vals[1])) if len(metric_vals) >= 2 else 0
+        comments_i = max(0, int(metric_vals[2])) if len(metric_vals) >= 3 else 0
+
+        out.append({
+            "page": pname,
+            "page_key": pk,
+            "caption": caption_cand["label"],
+            "published": published,
+            "views": views_i,
+            "likes": likes_i,
+            "comments": comments_i,
+            "source": "meta_content_live",
+        })
+
+    return out
+
+
+def merge_content_reel_rows(
+    base_rows: list[dict[str, Any]] | None,
+    fresh_rows: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Upsert fresh per-Reel content rows over historical rows, keeping max views & zero lost history."""
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _upsert(rows: list[dict[str, Any]] | None, *, is_fresh: bool) -> None:
+        if not isinstance(rows, list):
+            return
+        for raw in rows:
+            if not isinstance(raw, dict):
+                continue
+            cap = str(raw.get("caption") or "").strip()
+            folded_cap = _fold_gene_text(cap)
+            if not folded_cap:
+                continue
+            pname = str(raw.get("page") or raw.get("page_name") or "Sofía Bienestar").strip()
+            pk = str(raw.get("page_key") or "").strip().lower() or _infer_page_key_from_name(pname)
+            key = (pk, folded_cap[:44])
+
+            views_i = max(0, int(raw.get("views") or 0))
+            likes_i = max(0, int(raw.get("likes") or 0))
+            comments_i = max(0, int(raw.get("comments") or 0))
+            shares_i = max(0, int(raw.get("shares") or 0))
+            saves_i = max(0, int(raw.get("saves") or 0))
+            viewers_i = max(0, int(raw.get("viewers") or 0))
+            pub_str = str(raw.get("published") or raw.get("published_label") or "").strip()
+            hold_val = raw.get("hold_3s_pct")
+            watch_val = raw.get("avg_watch_sec")
+            src_str = str(raw.get("source") or "").strip()
+
+            cur = merged.get(key)
+            if cur is None:
+                entry: dict[str, Any] = {
+                    "page": pname,
+                    "page_key": pk,
+                    "caption": cap,
+                    "published": pub_str,
+                    "views": views_i,
+                    "likes": likes_i,
+                    "comments": comments_i,
+                    "source": src_str or ("meta_content_live" if is_fresh else "last_sync"),
+                }
+                if hold_val is not None:
+                    entry["hold_3s_pct"] = hold_val
+                if watch_val is not None:
+                    entry["avg_watch_sec"] = watch_val
+                if shares_i > 0:
+                    entry["shares"] = shares_i
+                if saves_i > 0:
+                    entry["saves"] = saves_i
+                if viewers_i > 0:
+                    entry["viewers"] = viewers_i
+                merged[key] = entry
+            else:
+                cur["views"] = max(int(cur.get("views") or 0), views_i)
+                if len(cap) > len(str(cur.get("caption") or "")):
+                    cur["caption"] = cap
+                if pname and (is_fresh or not cur.get("page")):
+                    cur["page"] = pname
+                if pub_str and (is_fresh or not cur.get("published")):
+                    cur["published"] = pub_str
+                if likes_i > 0:
+                    cur["likes"] = likes_i
+                if comments_i > 0:
+                    cur["comments"] = comments_i
+                if shares_i > 0:
+                    cur["shares"] = shares_i
+                if saves_i > 0:
+                    cur["saves"] = saves_i
+                if viewers_i > 0:
+                    cur["viewers"] = viewers_i
+                if hold_val not in (None, 0, 0.0):
+                    cur["hold_3s_pct"] = hold_val
+                if watch_val not in (None, 0, 0.0):
+                    cur["avg_watch_sec"] = watch_val
+                if is_fresh and src_str:
+                    cur["source"] = src_str
+
+    _upsert(base_rows, is_fresh=False)
+    _upsert(fresh_rows, is_fresh=True)
+
+    rows_out = list(merged.values())
+    rows_out.sort(key=lambda r: (-int(r.get("views") or 0), str(r.get("caption") or "")))
+    return rows_out[:60]
 
 
 def parse_meta_insights_overview(snap: dict[str, Any]) -> dict[str, Any]:
@@ -425,13 +663,43 @@ def _sync_single_page_insights(asset_id: str, page_key: str, page_name: str) -> 
     }
 
 
-def sync_meta_insights_in_brave(*, cache_file: Path | None = None, pages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Pull live Meta Business Suite Insights Overview across ALL active pages (Sofía, Carlos, Doña Lupita)."""
+def _sync_single_page_content_reels(asset_id: str, page_key: str, page_name: str) -> list[dict[str, Any]]:
+    """Best-effort live Meta Business Suite per-Reel views scrape under Brave lock (fail-safe, never breaks overview)."""
+    try:
+        url = f"https://business.facebook.com/latest/insights/content?asset_id={asset_id}"
+        _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "open_app", "package": BRAVE_PKG, "url": url}, timeout=10.0)
+        time.sleep(4.5)
+        ok, _, snap = _http_json("GET", f"{PHONE_STATION_URL}/snapshot", timeout=10.0)
+        if not ok or not isinstance(snap, dict):
+            return []
+        rows = parse_meta_content_reels_snapshot(snap, page_key=page_key, page_name=page_name)
+        for _ in range(2):
+            if rows:
+                break
+            time.sleep(2.0)
+            ok, _, snap = _http_json("GET", f"{PHONE_STATION_URL}/snapshot", timeout=10.0)
+            if ok and isinstance(snap, dict):
+                rows = parse_meta_content_reels_snapshot(snap, page_key=page_key, page_name=page_name)
+        block3_closer.assert_brave_valid(snap)
+        block3_closer.verify_asset_id(snap, asset_id)
+        return rows
+    except Exception:
+        return []
+
+
+def sync_meta_insights_in_brave(
+    *,
+    cache_file: Path | None = None,
+    pages: list[dict[str, Any]] | None = None,
+    include_content: bool = True,
+) -> dict[str, Any]:
+    """Pull live Meta Business Suite Insights Overview (+ optional per-Reel content views) across ALL active pages."""
     target_pages = pages if pages is not None else pages_registry.get_active_pages()
     if not target_pages:
         target_pages = [{"page_key": "sofia", "page_name": "Sofía Bienestar", "asset_id": DEFAULT_ASSET_ID}]
 
     by_page: dict[str, dict[str, Any]] = {}
+    fresh_content_rows: list[dict[str, Any]] = []
     with block3_closer._BRAVE_LOCK:
         for pg in target_pages:
             aid = str(pg.get("asset_id") or "").strip()
@@ -440,12 +708,20 @@ def sync_meta_insights_in_brave(*, cache_file: Path | None = None, pages: list[d
             if not aid:
                 continue
             by_page[pk] = _sync_single_page_insights(aid, pk, pname)
+            if include_content and by_page[pk].get("ok"):
+                fresh_content_rows.extend(_sync_single_page_content_reels(aid, pk, pname))
 
     agg = aggregate_meta_insights_by_page(by_page)
     if not agg.get("ok"):
         return {"ok": False, "error": "Could not parse Meta Insights metrics from Brave screen", "by_page": by_page}
 
-    _write_json(cache_file or META_CACHE_FILE, agg)
+    target_cache = cache_file or META_CACHE_FILE
+    prior_cache = _read_json(target_cache, {})
+    prior_content = prior_cache.get("content_rows") if isinstance(prior_cache, dict) else None
+    merged_content = merge_content_reel_rows(prior_content, fresh_content_rows if include_content else None)
+    agg["content_rows"] = merged_content
+
+    _write_json(target_cache, agg)
     return agg
 
 
@@ -975,8 +1251,8 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
     )
     funnel = compute_funnel_metrics(meta, b5, attribution_totals=attribution_shares.get("totals"))
 
-    # Top Reels performance from last_sync.json meta_content_rows (enriched with page_key, engagement %, & pro-rated est clicks/rev)
-    raw_rows = last_sync.get("meta_content_rows") or []
+    # Top Reels performance merged from last_sync.json meta_content_rows + live block8_meta_cache.json content_rows
+    raw_rows = merge_content_reel_rows(last_sync.get("meta_content_rows"), meta.get("content_rows"))
     total_meta_views = max(1, int(meta.get("views") or 0))
     acc_by_pk = {str(a.get("page_key") or "").strip().lower(): a for a in per_account}
     page_reel_views: dict[str, int] = {}
@@ -991,7 +1267,7 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         if not isinstance(r, dict):
             continue
         pg_name = r.get("page") or "Sofía Bienestar"
-        pk = _infer_page_key_from_name(pg_name)
+        pk = str(r.get("page_key") or "").strip().lower() or _infer_page_key_from_name(pg_name)
         views_i = int(r.get("views") or 0)
         likes_i = int(r.get("likes") or 0)
         cmts_i = int(r.get("comments") or 0)
@@ -1015,7 +1291,7 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
             "page": pg_name,
             "page_key": pk,
             "caption": (r.get("caption") or "")[:95],
-            "published": r.get("published_label") or "",
+            "published": r.get("published") or r.get("published_label") or "",
             "views": views_i,
             "views_share_pct": round(100.0 * views_i / total_meta_views, 1) if views_i > 0 else 0.0,
             "viewers": int(r.get("viewers") or 0),
@@ -1104,8 +1380,8 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
 
 _HOOK_KEYWORD_MAP: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("hook::costco_4in1", "Costco $100 4-in-1 Switch", ("costco", "cien", "100", "4-in-1", "4 in 1", "cuatro")),
+    ("hook::bitter_drops", "Cápsulas/Gotas Amargas vs Gomitas", ("capsulas amargas", "pastillas amargas", "dolor de estomago", "estomago", "capsula", "pastillas", "gotas", "amarg", "bitter", "drops", "tragar")),
     ("hook::9pm_craving", "9 PM Antojo / Cena", ("9pm", "9 pm", "nueve", "antojo", "cena", "pan dulce", "fridge")),
-    ("hook::bitter_drops", "Gotas Amargas vs Gomitas", ("gotas", "amarg", "bitter", "drops", "tragar")),
     ("hook::age_45_reset", "Después de los 45", ("cuarenta", "45+", "45 años", "después de los")),
     ("hook::walmart_4in1", "Walmart / Amazon EE. UU.", ("walmart", "amazon estados unidos")),
     ("hook::sugar_free_berry", "0g Azúcar Sabor Mora", ("cero azúcar", "cero azucar", "0g azúcar", "sin azúcar", "sin azucar", "mora")),
@@ -1122,10 +1398,10 @@ GRADE_WEIGHTS: dict[str, float] = {
 
 
 def _infer_gene_from_text(text: str) -> tuple[str, str]:
-    low = (text or "").strip().lower()
+    low = _fold_gene_text(text)
     if low:
         for gid, lbl, kws in _HOOK_KEYWORD_MAP:
-            if any(kw in low for kw in kws):
+            if any(_fold_gene_text(kw) in low for kw in kws):
                 return gid, lbl
     return "hook::legacy_untagged", "Legacy Untagged Reels"
 
@@ -1389,18 +1665,18 @@ def build_hook_revenue_attribution(
         except Exception:
             pass
 
-    # 4. Live Meta content rows from last_sync.json (when not already covered by explicit test logs)
-    raw_content_rows = last_sync.get("meta_content_rows") or []
+    # 4. Live Meta content rows merged from last_sync.json + meta.content_rows
+    pages_with_explicit_views = {bpk for (bpk, _), b in buckets.items() if b["views"] > 0}
+    raw_content_rows = merge_content_reel_rows(last_sync.get("meta_content_rows"), meta.get("content_rows"))
     if isinstance(raw_content_rows, list):
         for r in raw_content_rows:
             if not isinstance(r, dict):
                 continue
-            pk = _infer_page_key_from_name(str(r.get("page") or "Sofía Bienestar"))
+            pk = str(r.get("page_key") or "").strip().lower() or _infer_page_key_from_name(str(r.get("page") or "Sofía Bienestar"))
             cap = str(r.get("caption") or "")
             gid, lbl = _infer_gene_from_text(cap)
             # Only add if this page doesn't already have explicit tournament/schedule telemetry covering views
-            existing_pk_views = sum(b["views"] for (bpk, _), b in buckets.items() if bpk == pk)
-            if tournament_log_file is None and schedule_file is None or existing_pk_views == 0:
+            if (tournament_log_file is None and schedule_file is None) or pk not in pages_with_explicit_views:
                 _add_obs(pk, gid, lbl, int(r.get("views") or 0), r.get("hold_3s_pct"), 1, 0)
 
     # 5. Reconcile against Meta Insights cache per page (ensures live S20 FE displays real views even if tournament logs lack views)

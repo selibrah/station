@@ -4802,3 +4802,124 @@ input[type="checkbox"][switch] {
   background: var(--surface-inset);
   border: 1px solid var(--border-hairline);
 }
+
+/* =====================================================================
+   BRICK #14 — BLOCK 10 VISUAL QA GALLERY & SAFE LOCK CONTROL
+   ===================================================================== */
+.b10-vqa-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.b10-vqa-findings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.b10-vqa-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.35;
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-inset);
+  color: var(--ink-secondary);
+}
+
+.b10-vqa-pill.ok {
+  color: var(--status-ok, #16a34a);
+}
+
+.b10-vqa-pill.warn {
+  color: var(--status-warn, #d97706);
+}
+
+.b10-vqa-pill.fault {
+  color: var(--status-fault, #dc2626);
+}
+
+.b10-vqa-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.b10-vqa-card {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.b10-vqa-thumb-link {
+  display: block;
+  background: var(--surface-inset);
+  aspect-ratio: 9 / 10;
+  max-height: 210px;
+  overflow: hidden;
+}
+
+.b10-vqa-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+}
+
+.b10-vqa-thumb-placeholder {
+  height: 110px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--ink-muted);
+  background: var(--surface-inset);
+}
+
+.b10-vqa-meta {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.b10-vqa-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.b10-vqa-actor {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.b10-vqa-snippet {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink-secondary);
+  word-break: break-word;
+}
+
+.b10-vqa-ts {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.b10-vqa-empty {
+  font-size: 13px;
+  color: var(--ink-muted);
+  padding: 8px 0;
+}
+

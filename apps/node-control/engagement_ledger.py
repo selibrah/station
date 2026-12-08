@@ -35,7 +35,7 @@ DEFAULT_DB_PATH = Path(
     )
 )
 
-PERMANENT_LOCK_STATUSES = ("sending", "replied", "unconfirmed_locked", "locked_never")
+PERMANENT_LOCK_STATUSES = ("sending", "replied", "unconfirmed_locked", "locked_never", "reviewed_locked")
 CANONICAL_DEDUPE_WINDOW_SEC = 48.0 * 3600.0
 DM_GHOST_SUPERSEDE_WINDOW_SEC = 24.0 * 3600.0
 _PRUNE_INTERVAL_SEC = 300.0
@@ -46,13 +46,15 @@ LEGAL_FSM_TRANSITIONS: dict[str, frozenset[str]] = {
     "skipped": frozenset({"skipped", "waiting", "sending", "failed_before_send", "locked_never", "replied"}),
     "sending": frozenset({"replied", "unconfirmed_locked", "failed_before_send", "skipped", "locked_never"}),
     "replied": frozenset({"replied", "locked_never"}),
-    "unconfirmed_locked": frozenset({"unconfirmed_locked", "replied", "locked_never"}),
+    "unconfirmed_locked": frozenset({"unconfirmed_locked", "replied", "locked_never", "reviewed_locked"}),
+    "reviewed_locked": frozenset({"reviewed_locked", "locked_never"}),
     "locked_never": frozenset({"locked_never"}),
 }
 
 _STATUS_PRECEDENCE: dict[str, int] = {
     "replied": 0,
     "unconfirmed_locked": 1,
+    "reviewed_locked": 2,
     "locked_never": 2,
     "sending": 3,
     "failed_before_send": 4,
@@ -559,7 +561,7 @@ def _check_blocked_conn(
         SELECT id, status, reason, locked_by FROM engagement_items
         WHERE idem_key = ?
           AND (
-              status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+              status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never', 'reviewed_locked')
               OR (status = 'skipped' AND locked_by = 'operator')
           )
         LIMIT 1
@@ -577,8 +579,8 @@ def _check_blocked_conn(
             WHERE asset_id = ?
               AND channel = ?
               AND actor_norm = ?
-              AND status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
-              AND (post_key = ? OR post_key = '' OR status = 'locked_never')
+              AND status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never', 'reviewed_locked')
+              AND (post_key = ? OR post_key = '' OR status IN ('locked_never', 'reviewed_locked'))
             ORDER BY CASE status
                 WHEN 'locked_never' THEN 0
                 WHEN 'sending' THEN 1
@@ -604,7 +606,7 @@ def _check_blocked_conn(
                   AND inbound_hash = ?
                   AND updated_ts >= ?
                   AND (
-                      status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
+                      status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never', 'reviewed_locked')
                       OR (status = 'skipped' AND locked_by = 'operator')
                   )
                 ORDER BY CASE status
@@ -632,7 +634,7 @@ def _check_blocked_conn(
             WHERE asset_id = ?
               AND channel = 'direct_dm'
               AND actor_norm = ?
-              AND status IN ('sending', 'unconfirmed_locked', 'locked_never')
+              AND status IN ('sending', 'unconfirmed_locked', 'locked_never', 'reviewed_locked')
             ORDER BY CASE status
                 WHEN 'locked_never' THEN 0
                 WHEN 'sending' THEN 1
@@ -652,8 +654,8 @@ def _check_blocked_conn(
             WHERE asset_id = ?
               AND channel = 'direct_dm_nudge'
               AND actor_norm = ?
-              AND status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never')
-              AND (post_key = ? OR post_key = '' OR status = 'locked_never')
+              AND status IN ('sending', 'replied', 'unconfirmed_locked', 'locked_never', 'reviewed_locked')
+              AND (post_key = ? OR post_key = '' OR status IN ('locked_never', 'reviewed_locked'))
             ORDER BY CASE status
                 WHEN 'locked_never' THEN 0
                 WHEN 'sending' THEN 1
@@ -673,7 +675,7 @@ def _check_blocked_conn(
             WHERE asset_id = ?
               AND channel = 'direct_dm'
               AND actor_norm = ?
-              AND status IN ('sending', 'unconfirmed_locked', 'locked_never')
+              AND status IN ('sending', 'unconfirmed_locked', 'locked_never', 'reviewed_locked')
             ORDER BY CASE status
                 WHEN 'locked_never' THEN 0
                 WHEN 'sending' THEN 1
@@ -1833,6 +1835,106 @@ def sweep_stale_sending_on_boot(
 # Operator review actions & telemetry queries
 # ---------------------------------------------------------------------------
 
+def acknowledge_locked_items(
+    item_ids: list[int] | None = None,
+    *,
+    note: str = "Human reviewed — permanently closed against auto-retry",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Acknowledge unconfirmed_locked items -> permanent 'reviewed_locked' (clears Block 10 alert, keeps P(dup)=0%)."""
+    clean_note = str(note or "Human reviewed — permanently closed against auto-retry").strip()
+    tag = f"[HUMAN_REVIEWED] {clean_note}".strip()
+    now = time.time()
+
+    clean_ids: list[int] | None = None
+    if item_ids is not None:
+        clean_ids = [int(x) for x in item_ids if x is not None]
+        if not clean_ids:
+            return {
+                "ok": True,
+                "acknowledged": 0,
+                "item_ids": [],
+                "status": "reviewed_locked",
+                "remaining_unconfirmed_locked": 0,
+            }
+
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                if clean_ids is None:
+                    rows = conn.execute(
+                        "SELECT * FROM engagement_items WHERE status = 'unconfirmed_locked' ORDER BY id ASC"
+                    ).fetchall()
+                else:
+                    placeholders = ",".join("?" for _ in clean_ids)
+                    rows = conn.execute(
+                        f"SELECT * FROM engagement_items WHERE status = 'unconfirmed_locked' AND id IN ({placeholders}) ORDER BY id ASC",
+                        clean_ids,
+                    ).fetchall()
+
+                updated_ids: list[int] = []
+                for row in rows:
+                    iid = int(row["id"])
+                    prev_reason = str(row["reason"] or "").strip()
+                    new_reason = tag if "[HUMAN_REVIEWED]" in prev_reason else (f"{prev_reason} | {tag}" if prev_reason else tag)
+                    conn.execute(
+                        """
+                        UPDATE engagement_items
+                        SET status = 'reviewed_locked',
+                            locked_by = 'operator',
+                            reason = ?,
+                            updated_ts = ?
+                        WHERE id = ? AND status = 'unconfirmed_locked'
+                        """,
+                        (new_reason, now, iid),
+                    )
+                    att_id = f"att_{int(now * 1000)}_{uuid.uuid4().hex[:8]}"
+                    conn.execute(
+                        """
+                        INSERT INTO engagement_attempts(
+                            attempt_id, item_id, idem_key, page_key, asset_id,
+                            channel, actor_name, post_title, sweep_id, trigger,
+                            outcome, error_code, total_ms, steps_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'operator', 'reviewed_locked', 'OP_ACK_LOCKED', 0, ?, ?)
+                        """,
+                        (
+                            att_id,
+                            iid,
+                            row["idem_key"],
+                            row["page_key"],
+                            row["asset_id"],
+                            row["channel"],
+                            row["actor_name"],
+                            row["post_title"],
+                            json.dumps(
+                                normalize_steps(
+                                    [{"step": "operator:acknowledge_locked", "ok": True, "note": new_reason}],
+                                    default_ts=now,
+                                ),
+                                ensure_ascii=False,
+                            ),
+                            now,
+                        ),
+                    )
+                    updated_ids.append(iid)
+
+                rem_row = conn.execute(
+                    "SELECT COUNT(*) FROM engagement_items WHERE status = 'unconfirmed_locked'"
+                ).fetchone()
+                remaining = int(rem_row[0]) if rem_row else 0
+
+            return {
+                "ok": True,
+                "acknowledged": len(updated_ids),
+                "item_ids": updated_ids,
+                "status": "reviewed_locked",
+                "remaining_unconfirmed_locked": remaining,
+            }
+        finally:
+            conn.close()
+
+
 def operator_item_action(
     item_id: int,
     action: str,
@@ -2121,6 +2223,7 @@ def get_engagement_overview(
                 "waiting": status_map.get("waiting", 0),
                 "replied": status_map.get("replied", 0),
                 "skipped": status_map.get("skipped", 0),
+                "reviewed_locked": status_map.get("reviewed_locked", 0),
                 "locked": (
                     status_map.get("unconfirmed_locked", 0)
                     + status_map.get("locked_never", 0)
@@ -2196,6 +2299,14 @@ def explain_skip_reason(reason: str = "", status: str = "", channel: str = "") -
             "badge": "↩️ Waiting on Buyer",
             "explanation": "Our page already sent the last message in this conversation, so there is no new buyer question to reply to yet.",
             "explanation_ar": "الصفحة ديالنا هي اللي صيفطات آخر ميساج فهاد المحادثة — كنتسناو الكليان يرد عاد نجاوبوه.",
+            "raw": raw,
+        }
+    if st == "reviewed_locked" or "[human_reviewed]" in low:
+        return {
+            "code": "reviewed_locked_closed",
+            "badge": "✅ Human Reviewed Lock",
+            "explanation": "Human-reviewed and permanently closed against auto-retry so duplicate sends remain blocked at 0%.",
+            "explanation_ar": "تمت مراجعته يدوياً وإغلاقه نهائياً ضد إعادة الإرسال لمنع التكرار 100%.",
             "raw": raw,
         }
     if "interrupted" in low or "could not confirm" in low or "ambiguous" in low or st == "unconfirmed_locked":

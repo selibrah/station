@@ -587,7 +587,7 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
 
     try:
         vqa_last = qa_screenshots.load_last_visual_qa_audit(db_path=db_path)
-        vqa_recent = qa_screenshots.list_qa_evidence(limit=5, db_path=db_path)
+        vqa_recent = qa_screenshots.list_qa_evidence(limit=6, db_path=db_path)
     except Exception:
         vqa_last = None
         vqa_recent = {"ok": False, "total_stored": 0, "items": []}

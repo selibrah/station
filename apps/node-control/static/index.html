@@ -3848,6 +3848,26 @@
             </div>
           </section>
 
+          <!-- Automated Context Visual QA Gallery & Locked-Review Control -->
+          <section class="panel" id="b10-vqa-panel" aria-labelledby="b10-vqa-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="b10-vqa-heading">Automated Context Visual QA</h2>
+                <span class="panel-sub" id="b10-vqa-sub">Context-bound send screenshots, Meta wall detection &amp; compliance guard</span>
+              </div>
+              <span class="state-chip ok" id="b10-vqa-chip">—</span>
+            </div>
+            <div class="tool-body">
+              <div class="b10-vqa-actions">
+                <button type="button" class="btn btn-sm" id="b10-btn-vqa-capture">Snap Live Context QA</button>
+                <button type="button" class="btn btn-sm btn-primary" id="b10-btn-vqa-audit">Run Visual QA Audit</button>
+                <button type="button" class="btn btn-sm btn-warn" id="b10-btn-ack-locked" hidden>Clear Reviewed Locks</button>
+              </div>
+              <div class="b10-vqa-findings" id="b10-vqa-findings"></div>
+              <div class="b10-vqa-grid" id="b10-vqa-grid"></div>
+            </div>
+          </section>
+
           <!-- Instant Alerts (Telegram / Webhook) -->
           <section class="panel" id="b10-alerts-panel" aria-labelledby="b10-alerts-heading">
             <div class="panel-head">

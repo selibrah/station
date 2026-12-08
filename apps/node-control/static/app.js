@@ -8258,6 +8258,130 @@
         aList.innerHTML = '<span style="font-size:13px;color:var(--ink-muted)">Tap Run 6-Point System Audit to verify Phone Station, Pocket AI, SQLite integrity, storage &amp; 150% Bio link.</span>';
       });
     }
+
+    // Automated Context Visual QA & Safe Locked-Review Control
+    const lockedRevCount = Number(b10.locked_review_count || 0);
+    const ackLockedBtn = document.getElementById('b10-btn-ack-locked');
+    if (ackLockedBtn) {
+      ackLockedBtn.hidden = lockedRevCount === 0;
+      ackLockedBtn.textContent = lockedRevCount > 0 ? `Clear Reviewed Locks (${lockedRevCount})` : 'Clear Reviewed Locks';
+    }
+
+    const vqa = b10.visual_qa || {};
+    const vqaLast = vqa.last_audit || null;
+    const vqaItems = Array.isArray(vqa.recent_items) ? vqa.recent_items.slice(0, 6) : [];
+    const vqaChip = document.getElementById('b10-vqa-chip');
+    const vqaSub = document.getElementById('b10-vqa-sub');
+    const vqaFindingsEl = document.getElementById('b10-vqa-findings');
+    const vqaGridEl = document.getElementById('b10-vqa-grid');
+
+    if (vqaChip) {
+      if (vqaLast && vqaLast.verdict) {
+        const verdictStr = String(vqaLast.verdict).toUpperCase();
+        const vScore = Number(vqaLast.score ?? 100);
+        vqaChip.textContent = `${verdictStr} ${vScore}/100`;
+        vqaChip.className = `state-chip ${verdictStr === 'PASS' ? 'ok' : (verdictStr === 'CRITICAL' ? 'fault' : 'warn')}`;
+      } else {
+        vqaChip.textContent = vqaItems.length > 0 ? `${vqa.recent_count ?? vqaItems.length} shots` : 'Ready';
+        vqaChip.className = 'state-chip';
+      }
+    }
+    if (vqaSub) {
+      if (vqaLast && vqaLast.summary) {
+        vqaSub.textContent = `${vqaLast.summary}${vqaLast.ts_human ? ` · ${vqaLast.ts_human}` : ''}`;
+      } else {
+        vqaSub.textContent = `${vqa.recent_count ?? vqaItems.length} context-bound QA capture(s) stored`;
+      }
+    }
+
+    if (vqaFindingsEl) {
+      const fList = Array.isArray(vqaLast?.findings) ? vqaLast.findings : [];
+      const fSig = fList.map((f) => `${f.severity}:${f.code}:${f.detail}`).join('|') || 'none';
+      updateContainerWithSig(vqaFindingsEl, fSig, () => {
+        vqaFindingsEl.replaceChildren();
+        if (!fList.length) {
+          vqaFindingsEl.appendChild(
+            safeEl('span', {
+              className: 'b10-vqa-pill ok',
+              textContent: vqaLast ? '0 compliance or Meta-wall findings' : 'Tap Run Visual QA Audit to inspect recent sends',
+            })
+          );
+        } else {
+          for (const f of fList) {
+            const sev = String(f.severity || 'warn').toLowerCase();
+            const cls = sev === 'critical' ? 'fault' : 'warn';
+            vqaFindingsEl.appendChild(
+              safeEl(
+                'span',
+                { className: `b10-vqa-pill ${cls}` },
+                safeEl('strong', { textContent: String(f.code || sev).toUpperCase() }),
+                safeEl('span', { textContent: ` — ${String(f.detail || '').slice(0, 120)}` })
+              )
+            );
+          }
+        }
+      });
+    }
+
+    if (vqaGridEl) {
+      const gSig = vqaItems.map((it) => `${it.capture_id || ''}:${it.image_url || ''}:${it.outcome || ''}:${it.actor_name || ''}`).join('|') || 'empty';
+      updateContainerWithSig(vqaGridEl, gSig, () => {
+        vqaGridEl.replaceChildren();
+        if (!vqaItems.length) {
+          vqaGridEl.appendChild(
+            safeEl('div', {
+              className: 'b10-vqa-empty',
+              textContent: 'No context QA screenshots yet — tap Snap Live Context QA or let Block 3/4 capture sends automatically.',
+            })
+          );
+          return;
+        }
+        for (const it of vqaItems) {
+          const imgUrl = safeAssetUrl(it.image_url || '');
+          const outRaw = String(it.outcome || 'unknown').toLowerCase();
+          const outCls = (outRaw === 'sent' || outRaw === 'ok' || outRaw === 'replied' || outRaw === 'live_snap')
+            ? 'ok'
+            : (outRaw.includes('fail') || outRaw.includes('block') || outRaw.includes('critical') ? 'fault' : 'warn');
+          const inboundShort = String(it.inbound_text || '').trim().slice(0, 84);
+          const outboundShort = String(it.outbound_text || '').trim().slice(0, 96);
+
+          const mediaEl = imgUrl
+            ? safeEl(
+                'a',
+                { className: 'b10-vqa-thumb-link', href: imgUrl, target: '_blank', rel: 'noopener noreferrer' },
+                safeEl('img', {
+                  className: 'b10-vqa-thumb',
+                  src: imgUrl,
+                  loading: 'lazy',
+                  alt: `QA ${it.page_key || 'page'} ${it.actor_name || ''}`.trim(),
+                })
+              )
+            : safeEl('div', { className: 'b10-vqa-thumb-placeholder', textContent: 'No image' });
+
+          const card = safeEl(
+            'article',
+            { className: 'b10-vqa-card' },
+            mediaEl,
+            safeEl(
+              'div',
+              { className: 'b10-vqa-meta' },
+              safeEl(
+                'div',
+                { className: 'b10-vqa-badges' },
+                safeEl('span', { className: 'state-chip', textContent: String(it.page_name || it.page_key || 'page') }),
+                safeEl('span', { className: 'state-chip', textContent: String(it.channel || 'context') }),
+                safeEl('span', { className: `state-chip ${outCls}`, textContent: String(it.outcome || 'snap') })
+              ),
+              safeEl('div', { className: 'b10-vqa-actor', textContent: String(it.actor_name || it.stage || 'Live Screen Context') }),
+              inboundShort ? safeEl('div', { className: 'b10-vqa-snippet', textContent: `In: ${inboundShort}` }) : null,
+              outboundShort ? safeEl('div', { className: 'b10-vqa-snippet', textContent: `Out: ${outboundShort}` }) : null,
+              it.ts_human ? safeEl('div', { className: 'b10-vqa-ts mono', textContent: String(it.ts_human) }) : null
+            )
+          );
+          vqaGridEl.appendChild(card);
+        }
+      });
+    }
   }
 
   function renderAlertsConfig(cfg) {
@@ -8431,6 +8555,48 @@
           : (r.reason || 'Storage clean — 0 stale files removed'));
       } catch (err) {
         if (err.message !== 'AUTH_REQUIRED') notify(`Prune error: ${err.message}`);
+      }
+    });
+  });
+  document.getElementById('b10-btn-vqa-capture')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    withBtnLock(btn, async () => {
+      try {
+        const res = await api('POST', 'api/v1/qa/capture', { note: 'Manual Block 10 Visual QA snap' });
+        await refreshBlock10(false);
+        const cap = res.capture || {};
+        notify(cap.screenshot_ok ? `Captured live QA (${cap.page_key || 'screen'})` : (cap.screenshot_error || cap.error || 'Visual QA snap finished'));
+      } catch (err) {
+        if (err.message !== 'AUTH_REQUIRED') notify(`Visual QA snap error: ${err.message}`);
+      }
+    });
+  });
+  document.getElementById('b10-btn-vqa-audit')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    withBtnLock(btn, async () => {
+      try {
+        const res = await api('POST', 'api/v1/qa/audit', { capture_live: true });
+        await refreshBlock10(false);
+        const aud = res.audit || {};
+        notify(aud.summary || `Visual QA ${aud.verdict || 'DONE'}`);
+      } catch (err) {
+        if (err.message !== 'AUTH_REQUIRED') notify(`Visual QA audit error: ${err.message}`);
+      }
+    });
+  });
+  document.getElementById('b10-btn-ack-locked')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    withBtnLock(btn, async () => {
+      try {
+        const res = await api('POST', 'api/v1/block10/acknowledge-locked', {
+          note: 'Human reviewed via Block 10 — permanently closed against auto-retry',
+        });
+        if (res.block10) renderBlock10(res.block10);
+        else await refreshBlock10(false);
+        const acked = Number(res.result?.acknowledged || 0);
+        notify(`Cleared ${acked} reviewed lock(s) — permanent dedupe protection stays 100% active`);
+      } catch (err) {
+        if (err.message !== 'AUTH_REQUIRED') notify(`Acknowledge lock error: ${err.message}`);
       }
     });
   });
