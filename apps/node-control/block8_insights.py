@@ -280,13 +280,15 @@ def merge_content_reel_rows(
         for raw in rows:
             if not isinstance(raw, dict):
                 continue
-            cap = str(raw.get("caption") or "").strip()
-            folded_cap = _fold_gene_text(cap)
-            if not folded_cap:
+            raw_cap = str(raw.get("caption") or "").replace("\u200b", "").strip()
+            # Strip Meta Business Suite platform prefix ('Facebook ', 'Instagram ', 'Reel ') so fresh & legacy rows dedupe 100%
+            cap = re.sub(r"^(?:facebook|instagram|reels?)\s+", "", raw_cap, flags=re.I).strip()
+            folded_cap = _fold_gene_text(cap).strip('"\'«»¿¡ ')
+            if not folded_cap or folded_cap.startswith(("open drop-down", "open dropdown")):
                 continue
             pname = str(raw.get("page") or raw.get("page_name") or "Sofía Bienestar").strip()
             pk = str(raw.get("page_key") or "").strip().lower() or _infer_page_key_from_name(pname)
-            key = (pk, folded_cap[:44])
+            key = (pk, folded_cap[:40])
 
             views_i = max(0, int(raw.get("views") or 0))
             likes_i = max(0, int(raw.get("likes") or 0))

@@ -388,7 +388,8 @@ class TestBrick1CloserFixes(unittest.TestCase):
         self.assertFalse(pages_registry.is_manychat_managed("carlos", pages_file=self.pages_file))
 
         # ManyChat-managed page yields cleanly without scanning or sending Brave DMs
-        with mock.patch.object(block3_closer, "scan_brave_inbox") as m_scan_sofia, \
+        with mock.patch.object(block3_closer, "is_us_sleep_window", return_value=False), \
+             mock.patch.object(block3_closer, "scan_brave_inbox") as m_scan_sofia, \
              mock.patch.object(block3_closer, "send_approved_dm") as m_send_sofia:
             sw_sofia = block3_closer.run_auto_closer_sweep(force=False, page_key="sofia")
         self.assertTrue(sw_sofia["ok"])

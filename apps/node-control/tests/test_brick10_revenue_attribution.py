@@ -439,6 +439,23 @@ class TestBrick10RevenueAttribution(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertNotIn("innerHTML", m.group(0))
 
+    def test_06_merge_content_reel_rows_dedupes_facebook_prefix_and_ui_chrome(self):
+        """Live S20 FE catch: fresh 'Facebook <caption...>' and legacy '<caption...>' must dedupe to 1 row (no 2x views inflation)."""
+        legacy = [
+            {"page_key": "sofia", "caption": "2 gomitas cero azúcar con mi cena y adiós antojos nocturnos", "views": 201832},
+            {"page_key": "sofia", "caption": '"Amiga, ¿esas gomitas para qué son?" La rutina de 2 gomitas', "views": 60870},
+        ]
+        fresh = [
+            {"page_key": "sofia", "caption": "Facebook 2 gomitas cero azúcar con mi cena y adiós antojos", "views": 243882},
+            {"page_key": "sofia", "caption": 'Facebook "Amiga, ¿esas gomitas para qué son?" La rutina', "views": 72783},
+            {"page_key": "carlos", "caption": "Open Drop-down \u200b", "views": 33012},
+        ]
+        merged = block8_insights.merge_content_reel_rows(legacy, fresh)
+        self.assertEqual(len(merged), 2, f"Expected 2 deduped Reels (UI chrome dropped), got {merged}")
+        total = sum(int(r["views"]) for r in merged)
+        self.assertEqual(total, 243882 + 72783)
+        self.assertFalse(any(r["caption"].lower().startswith("facebook ") for r in merged))
+
 
 if __name__ == "__main__":
     unittest.main()
