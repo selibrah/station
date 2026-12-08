@@ -1654,7 +1654,8 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
                 cue = TOURNAMENT_CAMERA_CUES[(take_idx - 1) % len(TOURNAMENT_CAMERA_CUES)]
                 take_visual = f"{visual.rstrip('. ')}. {cue}"
             else:
-                take_visual = visual.rstrip(". ") + ". Authentic candid handheld smartphone selfie framing, natural real-life lighting, zero product pitch."
+                cue = "Authentic candid handheld smartphone selfie framing, natural real-life lighting, zero product pitch."
+                take_visual = f"{visual.rstrip('. ')}. {cue}"
             emit("ok", "generating_flow", f"Stage 2/5 ({pg_name} Take {take_idx}/{n_takes}): Generating 8s 9:16 video in Google Flow ({FLOW_CLIP_COST} cr)...", page_key=pk)
             if include_jar_in_flow:
                 fl_start = block2_ai.start_flow_generate_job(

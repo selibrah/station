@@ -1467,6 +1467,24 @@ def start_publish_job(
                         )
                         return has_name and has_manage and not has_switch
 
+                    def _wait_profile_hydrated(expected_name: str, max_wait: float = 14.0) -> list[dict[str, Any]]:
+                        deadline = time.time() + max_wait
+                        last_els: list[dict[str, Any]] = []
+                        while time.time() < deadline:
+                            s_cur = _snap()
+                            block3_closer.assert_brave_valid(s_cur)
+                            last_els = s_cur.get("elements") or []
+                            if (
+                                _is_acting_as_page(last_els, expected_name)
+                                or _find_ref(last_els, role="button", exact="Switch")
+                                or _find_ref(last_els, role="button", exact="Switch Now")
+                                or _find_ref(last_els, role="button", contains="Switch")
+                                or (len(last_els) > 15 and any(expected_name.lower() in (e.get("label") or "").lower() for e in last_els))
+                            ):
+                                return last_els
+                            time.sleep(1.5)
+                        return last_els
+
                     page_locked = False
                     if target_page_id:
                         _PUB_JOB["stage"] = f"Verifying Facebook Page-Lock for {target_page_name}..."
@@ -1476,10 +1494,8 @@ def start_publish_job(
                             {"action": "open_app", "package": BRAVE_PKG, "url": f"https://www.facebook.com/profile.php?id={target_page_id}"},
                             timeout=10.0,
                         )
-                        time.sleep(5.0)
-                        sw_snap = _snap()
-                        block3_closer.assert_brave_valid(sw_snap)
-                        sw_els = sw_snap.get("elements") or []
+                        time.sleep(3.5)
+                        sw_els = _wait_profile_hydrated(target_page_name, max_wait=14.0)
                         if not _is_acting_as_page(sw_els, target_page_name):
                             _PUB_JOB["stage"] = f"Switching Facebook profile to {target_page_name}..."
                             sw_ref = (
@@ -1499,17 +1515,15 @@ def start_publish_job(
                                 )
                                 if conf_ref:
                                     _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": conf_ref}, timeout=10.0)
-                                time.sleep(5.0)
+                                time.sleep(4.0)
                                 _http_json(
                                     "POST",
                                     f"{PHONE_STATION_URL}/act",
                                     {"action": "open_app", "package": BRAVE_PKG, "url": f"https://www.facebook.com/profile.php?id={target_page_id}"},
                                     timeout=10.0,
                                 )
-                                time.sleep(4.5)
-                                sw_snap = _snap()
-                                block3_closer.assert_brave_valid(sw_snap)
-                                sw_els = sw_snap.get("elements") or []
+                                time.sleep(3.5)
+                                sw_els = _wait_profile_hydrated(target_page_name, max_wait=14.0)
                         page_locked = _is_acting_as_page(sw_els, target_page_name)
 
                     def _open_fb_reels_create() -> dict[str, Any]:
