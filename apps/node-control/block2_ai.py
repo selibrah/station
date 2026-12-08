@@ -1149,6 +1149,51 @@ def _ensure_flow_editor_ready(
     return st_ref, s
 
 
+def _find_flow_more_button(d_els: list[dict[str, Any]]) -> str | None:
+    """
+    Locate the Flow video lightbox top-toolbar overflow ('More') button across any
+    Android screen width (720p Redmi 13C, 1080p Galaxy S20 FE, 1440p, etc.).
+    1. Structural match: unlabeled button positioned directly between 'Show asset info'
+       and 'Show/hide history' on the same top toolbar row.
+    2. Proportional fallback: unlabeled top-row button within 55%-82% screen width.
+    """
+    info_e = next((e for e in d_els if e.get("label") == "Show asset info" and e.get("bounds")), None)
+    hist_e = next((e for e in d_els if e.get("label") == "Show/hide history" and e.get("bounds")), None)
+    if info_e and hist_e:
+        ix2 = info_e["bounds"][2]
+        hx1 = hist_e["bounds"][0]
+        iy1 = info_e["bounds"][1]
+        for e in d_els:
+            b = e.get("bounds")
+            if (
+                e.get("role") == "button"
+                and not (e.get("label") or "")
+                and b
+                and b[0] >= ix2 - 12
+                and b[2] <= hx1 + 12
+                and abs(b[1] - iy1) <= 36
+            ):
+                return "@" + str(e["ref"])
+
+    screen_w = max((int((e.get("bounds") or [0, 0, 0, 0])[2]) for e in d_els if e.get("bounds")), default=1080)
+    screen_h = max((int((e.get("bounds") or [0, 0, 0, 0])[3]) for e in d_els if e.get("bounds")), default=2400)
+    min_x = int(screen_w * 0.55)
+    max_x = int(screen_w * 0.82)
+    max_y = max(240, int(screen_h * 0.22))
+    return next(
+        (
+            "@" + str(e["ref"])
+            for e in d_els
+            if e.get("role") == "button"
+            and not (e.get("label") or "")
+            and e.get("bounds")
+            and min_x <= e["bounds"][0] <= max_x
+            and e["bounds"][1] < max_y
+        ),
+        None,
+    )
+
+
 def _flow_generate_worker(
     full_prompt: str,
     on_event: Any = None,
@@ -1233,13 +1278,15 @@ def _flow_generate_worker(
             raise RuntimeError("PRODUCT LOCK BLOCKED: Ingredients cleared after Settings toggle — 0 credits spent")
 
         before_thumbs = {e.get("label") for e in els2 if (e.get("label") or "").startswith("Generated video thumbnail")}
+        screen_h = max((int((e.get("bounds") or [0, 0, 0, 0])[3]) for e in els2 if e.get("bounds")), default=1600)
+        prompt_min_y = max(600, int(screen_h * 0.50))
         prompt_ref = None
         gen_ref = None
         for e in els2:
             if e.get("label") == "Start generation":
                 gen_ref = "@" + str(e["ref"])
             b = e.get("bounds") or [0, 0, 0, 0]
-            if e.get("role") == "input" and e.get("resource_id") != "url_bar" and b[1] >= 1000:
+            if e.get("role") == "input" and e.get("resource_id") != "url_bar" and b[1] >= prompt_min_y:
                 prompt_ref = "@" + str(e["ref"])
         if not prompt_ref or not gen_ref:
             raise RuntimeError("Could not locate Flow prompt input or Start generation button")
@@ -1311,10 +1358,7 @@ def _flow_generate_worker(
         time.sleep(2.2)
         sd = _phone_snap()
         d_els = sd.get("elements") or []
-        more_ref = next(
-            ("@" + str(e["ref"]) for e in d_els if e.get("role") == "button" and not (e.get("label") or "") and e.get("bounds") and 640 <= e["bounds"][0] <= 840 and e["bounds"][1] < 460),
-            None,
-        )
+        more_ref = _find_flow_more_button(d_els)
         if more_ref:
             _phone_act({"action": "tap", "target": more_ref})
             time.sleep(1.2)

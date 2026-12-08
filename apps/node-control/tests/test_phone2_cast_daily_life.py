@@ -142,6 +142,33 @@ class TestPhone2CastAndDailyLife(unittest.TestCase):
         self.assertTrue(block9_strategist.should_pick_daily_life_slot("elena", 0.67))
         self.assertFalse(block9_strategist.should_pick_daily_life_slot("elena", 0.0))
 
+    def test_08_find_flow_more_button_720p_and_1080p(self):
+        # Exact Phone #2 Redmi 13C (720x1600) Flow video edit toolbar
+        els_720 = [
+            {"ref": "e3", "role": "button", "label": "Show asset info", "bounds": [360, 110, 428, 178]},
+            {"ref": "e4", "role": "button", "label": "", "bounds": [444, 110, 512, 178]},
+            {"ref": "e5", "role": "button", "label": "Show/hide history", "bounds": [528, 110, 596, 178]},
+            {"ref": "e6", "role": "button", "label": "Done editing", "bounds": [612, 110, 680, 178]},
+            {"ref": "e8", "role": "button", "label": "", "bounds": [504, 244, 574, 312]},
+        ]
+        self.assertEqual(block2_ai._find_flow_more_button(els_720), "@e4")
+
+        # Exact Phone #1 Galaxy S20 FE (1080x2400) toolbar
+        els_1080 = [
+            {"ref": "e3", "role": "button", "label": "Show asset info", "bounds": [540, 160, 640, 260]},
+            {"ref": "e4", "role": "button", "label": "", "bounds": [670, 160, 770, 260]},
+            {"ref": "e5", "role": "button", "label": "Show/hide history", "bounds": [800, 160, 900, 260]},
+            {"ref": "e20", "role": "button", "label": "Chrome", "bounds": [920, 2200, 1080, 2400]},
+        ]
+        self.assertEqual(block2_ai._find_flow_more_button(els_1080), "@e4")
+
+        # Proportional fallback when anchor labels are absent
+        els_fallback_720 = [
+            {"ref": "e4", "role": "button", "label": "", "bounds": [444, 110, 512, 178]},
+            {"ref": "e20", "role": "button", "label": "Bottom", "bounds": [0, 1450, 720, 1600]},
+        ]
+        self.assertEqual(block2_ai._find_flow_more_button(els_fallback_720), "@e4")
+
 
 if __name__ == "__main__":
     unittest.main()
