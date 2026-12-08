@@ -1371,6 +1371,31 @@ def _find_buyer_row(conn: sqlite3.Connection, buyer_name_or_key: str) -> sqlite3
     return None
 
 
+_NON_US_OUTBOUND_CLOSURE_RE = re.compile(
+    r"(?:no hacemos env[ií]os|solo (?:se venden|hacemos env[ií]os) en (?:amazon )?ee\.?\s*uu\.? y no|fuera de ee\.?\s*uu\.?|familiar o conocido all[aá]|only ship(?:s|ping)? within the u\.?s\.?)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_us_buyer_history(
+    city_state: str,
+    inbound_msgs: list[str],
+    outbound_msgs: list[str],
+) -> bool:
+    """True if profile city, ANY inbound message, or ANY prior US-only closure reply marks this buyer non-US."""
+    if city_state and _detect_non_us_latam_safe(city_state):
+        return True
+    for m in inbound_msgs:
+        if m and _detect_non_us_latam_safe(m):
+            return True
+    for m in outbound_msgs:
+        if not m:
+            continue
+        if _detect_non_us_latam_safe(m) or _NON_US_OUTBOUND_CLOSURE_RE.search(m):
+            return True
+    return False
+
+
 def list_nudge_candidates(
     page_key: str = "all",
     *,
@@ -1390,15 +1415,22 @@ def list_nudge_candidates(
 
         latest_in: dict[str, str] = {}
         latest_out: dict[str, str] = {}
+        all_in: dict[str, list[str]] = {}
+        all_out: dict[str, list[str]] = {}
         for mr in conn.execute(
             "SELECT buyer_key, direction, body FROM buyer_messages ORDER BY ts DESC, id DESC"
         ).fetchall():
             bk = str(mr["buyer_key"])
             d = str(mr["direction"] or "").lower()
-            if d == "inbound" and bk not in latest_in:
-                latest_in[bk] = str(mr["body"] or "")
-            elif d == "outbound" and bk not in latest_out:
-                latest_out[bk] = str(mr["body"] or "")
+            body = str(mr["body"] or "")
+            if d == "inbound":
+                if bk not in latest_in:
+                    latest_in[bk] = body
+                all_in.setdefault(bk, []).append(body)
+            elif d == "outbound":
+                if bk not in latest_out:
+                    latest_out[bk] = body
+                all_out.setdefault(bk, []).append(body)
 
         candidates: list[dict[str, Any]] = []
         r1_eligible = 0
@@ -1459,9 +1491,14 @@ def list_nudge_candidates(
                 continue
             if link_at <= 0.0:
                 continue
-            # 8b. Explicit non-US LatAm last inbound message
-            last_in_text = latest_in.get(prof["buyer_key"], "")
-            if last_in_text and _detect_non_us_latam_safe(last_in_text):
+            # 8b. Strict Non-US / LatAm exclusion across city_state, ALL inbound messages, AND prior US-only closures
+            bk = prof["buyer_key"]
+            last_in_text = latest_in.get(bk, "")
+            if _is_non_us_buyer_history(
+                str(prof.get("city_state") or ""),
+                all_in.get(bk, []),
+                all_out.get(bk, []),
+            ):
                 continue
 
             # --- Cadence rules ---

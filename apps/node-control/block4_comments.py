@@ -31,6 +31,7 @@ from typing import Any
 
 import block2_ai
 import block3_closer
+import node_platform
 import buyer_memory
 import pages_registry
 import pipeline_guardrails
@@ -2495,14 +2496,46 @@ def send_public_comment_reply(
             _add_step(steps, "write_ahead_lock", True, t0, f"idem={intent.get('idem_key', '')}")
 
             # Step 1: Paste with submit=False FIRST!
-            p_ok, p_code, _, p_data = _http_json(
-                "POST",
-                f"{PHONE_STATION_URL}/act",
-                {"action": "type", "target": reply_input, "value": " " + clean, "submit": False, "include_snapshot": False},
-                timeout=12.0,
-            )
+            # Meta's Reply button already focuses the inline composer with the caret at the end of
+            # any prefilled author mention tag. Try @focused first on Android so we never center-tap
+            # mid-surname (e.g. "Maribel Quinta <reply>nilla"); fall back to target ref if Lexical ignores it.
+            had_submit_before = bool(_find_inline_submit_btn(snap2.get("elements") or [], reply_bounds2))
+            used_focused_paste = False
+            p_ok = False
+            p_code = 0
+            p_data: Any = None
+            if not node_platform.IS_PC:
+                f_ok, f_code, _, f_data = _http_json(
+                    "POST",
+                    f"{PHONE_STATION_URL}/act",
+                    {"action": "type", "target": "@focused", "value": " " + clean, "submit": False, "include_snapshot": False},
+                    timeout=12.0,
+                )
+                if f_ok and isinstance(f_data, dict) and f_data.get("ok"):
+                    time.sleep(0.5)
+                    chk_snap = _snap_comments_page(navigate=False)
+                    chk_els = chk_snap.get("elements") or []
+                    chk_has = _input_has_pasted_text(
+                        chk_snap,
+                        reply_input,
+                        clean,
+                        reply_bounds=reply_bounds2,
+                        exclude_text=inb_final,
+                    )
+                    chk_sub = _find_inline_submit_btn(chk_els, reply_bounds2)
+                    if chk_has or (not had_submit_before and bool(chk_sub)):
+                        used_focused_paste = True
+                        p_ok, p_code, p_data = f_ok, f_code, f_data
+
+            if not used_focused_paste:
+                p_ok, p_code, _, p_data = _http_json(
+                    "POST",
+                    f"{PHONE_STATION_URL}/act",
+                    {"action": "type", "target": reply_input, "value": " " + clean, "submit": False, "include_snapshot": False},
+                    timeout=12.0,
+                )
             paste_ok = bool(p_ok and isinstance(p_data, dict) and p_data.get("ok"))
-            _add_step(steps, "paste_reply", paste_ok, t0, f"HTTP {p_code}")
+            _add_step(steps, "paste_reply", paste_ok, t0, f"HTTP {p_code} ({'@focused' if used_focused_paste else 'target_ref'})")
             if not paste_ok:
                 ms = round((time.monotonic() - t0) * 1000, 1)
                 _ledger_abort(item_id, attempt_id, reason=f"Paste failed HTTP {p_code}", mark_skipped=False, steps=steps, total_ms=ms, db_path=db_path)
