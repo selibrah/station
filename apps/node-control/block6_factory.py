@@ -901,6 +901,7 @@ def score_video_candidate_qa(
     page_key: str = "",
     hook_text: str = "",
     use_ai: bool = True,
+    strict_vision: bool = False,
 ) -> dict[str, Any]:
     """
     Score a candidate Flow/Factory MP4 on 0..100 for Best-of-N Tournament selection:
@@ -1103,6 +1104,12 @@ def score_video_candidate_qa(
         total_score = min(total_score, 50)
         reasons.insert(0, "Vision QA rejected: distorted face")
 
+    vision_multimodal = bool(b64_strip and ai_used)
+    if strict_vision and not vision_multimodal:
+        vision_rejected = True
+        total_score = min(total_score, 55)
+        reasons.insert(0, "Strict Vision QA failed closed: Pocket AI Vision did not verify keyframes")
+
     passed = bool(total_score >= 60 and tech_ok and not med_hit and not dm_hit and not vision_rejected)
     if passed and not reasons:
         reasons.append(f"QA PASS ({total_score}/100)")
@@ -1111,7 +1118,7 @@ def score_video_candidate_qa(
         "file": vp.name,
         "score": total_score,
         "passed": passed,
-        "vision_multimodal": bool(b64_strip and ai_used),
+        "vision_multimodal": vision_multimodal,
         "bottle_ok": bottle_ok,
         "face_ok": face_ok,
         "reasons": reasons,
@@ -1133,6 +1140,90 @@ def score_video_candidate_qa(
             "keyframes_checked": extracted_frames,
             "keyframes": frame_metrics,
         },
+    }
+
+
+def run_post_composite_qa(
+    video_path: Path,
+    *,
+    info: dict[str, Any] | None = None,
+    lufs: float | None = None,
+) -> dict[str, Any]:
+    """Phase 3 Post-Composite QA: verify finished 9:16 MP4 for blank/frozen frames & safe-zone occlusion margins."""
+    probe = dict(info) if isinstance(info, dict) and info else probe_media(video_path)
+    sentinel = evaluate_reel_qa(probe, lufs=lufs)
+    dur = float(probe.get("duration_sec") or 0.0)
+    safe_zone_ok = True
+    blank_or_frozen = False
+    issues: list[str] = []
+    frames_checked = 0
+
+    if video_path.is_file() and FFMPEG and Path(FFMPEG).exists():
+        try:
+            with tempfile.TemporaryDirectory(prefix="post_qa_") as td:
+                stamps = [round(max(0.1, dur * frac), 2) for frac in (0.15, 0.50, 0.85)] if dur > 0 else [0.5, 2.0, 3.5]
+                grays: list[Any] = []
+                bad_frames = 0
+                for idx, ts_mark in enumerate(stamps):
+                    jpg = Path(td) / f"pc_{idx}.jpg"
+                    r = subprocess.run(
+                        [FFMPEG, "-y", "-ss", str(ts_mark), "-i", str(video_path), "-vframes", "1", "-q:v", "5", str(jpg)],
+                        capture_output=True,
+                        timeout=10,
+                    )
+                    if r.returncode == 0 and jpg.is_file() and jpg.stat().st_size > 400:
+                        frames_checked += 1
+                        try:
+                            from PIL import Image, ImageChops, ImageStat  # type: ignore
+
+                            with Image.open(jpg) as im:
+                                gray = im.convert("L")
+                                st = ImageStat.Stat(gray)
+                                mean_l = float(st.mean[0])
+                                std_l = float(st.stddev[0])
+                                if mean_l < 10.0 or mean_l > 248.0 or std_l < 8.0:
+                                    bad_frames += 1
+                                w, h = gray.size
+                                center_band = gray.crop((0, int(h * 0.15), w, int(h * 0.76)))
+                                c_std = float(ImageStat.Stat(center_band).stddev[0])
+                                if c_std < 8.0:
+                                    safe_zone_ok = False
+                                grays.append(gray.resize((90, 160)))
+                        except Exception:
+                            pass
+                if frames_checked > 0 and bad_frames >= frames_checked:
+                    blank_or_frozen = True
+                    issues.append("Blank/black post-composite frames detected")
+                if len(grays) >= 2:
+                    try:
+                        from PIL import ImageChops, ImageStat  # type: ignore
+
+                        diffs = [float(ImageStat.Stat(ImageChops.difference(grays[i], grays[i + 1])).mean[0]) for i in range(len(grays) - 1)]
+                        if diffs and max(diffs) < 1.2:
+                            blank_or_frozen = True
+                            issues.append("Frozen post-composite frames detected")
+                    except Exception:
+                        pass
+                if not safe_zone_ok:
+                    issues.append("Safe-zone visual contrast too low (possible caption/HUD occlusion)")
+        except Exception:
+            pass
+
+    if not sentinel.get("passed"):
+        for c in sentinel.get("checks") or []:
+            if not c.get("ok"):
+                issues.append(f"{c['name']}: {c['detail']}")
+
+    passed = bool(sentinel.get("passed") and safe_zone_ok and not blank_or_frozen)
+    return {
+        "ok": True,
+        "passed": passed,
+        "sentinel_passed": bool(sentinel.get("passed")),
+        "safe_zone_ok": safe_zone_ok,
+        "blank_or_frozen": blank_or_frozen,
+        "frames_checked": frames_checked,
+        "lufs": lufs,
+        "issues": issues,
     }
 
 
@@ -1479,6 +1570,7 @@ def start_build_reel_job(
                 final_info = probe_media(final_path)
                 lufs = measure_integrated_lufs(final_path)
                 qa = evaluate_reel_qa(final_info, lufs=lufs)
+                post_qa = run_post_composite_qa(final_path, info=final_info, lufs=lufs)
                 ensure_thumbnail(final_path)
 
                 _BUILD_JOB.update({
@@ -1490,6 +1582,7 @@ def start_build_reel_job(
                     "duration_sec": final_info["duration_sec"],
                     "size_mb": final_info["size_mb"],
                     "qa": qa,
+                    "post_composite_qa": post_qa,
                     "error": "",
                     "face_safe_y": face_safe_y,
                     "karaoke_frames": karaoke_frames,

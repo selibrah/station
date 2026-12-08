@@ -63,6 +63,9 @@ import node_platform
 import pages_registry
 import pc_tunnel_setup
 import pipeline_guardrails
+import qa_alerts
+import qa_closed_loop
+import qa_rbac
 import qa_screenshots
 
 try:
@@ -1899,6 +1902,11 @@ def watchdog_loop() -> None:
                 block12_chronicle.observe_state_deltas(services=services, meta=meta, battery=batt_obs)
                 if tick_count % 10 == 1:
                     block12_chronicle.sync_economic_and_delivery_deltas()
+                if tick_count % 2 == 1:
+                    qa_alerts.evaluate_watchdog_alerts(
+                        hw_gates=collect_hw_gates(force=False),
+                        node_label=NODE_NAME,
+                    )
             except Exception:
                 pass
 
@@ -2061,24 +2069,32 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         ip = self.client_address[0] if self.client_address else ""
         return ip in ("127.0.0.1", "::1")
 
-    def _is_authenticated(self) -> bool:
-        if os.environ.get("NODE_CONTROL_NO_AUTH") == "1":
-            return True
-        if self._is_loopback_direct():
-            return True
+    def _get_auth_principal(self) -> dict[str, Any] | None:
+        if os.environ.get("NODE_CONTROL_NO_AUTH") == "1" or self._is_loopback_direct():
+            return {"id": "owner", "name": "Studio Owner", "role": "owner", "assigned_pages": ["*"], "token_ver": 1}
+        cfg = ensure_auth_config()
         cookie_hdr = self.headers.get("Cookie") or ""
         if cookie_hdr:
             c = SimpleCookie()
             try:
                 c.load(cookie_hdr)
-                if SESSION_COOKIE in c and verify_session_token(c[SESSION_COOKIE].value):
-                    return True
+                if SESSION_COOKIE in c:
+                    pr = qa_rbac.verify_principal_token(
+                        c[SESSION_COOKIE].value, hmac_secret_hex=cfg["hmac_secret"]
+                    )
+                    if pr is not None:
+                        return pr
             except Exception:
                 pass
         auth_hdr = self.headers.get("Authorization") or ""
-        if auth_hdr.startswith("Bearer ") and verify_passphrase(auth_hdr[7:]):
-            return True
-        return False
+        if auth_hdr.startswith("Bearer "):
+            return qa_rbac.authenticate_operator_passphrase(
+                auth_hdr[7:], owner_verify_fn=verify_passphrase
+            )
+        return None
+
+    def _is_authenticated(self) -> bool:
+        return self._get_auth_principal() is not None
 
     def _client_ip(self) -> str:
         peer = self.client_address[0] if self.client_address else "unknown"
@@ -2130,11 +2146,30 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
-    def _require_auth(self) -> bool:
-        if self._is_authenticated():
-            return True
-        self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "auth_required": True, "error": "Sign in required"})
-        return False
+    def _require_auth(
+        self,
+        *,
+        allowed_roles: tuple[str, ...] = ("owner",),
+        page_key: str = "",
+    ) -> dict[str, Any] | None:
+        pr = self._get_auth_principal()
+        if pr is None:
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "auth_required": True, "error": "Sign in required"})
+            return None
+        role = str(pr.get("role") or "")
+        if role not in allowed_roles:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "forbidden": True, "error": f"Role '{role}' is not permitted for this endpoint (requires {', '.join(allowed_roles)})"},
+            )
+            return None
+        if page_key and not qa_rbac.principal_can_access_page(pr, page_key):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "forbidden": True, "error": f"Page '{page_key}' is outside your assigned QA scope"},
+            )
+            return None
+        return pr
 
     def _require_client_workspace(self, query: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
         b = body if isinstance(body, dict) else {}
@@ -2253,7 +2288,24 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, block14_client_portal.collect_operator_portal_summary(base_url=base_url))
             return
         if path == "/api/v1/auth/status":
-            self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
+            pr = self._get_auth_principal()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "authenticated": pr is not None,
+                    "principal": (
+                        {
+                            "id": pr["id"],
+                            "name": pr["name"],
+                            "role": pr["role"],
+                            "assigned_pages": pr["assigned_pages"],
+                        }
+                        if pr is not None
+                        else None
+                    ),
+                },
+            )
             return
         if path == "/api/v1/runtime":
             if not self._require_auth():
@@ -2388,18 +2440,60 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/v1/qa/dashboard":
-            if not self._require_auth():
+            pr = self._require_auth(allowed_roles=("owner", "qa_manager"))
+            if not pr:
                 return
             inc_peers = _query_param(query, "peers", "1").lower() not in ("0", "false", "no")
             ws_slug = _query_param(query, "slug", "rootation") or "rootation"
+            dash = block15_account_qa.collect_fleet_qa_dashboard(
+                hw_gates=collect_hw_gates(),
+                include_peers=inc_peers,
+                workspace_slug=ws_slug,
+            )
+            scoped = qa_rbac.filter_dashboard_for_principal(dash, pr)
+            scoped["audit_chain"] = qa_rbac.verify_audit_chain()
+            scoped["alerts"] = qa_alerts.get_alerts_status(assigned_pages=pr.get("assigned_pages"))
+            scoped["closed_loop"] = qa_closed_loop.collect_closed_loop_status(assigned_pages=pr.get("assigned_pages"))
+            self._send_json(HTTPStatus.OK, scoped)
+            return
+        if path == "/api/v1/rbac/operators":
+            pr = self._require_auth(allowed_roles=("owner",))
+            if not pr:
+                return
             self._send_json(
                 HTTPStatus.OK,
-                block15_account_qa.collect_fleet_qa_dashboard(
-                    hw_gates=collect_hw_gates(),
-                    include_peers=inc_peers,
-                    workspace_slug=ws_slug,
-                ),
+                {
+                    "ok": True,
+                    "operators": qa_rbac.list_operators(),
+                    "audit_chain": qa_rbac.verify_audit_chain(),
+                    "recent_audit": qa_rbac.load_audit_entries(limit=40, principal=pr),
+                },
             )
+            return
+        if path == "/api/v1/qa/audit-chain":
+            pr = self._require_auth(allowed_roles=("owner", "qa_manager"))
+            if not pr:
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "chain": qa_rbac.verify_audit_chain(),
+                    "entries": qa_rbac.load_audit_entries(limit=50, principal=pr),
+                },
+            )
+            return
+        if path == "/api/v1/qa/alerts/status":
+            pr = self._require_auth(allowed_roles=("owner", "qa_manager"))
+            if not pr:
+                return
+            self._send_json(HTTPStatus.OK, qa_alerts.get_alerts_status(assigned_pages=pr.get("assigned_pages")))
+            return
+        if path == "/api/v1/qa/closed-loop/status":
+            pr = self._require_auth(allowed_roles=("owner", "qa_manager"))
+            if not pr:
+                return
+            self._send_json(HTTPStatus.OK, qa_closed_loop.collect_closed_loop_status(assigned_pages=pr.get("assigned_pages")))
             return
         if path == "/api/v1/qa/peer-snapshot":
             peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
@@ -2412,7 +2506,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/v1/qa/peer-media":
-            if not self._require_auth():
+            if not self._require_auth(allowed_roles=("owner", "qa_manager")):
                 return
             ep = _query_param(query, "endpoint", "")
             mp = _query_param(query, "path", "")
@@ -2809,17 +2903,32 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"ok": False, "error": "Too many attempts — wait 1 minute"})
                 return
             passphrase = str(body.get("passphrase") or "")
-            if not verify_passphrase(passphrase):
+            pr = qa_rbac.authenticate_operator_passphrase(passphrase, owner_verify_fn=verify_passphrase)
+            if pr is None:
                 append_event("warn", f"Rejected invalid login attempt from {self._client_key()}")
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Wrong access code"})
                 return
-            tok = issue_session_token()
+            cfg = ensure_auth_config()
+            tok = qa_rbac.issue_principal_token(pr, hmac_secret_hex=cfg["hmac_secret"], ttl_sec=SESSION_TTL_SEC)
             is_https = (self.headers.get("X-Forwarded-Proto") == "https")
             cookie = f"{SESSION_COOKIE}={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SEC}"
             if is_https:
                 cookie += "; Secure"
-            append_event("ok", f"Authenticated control session from {self._client_key()}")
-            self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": True}, extra_headers=[("Set-Cookie", cookie)])
+            append_event("ok", f"Authenticated {pr['role']} session ({pr['name']}) from {self._client_key()}")
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "authenticated": True,
+                    "principal": {
+                        "id": pr["id"],
+                        "name": pr["name"],
+                        "role": pr["role"],
+                        "assigned_pages": pr["assigned_pages"],
+                    },
+                },
+                extra_headers=[("Set-Cookie", cookie)],
+            )
             return
 
         if path == "/api/v1/auth/logout":
@@ -2843,7 +2952,20 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 target_url=str(body.get("target_url") or ""),
             )
             if res.get("ok"):
-                append_event("info", f"Client note [{ws['slug']}] ({res['note']['category']}): {res['note']['body'][:80]}")
+                nt = res["note"]
+                append_event("info", f"Client note [{ws['slug']}] ({nt['category']}): {nt['body'][:80]}")
+                try:
+                    nt_cat = str(nt.get("category") or "revision").lower()
+                    nt_pk = block15_account_qa._infer_note_page_key(nt) or "general"
+                    qa_alerts.emit_alert(
+                        tier="P0" if nt_cat == "priority" else "P1",
+                        dedup_key=f"client_note:{nt['id']}",
+                        title=f"Client Portal ({nt_cat.upper()}): {nt.get('target_label') or ws['slug']}",
+                        body=f"{nt.get('author_name', 'Client')}: {nt['body'][:220]}",
+                        page_key=nt_pk,
+                    )
+                except Exception:
+                    pass
             self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             return
         if path == "/api/v1/client/notes/reply":
@@ -2893,7 +3015,40 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             return
 
-        if not self._require_auth():
+        if path == "/api/v1/qa/action":
+            act = str(body.get("action") or "").strip().lower()
+            target_pk = str(body.get("page_key") or "").strip().lower()
+            pr = self._require_auth(allowed_roles=("owner", "qa_manager"), page_key=target_pk if target_pk and target_pk != "general" else "")
+            if not pr:
+                return
+            if pr["role"] != "owner" and not target_pk:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "forbidden": True, "error": "Scoped QA action requires an assigned page_key"})
+                return
+            act_body = dict(body)
+            act_body["actor"] = pr["name"]
+            res = block15_account_qa.dispatch_qa_action(act, act_body)
+            if res.get("ok"):
+                qa_rbac.append_audit_event(
+                    principal=pr,
+                    action=f"qa:{act}",
+                    page_key=target_pk,
+                    target_id=str(body.get("item_id") or body.get("note_id") or body.get("target_id") or target_pk),
+                    details={"reason_code": body.get("reason_code", ""), "channel": body.get("channel", ""), "frozen": body.get("frozen")},
+                )
+                append_event("ok", f"QA Cockpit action '{act}' by {pr['name']} ({pr['role']}) on page='{target_pk}'")
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+
+        if path == "/api/v1/qa/closed-loop/replay-eval":
+            pr = self._require_auth(allowed_roles=("owner", "qa_manager"))
+            if not pr:
+                return
+            self._send_json(HTTPStatus.OK, qa_closed_loop.run_gold_replay_eval())
+            return
+
+        # All remaining POST endpoints strictly require OWNER role (blocks qa_manager from secrets/fleet/provisioning)
+        pr_owner = self._require_auth(allowed_roles=("owner",))
+        if not pr_owner:
             return
         if path != "/api/v1/translate":
             invalidate_runtime_cache()
@@ -3155,12 +3310,86 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             rep = qa_screenshots.run_visual_qa_audit(capture_live=capture_live)
             self._send_json(HTTPStatus.OK, {"ok": bool(rep.get("ok")), "audit": rep})
             return
-        if path == "/api/v1/qa/action":
-            act = str(body.get("action") or "").strip().lower()
-            res = block15_account_qa.dispatch_qa_action(act, body)
+        if path == "/api/v1/rbac/operators":
+            res = qa_rbac.upsert_operator(
+                operator_id=str(body.get("id") or ""),
+                name=str(body.get("name") or ""),
+                role=str(body.get("role") or "qa_manager"),
+                assigned_pages=body.get("assigned_pages"),
+                passphrase=str(body.get("passphrase") or ""),
+                active=bool(body.get("active", True)),
+            )
             if res.get("ok"):
-                append_event("ok", f"QA Cockpit action '{act}' on page='{body.get('page_key', '')}'")
+                qa_rbac.append_audit_event(
+                    principal=pr_owner,
+                    action="rbac:upsert_operator",
+                    page_key="*",
+                    target_id=str((res.get("operator") or {}).get("id") or ""),
+                    details={"role": (res.get("operator") or {}).get("role"), "assigned_pages": (res.get("operator") or {}).get("assigned_pages")},
+                )
             self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+        if path == "/api/v1/rbac/operators/revoke":
+            oid = str(body.get("id") or "").strip()
+            delete = bool(body.get("delete", False))
+            res = qa_rbac.revoke_operator(oid, delete=delete)
+            if res.get("ok"):
+                qa_rbac.append_audit_event(
+                    principal=pr_owner,
+                    action="rbac:revoke_operator",
+                    page_key="*",
+                    target_id=oid,
+                    details={"delete": delete},
+                )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+        if path == "/api/v1/qa/alerts/test":
+            mode = str(body.get("mode") or "p0").strip().lower()
+            if mode == "flush_p1":
+                res = qa_alerts.flush_p1_batch(force=True)
+            else:
+                res = qa_alerts.emit_alert(
+                    tier="P0" if mode == "p0" else "P1",
+                    dedup_key=f"manual_test:{int(time.time())}",
+                    title=str(body.get("title") or "Manual QA Alert Verification"),
+                    body=str(body.get("body") or f"Triggered by {pr_owner['name']} from /qa Control Plane"),
+                    page_key=str(body.get("page_key") or "_node"),
+                    force=True,
+                )
+            qa_rbac.append_audit_event(principal=pr_owner, action=f"alerts:test_{mode}", page_key="_node")
+            self._send_json(HTTPStatus.OK, {"ok": True, "result": res, "alerts": qa_alerts.get_alerts_status()})
+            return
+        if path == "/api/v1/qa/closed-loop/promote":
+            min_occ = int(body.get("min_occurrences") or 2)
+            prom = qa_closed_loop.promote_verified_feedback_to_rules_and_evals(min_occurrences=min_occ)
+            replay = qa_closed_loop.run_gold_replay_eval()
+            qa_rbac.append_audit_event(
+                principal=pr_owner,
+                action="closed_loop:promote",
+                page_key="*",
+                details={"promoted_rules": len(prom.get("promoted_rules") or []), "promoted_evals": len(prom.get("promoted_evals") or [])},
+            )
+            self._send_json(HTTPStatus.OK, {"ok": True, "promotion": prom, "replay": replay, "closed_loop": qa_closed_loop.collect_closed_loop_status()})
+            return
+        if path == "/api/v1/qa/closed-loop/drift-check":
+            dash = block15_account_qa.collect_fleet_qa_dashboard(hw_gates=collect_hw_gates(), include_peers=True)
+            acct_metrics = []
+            for a in dash.get("accounts") or []:
+                m = a.get("metrics") or {}
+                acct_metrics.append({
+                    "page_key": a.get("page_key"),
+                    "views": int(m.get("views_30d") or 0),
+                    "hold_3s_pct": m.get("hold_3s_pct"),
+                    "baseline_hold_3s_pct": 33.0,
+                    "clicks": int(m.get("replied_total") or 0),
+                    "us_geo_pct": m.get("us_geo_pct"),
+                    "convs": int(m.get("replied_total") or 0),
+                    "response_rate_pct": 85.0,
+                    "consecutive_errors": sum(int(b.get("consecutive_failures") or 0) for b in (a.get("open_breakers") or [])),
+                })
+            drift = qa_closed_loop.evaluate_per_page_drift(acct_metrics, auto_escalate=bool(body.get("auto_escalate", True)))
+            qa_rbac.append_audit_event(principal=pr_owner, action="closed_loop:drift_check", page_key="*", details={"drifting_count": drift.get("drifting_count", 0)})
+            self._send_json(HTTPStatus.OK, {"ok": True, "drift": drift, "closed_loop": qa_closed_loop.collect_closed_loop_status()})
             return
         if path == "/api/v1/block3/auto-sweep":
             pk = str(body.get("page_key") or "").strip()

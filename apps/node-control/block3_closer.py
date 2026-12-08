@@ -3727,6 +3727,14 @@ def send_approved_dm(
             )
         )
         lint_ok, lint_issues = _lint_dm_with_bio(clean_text, allow_no_link=is_no_link_draft)
+        try:
+            import qa_closed_loop as _qcl_lint
+            dyn_ok, dyn_issues = _qcl_lint.check_dynamic_lint_rules(clean_text, channel="dm")
+            if not dyn_ok:
+                lint_ok = False
+                lint_issues = list(lint_issues) + list(dyn_issues)
+        except Exception:
+            pass
         if not lint_ok:
             return {"ok": False, "sent": False, "error": "Compliance lint failed: " + "; ".join(lint_issues), "lint_issues": lint_issues}
         effective_verify_link = "" if is_no_link_draft else dm_link
@@ -4011,6 +4019,20 @@ def send_approved_dm(
                         qa_image_url=str(qa_rec.get("image_url") or ""),
                         db_path=db_path,
                     )
+                # Phase 3 Closed-Loop: diff human-edited DM against active AI draft
+                try:
+                    import qa_closed_loop as _qcl
+                    ai_orig = str((active_draft or {}).get("reply_text") or (active_draft or {}).get("draft") or "")
+                    if ai_orig:
+                        _qcl.record_dm_edit_diff(
+                            page_key=pk,
+                            buyer_name=locked_buyer,
+                            ai_draft=ai_orig,
+                            final_sent=clean_text,
+                            inbound_text=cached_preview,
+                        )
+                except Exception:
+                    pass
                 cache["active_draft"] = None
                 for ld in cache.get("leads") or []:
                     if _actor_names_match(ld.get("buyer", ""), locked_buyer):

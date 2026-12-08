@@ -485,6 +485,13 @@ def preflight_reel_for_publish(
 
     is_pure_daily_life = "_dailylife" in clean_name.lower() and not _COMMERCIAL_MENTION_RE.search(caption or "")
     cap_ok, cap_errs, cap_warns = lint_reel_caption(caption, require_ad_disclosure=not is_pure_daily_life)
+    try:
+        import qa_closed_loop as _qcl_lint
+        dyn_ok, dyn_issues = _qcl_lint.check_dynamic_lint_rules(caption, channel="reel")
+        if not dyn_ok:
+            cap_errs = list(cap_errs) + list(dyn_issues)
+    except Exception:
+        pass
     errors.extend(cap_errs)
     warnings.extend(cap_warns)
 

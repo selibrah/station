@@ -67,6 +67,11 @@
         <div id="fleetNodesStrip" class="fleet-nodes" aria-label="Fleet nodes status"></div>
 
         <div class="top-actions">
+          <div id="principalPill" class="principal-pill" hidden>
+            <span id="principalName" class="principal-name">Operator</span>
+            <span id="principalRoleBadge" class="principal-role mono">OWNER</span>
+            <span id="principalPages" class="principal-pages mono" hidden></span>
+          </div>
           <div class="fleet-aqs-pill" title="Fleet average Account Quality Score">
             <span class="fleet-aqs-label">Fleet AQS</span>
             <span id="fleetAqsValue" class="fleet-aqs-value mono">--</span>
@@ -75,14 +80,33 @@
             <span class="btn-text">Refresh</span>
             <kbd class="kbd">R</kbd>
           </button>
+          <button id="logoutBtn" type="button" class="btn btn-quiet">Sign out</button>
           <a id="mainConsoleLink" class="btn btn-quiet" href="/">Main Console</a>
         </div>
       </div>
     </header>
 
     <main id="triageMain" class="qa-main">
-      <!-- Summary KPI Strip -->
-      <section class="kpi-strip" aria-label="Fleet QA summary">
+      <!-- Primary Section Switcher -->
+      <nav class="view-switcher-bar" aria-label="Workspace sections">
+        <div id="viewSwitcher" class="view-switcher" role="tablist" aria-label="QA Cockpit sections">
+          <button type="button" role="tab" class="view-tab" data-view="triage" aria-selected="true">
+            <span>Triage</span>
+          </button>
+          <button type="button" role="tab" class="view-tab" data-view="intelligence" aria-selected="false">
+            <span>Alerts &amp; Closed-Loop</span>
+            <span id="viewAlertsBadge" class="tab-badge mono" hidden>0</span>
+          </button>
+          <button id="teamViewTab" type="button" role="tab" class="view-tab" data-view="team" aria-selected="false" hidden>
+            <span>Team &amp; Audit Chain</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- View 1: Triage (Phase 1 preserved) -->
+      <div id="triageView" class="view-panel">
+        <!-- Summary KPI Strip -->
+        <section class="kpi-strip" aria-label="Fleet QA summary">
         <button type="button" class="kpi-cell kpi-red" data-kpi-filter="action_needed">
           <span class="kpi-label">Red Accounts</span>
           <span id="kpiRedAccounts" class="kpi-value mono">0</span>
@@ -279,6 +303,177 @@
           </details>
         </section>
       </div>
+      </div>
+
+      <!-- View 2: Alerts & Closed-Loop Intelligence -->
+      <section id="intelligenceView" class="view-panel" hidden aria-label="Alerts and Closed-Loop Intelligence">
+        <div class="two-col-grid">
+          <!-- Card A: Live 3-Tier Alert Router (Phase 2) -->
+          <article class="panel-card">
+            <header class="panel-card-header">
+              <div class="panel-card-title-group">
+                <h2 class="panel-card-title">Live 3-Tier Alert Router</h2>
+                <span class="panel-card-sub">Phase 2 · P0 immediate · P1 quiet-hours digest · Push routing</span>
+              </div>
+              <div class="panel-card-badges">
+                <span id="alertsQuietBadge" class="status-pill">Quiet Hours: --</span>
+                <span id="alertsP1Badge" class="meta-chip mono">P1 Queued: 0</span>
+              </div>
+            </header>
+
+            <div class="panel-card-meta-row">
+              <div id="alertsChannelsRow" class="chip-row" aria-label="Configured push channels"></div>
+              <div id="alertsOwnerActions" class="inline-actions" hidden>
+                <button id="sendTestP0Btn" type="button" class="btn btn-danger-outline">Send Test P0</button>
+                <button id="flushP1Btn" type="button" class="btn btn-secondary">Flush P1 Digest</button>
+              </div>
+            </div>
+
+            <div id="alertsLogList" class="stack-list"></div>
+          </article>
+
+          <!-- Card B: Closed-Loop Self-Improvement (Phase 3) -->
+          <article class="panel-card">
+            <header class="panel-card-header">
+              <div class="panel-card-title-group">
+                <h2 class="panel-card-title">Closed-Loop Self-Improvement</h2>
+                <span class="panel-card-sub">Phase 3 · Dynamic lint rules · Drift watchdog · Gold replay evals</span>
+              </div>
+              <div class="panel-card-badges">
+                <span id="goldReplayBadge" class="status-pill">Replay: --</span>
+                <span id="driftWatchdogBadge" class="status-pill">0 drifting</span>
+                <span id="dynamicRulesCountBadge" class="meta-chip mono">0 rules</span>
+              </div>
+            </header>
+
+            <div class="panel-card-meta-row">
+              <div class="inline-actions">
+                <button id="promoteClosedLoopBtn" type="button" class="btn btn-primary" hidden>Promote Verified Misses -&gt; Gold Evals</button>
+                <button id="runDriftCheckBtn" type="button" class="btn btn-secondary" hidden>Run Drift Watchdog</button>
+                <button id="runReplayEvalBtn" type="button" class="btn btn-secondary">Run Gold Replay Eval</button>
+              </div>
+            </div>
+
+            <div class="intel-section">
+              <div class="intel-section-head">
+                <h3 class="intel-section-title">Gene Weight Modifiers</h3>
+              </div>
+              <div id="geneModifiersList" class="chip-row"></div>
+            </div>
+
+            <div class="intel-section">
+              <div class="intel-section-head">
+                <h3 class="intel-section-title">Drifting Accounts</h3>
+                <span id="driftCheckedAt" class="mono muted-xs"></span>
+              </div>
+              <div id="driftsList" class="stack-list"></div>
+            </div>
+
+            <div class="intel-section">
+              <div class="intel-section-head">
+                <h3 class="intel-section-title">Active Dynamic Lint Rules</h3>
+              </div>
+              <div id="dynamicLintList" class="stack-list"></div>
+            </div>
+
+            <div class="intel-section">
+              <div class="intel-section-head">
+                <h3 class="intel-section-title">Feedback Reason Counts</h3>
+                <span id="feedbackTotalLabel" class="mono muted-xs">0 total</span>
+              </div>
+              <div id="feedbackReasonCounts" class="chip-row"></div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- View 3: Team & Audit Chain (Owner Only) -->
+      <section id="teamView" class="view-panel" hidden aria-label="Team RBAC and Audit Chain">
+        <div class="two-col-grid">
+          <!-- Card A: Multi-Operator RBAC Manager -->
+          <article class="panel-card">
+            <header class="panel-card-header">
+              <div class="panel-card-title-group">
+                <h2 class="panel-card-title">Multi-Operator RBAC Manager</h2>
+                <span class="panel-card-sub">Scope QA Managers to assigned pages or issue Owner access</span>
+              </div>
+              <div class="panel-card-badges">
+                <span id="operatorsCountBadge" class="meta-chip mono">0 operators</span>
+              </div>
+            </header>
+
+            <div id="issuedPassphraseBanner" class="passphrase-banner" hidden role="status" aria-live="polite">
+              <div class="passphrase-banner-top">
+                <div>
+                  <div class="passphrase-banner-title">One-time operator passphrase issued</div>
+                  <div id="issuedPassphraseMeta" class="passphrase-banner-sub">Copy and deliver this passphrase now; it will not be shown again.</div>
+                </div>
+                <div class="inline-actions">
+                  <button id="copyPassphraseBtn" type="button" class="btn btn-success">Copy</button>
+                  <button id="dismissPassphraseBtn" type="button" class="btn btn-quiet">Dismiss</button>
+                </div>
+              </div>
+              <code id="issuedPassphraseValue" class="passphrase-code mono"></code>
+            </div>
+
+            <form id="addOperatorForm" class="operator-form" novalidate>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label class="field-label" for="opNameInput">Operator name</label>
+                  <input id="opNameInput" class="text-input" type="text" maxlength="80" placeholder="e.g. Wave 2 QA" required>
+                </div>
+                <div class="form-row">
+                  <label class="field-label" for="opRoleSelect">Role</label>
+                  <select id="opRoleSelect" class="control-select">
+                    <option value="qa_manager">QA Manager (scoped)</option>
+                    <option value="owner">Owner (full fleet)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <span class="field-label">Assigned pages</span>
+                <div id="opPagesCheckboxes" class="pages-checkbox-grid">
+                  <label class="page-check-pill"><input type="checkbox" name="assigned_page" value="sofia"> <span>sofia</span></label>
+                  <label class="page-check-pill"><input type="checkbox" name="assigned_page" value="carlos"> <span>carlos</span></label>
+                  <label class="page-check-pill"><input type="checkbox" name="assigned_page" value="lupita"> <span>lupita</span></label>
+                  <label class="page-check-pill"><input type="checkbox" name="assigned_page" value="elena"> <span>elena</span></label>
+                  <label class="page-check-pill"><input type="checkbox" name="assigned_page" value="hector"> <span>hector</span></label>
+                  <label class="page-check-pill"><input type="checkbox" name="assigned_page" value="marisol"> <span>marisol</span></label>
+                </div>
+              </div>
+
+              <div class="form-grid-actions">
+                <div class="form-row" style="flex: 1 1 220px;">
+                  <label class="field-label" for="opPassphraseInput">Custom passphrase (optional)</label>
+                  <input id="opPassphraseInput" class="text-input" type="text" maxlength="128" placeholder="Leave blank to auto-generate">
+                </div>
+                <button id="addOperatorBtn" type="submit" class="btn btn-primary">Add Operator</button>
+              </div>
+              <p id="opFormStatus" class="form-status" role="status" aria-live="polite" hidden></p>
+            </form>
+
+            <div id="operatorsListWrap" class="operators-table-wrap"></div>
+          </article>
+
+          <!-- Card B: Immutable SHA-256 Audit Chain -->
+          <article class="panel-card">
+            <header class="panel-card-header">
+              <div class="panel-card-title-group">
+                <h2 class="panel-card-title">Immutable SHA-256 Audit Chain</h2>
+                <span class="panel-card-sub mono">data/qa_audit.jsonl</span>
+              </div>
+              <div class="panel-card-badges">
+                <span id="auditChainBadge" class="status-pill">Checking…</span>
+                <span id="auditHeadHash" class="meta-chip mono" title="">--</span>
+                <button id="refreshAuditBtn" type="button" class="btn btn-quiet">Verify</button>
+              </div>
+            </header>
+
+            <div id="auditChainList" class="stack-list"></div>
+          </article>
+        </div>
+      </section>
     </main>
   </div>
 

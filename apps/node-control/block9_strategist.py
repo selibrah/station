@@ -405,8 +405,10 @@ def compute_gene_selection_weights(
     *,
     page_key: str = "",
     recent_gene_ids: list[str] | None = None,
+    overrides_file: Path | None = None,
+    feedback_file: Path | None = None,
 ) -> dict[str, Any]:
-    """Compute anti-fatigue, monoculture-capped selection weights & probabilities across hook genes."""
+    """Compute anti-fatigue, QA-feedback-adjusted, monoculture-capped selection weights across hook genes."""
     pk = (page_key or "").strip().lower()
     attr_genes: dict[str, dict[str, Any]] = {}
     if isinstance(attribution, dict):
@@ -419,9 +421,26 @@ def compute_gene_selection_weights(
         if gid not in candidates:
             candidates.append(gid)
 
+    # Phase 3 Closed-Loop: apply per-page/global gene overrides + structured QA feedback modifiers
+    qa_mods: dict[str, float] = {}
+    qa_statuses: dict[str, str] = {}
+    try:
+        import qa_closed_loop as _qcl
+        mod_info = _qcl.compute_qa_gene_modifiers(
+            page_key=pk,
+            feedback_file=feedback_file,
+            overrides_file=overrides_file if overrides_file is not None else GENE_OVERRIDES_FILE,
+        )
+        qa_mods = mod_info.get("multipliers") or {}
+        qa_statuses = mod_info.get("statuses") or {}
+    except Exception:
+        qa_mods = {}
+        qa_statuses = {}
+
     recent_tail = [str(x) for x in (recent_gene_ids or [])[-2:] if x]
     weights: dict[str, float] = {}
     grades: dict[str, str] = {}
+    blacklisted: list[str] = []
     for gid in candidates:
         g_info = attr_genes.get(gid) or {}
         grade = str(g_info.get("grade") or "TEST").upper()
@@ -430,22 +449,31 @@ def compute_gene_selection_weights(
         w = float(g_info.get("selection_weight") or _GRADE_SELECTION_WEIGHTS[grade])
         if gid in recent_tail:
             w *= 0.5
+        if gid in qa_mods:
+            mult = float(qa_mods[gid])
+            if mult <= 0.0:
+                blacklisted.append(gid)
+                weights[gid] = 0.0
+                grades[gid] = "BLACKLISTED"
+                continue
+            w *= mult
         weights[gid] = round(max(0.01, w), 6)
         grades[gid] = grade
 
-    sharpened = {k: pow(v, 1.35) for k, v in weights.items()}
+    sharpened = {k: (0.0 if v <= 0.0 else pow(v, 1.35)) for k, v in weights.items()}
     total_w = sum(sharpened.values()) or 1.0
     probs: dict[str, float] = {k: v / total_w for k, v in sharpened.items()}
-    if len(probs) >= 3:
+    active_keys = [k for k, v in weights.items() if v > 0.0]
+    if len(active_keys) >= 3:
         for _ in range(12):
-            excess = sum(max(0.0, p - _MONOCULTURE_MAX_PROB) for p in probs.values())
+            excess = sum(max(0.0, probs[k] - _MONOCULTURE_MAX_PROB) for k in active_keys)
             if excess <= 1e-9:
                 break
-            uncapped = [k for k, p in probs.items() if p < _MONOCULTURE_MAX_PROB - 1e-9]
+            uncapped = [k for k in active_keys if probs[k] < _MONOCULTURE_MAX_PROB - 1e-9]
             if not uncapped:
                 break
             uncapped_sum = sum(probs[k] for k in uncapped)
-            for k in probs:
+            for k in active_keys:
                 if probs[k] > _MONOCULTURE_MAX_PROB:
                     probs[k] = _MONOCULTURE_MAX_PROB
                 elif uncapped_sum > 0:
@@ -460,6 +488,8 @@ def compute_gene_selection_weights(
         "probabilities": {k: round(v, 6) for k, v in probs.items()},
         "grades": grades,
         "penalized_recent": recent_tail,
+        "blacklisted": blacklisted,
+        "qa_modifiers": qa_statuses,
     }
 
 
@@ -688,7 +718,13 @@ def load_strategy_state(
     }
 
 
-def update_gene_status(gene_id: str, status: str, *, gene_overrides_file: Path | None = None) -> dict[str, Any]:
+def update_gene_status(
+    gene_id: str,
+    status: str,
+    *,
+    page_key: str = "",
+    gene_overrides_file: Path | None = None,
+) -> dict[str, Any]:
     st = (status or "").strip().upper()
     if st not in ("WINNING", "BLACKLISTED", "ACTIVE"):
         return {"ok": False, "error": "status must be WINNING, BLACKLISTED, or ACTIVE"}
@@ -698,9 +734,11 @@ def update_gene_status(gene_id: str, status: str, *, gene_overrides_file: Path |
     cur = _read_json(p, {})
     if not isinstance(cur, dict):
         cur = {}
-    cur[gene_id] = st
+    pk = str(page_key or "").strip().lower()
+    store_key = f"{pk}::{gene_id}" if pk and not gene_id.startswith(f"{pk}::") else gene_id
+    cur[store_key] = st
     _write_json(p, cur)
-    return {"ok": True, "gene_id": gene_id, "status": st}
+    return {"ok": True, "gene_id": gene_id, "store_key": store_key, "page_key": pk, "status": st}
 
 
 def create_phone_experiment(

@@ -43,6 +43,9 @@ def main() -> int:
             if c["op_class"] == "MUTATING" and c["sent_to_ws"]:
                 assert c["expected_retryable"] is False
                 assert c["expected_uncertain"] is True
+        elif k == "qa_regression":
+            assert c.get("reason_code"), f"Missing reason_code on {c['id']}"
+            assert c.get("must_never_regress") is True, f"qa_regression {c['id']} must set must_never_regress=True"
 
     print(
         f"REPLAY OK: {len(cases)} gold cases ({kinds}) + {len(recipe_files)} recipes validated."

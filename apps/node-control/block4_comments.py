@@ -644,8 +644,16 @@ def select_auto_comment_candidates(
         if c.get("human_muted"):
             continue
         vip_low = str(c.get("vip_alert") or "").strip().lower()
-        if any(k in vip_low for k in ("complaint", "refund", "issue")):
+        if any(k in vip_low for k in ("complaint", "refund", "issue", "medical", "wholesale", "pregnan", "allerg")):
             continue
+        # Phase 2 Comment P0 VIP Shield: detect medical/pregnancy/wholesale/refund comments directly
+        c_txt = str(c.get("text") or "").strip()
+        if c_txt:
+            detected_vip = buyer_memory.detect_vip_alert(c_txt)
+            if detected_vip and buyer_memory.is_p0_human_hold_alert(detected_vip, c_txt):
+                c["vip_alert"] = detected_vip
+                c["p0_human_hold"] = True
+                continue
         akey = _normalize_actor(c.get("author") or "")
         if not akey or akey in seen_authors:
             continue

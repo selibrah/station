@@ -26,6 +26,7 @@
 
   const state = {
     dashboard: null,
+    activeView: 'triage',
     selectedAccountKey: 'all',
     activeFilter: 'action_needed',
     selectedExceptionId: '',
@@ -34,6 +35,9 @@
     flagTarget: null,
     freezeTarget: null,
     toastTimer: null,
+    operatorsData: null,
+    issuedPassphrase: '',
+    issuedPassphraseName: '',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -47,9 +51,62 @@
     qaApp: $('qaApp'),
     lastSyncedLabel: $('lastSyncedLabel'),
     fleetNodesStrip: $('fleetNodesStrip'),
+    principalPill: $('principalPill'),
+    principalName: $('principalName'),
+    principalRoleBadge: $('principalRoleBadge'),
+    principalPages: $('principalPages'),
     fleetAqsValue: $('fleetAqsValue'),
     refreshBtn: $('refreshBtn'),
+    logoutBtn: $('logoutBtn'),
     mainConsoleLink: $('mainConsoleLink'),
+
+    viewSwitcher: $('viewSwitcher'),
+    viewAlertsBadge: $('viewAlertsBadge'),
+    teamViewTab: $('teamViewTab'),
+    triageView: $('triageView'),
+    intelligenceView: $('intelligenceView'),
+    teamView: $('teamView'),
+
+    alertsQuietBadge: $('alertsQuietBadge'),
+    alertsP1Badge: $('alertsP1Badge'),
+    alertsChannelsRow: $('alertsChannelsRow'),
+    alertsOwnerActions: $('alertsOwnerActions'),
+    sendTestP0Btn: $('sendTestP0Btn'),
+    flushP1Btn: $('flushP1Btn'),
+    alertsLogList: $('alertsLogList'),
+
+    goldReplayBadge: $('goldReplayBadge'),
+    driftWatchdogBadge: $('driftWatchdogBadge'),
+    dynamicRulesCountBadge: $('dynamicRulesCountBadge'),
+    promoteClosedLoopBtn: $('promoteClosedLoopBtn'),
+    runDriftCheckBtn: $('runDriftCheckBtn'),
+    runReplayEvalBtn: $('runReplayEvalBtn'),
+    geneModifiersList: $('geneModifiersList'),
+    driftCheckedAt: $('driftCheckedAt'),
+    driftsList: $('driftsList'),
+    dynamicLintList: $('dynamicLintList'),
+    feedbackTotalLabel: $('feedbackTotalLabel'),
+    feedbackReasonCounts: $('feedbackReasonCounts'),
+
+    operatorsCountBadge: $('operatorsCountBadge'),
+    issuedPassphraseBanner: $('issuedPassphraseBanner'),
+    issuedPassphraseMeta: $('issuedPassphraseMeta'),
+    copyPassphraseBtn: $('copyPassphraseBtn'),
+    dismissPassphraseBtn: $('dismissPassphraseBtn'),
+    issuedPassphraseValue: $('issuedPassphraseValue'),
+    addOperatorForm: $('addOperatorForm'),
+    opNameInput: $('opNameInput'),
+    opRoleSelect: $('opRoleSelect'),
+    opPagesCheckboxes: $('opPagesCheckboxes'),
+    opPassphraseInput: $('opPassphraseInput'),
+    addOperatorBtn: $('addOperatorBtn'),
+    opFormStatus: $('opFormStatus'),
+    operatorsListWrap: $('operatorsListWrap'),
+
+    auditChainBadge: $('auditChainBadge'),
+    auditHeadHash: $('auditHeadHash'),
+    refreshAuditBtn: $('refreshAuditBtn'),
+    auditChainList: $('auditChainList'),
 
     kpiRedAccounts: $('kpiRedAccounts'),
     kpiAmberAccounts: $('kpiAmberAccounts'),
@@ -295,10 +352,86 @@
     return Number(c.red || 0) + Number(c.amber || 0);
   }
 
+  function getPrincipal() {
+    const p = state.dashboard && state.dashboard.principal;
+    if (p && typeof p === 'object') return p;
+    return { id: 'owner', name: 'Studio Owner', role: 'owner', assigned_pages: ['*'] };
+  }
+
+  function isOwner() {
+    return String(getPrincipal().role || '').toLowerCase() === 'owner';
+  }
+
+  function renderPrincipalBar() {
+    const p = getPrincipal();
+    const role = String(p.role || 'owner').toLowerCase();
+    const owner = role === 'owner';
+    if (dom.principalPill) {
+      dom.principalPill.hidden = false;
+      dom.principalPill.className = owner ? 'principal-pill' : `principal-pill role-${role}`;
+    }
+    if (dom.principalName) {
+      dom.principalName.textContent = p.name || p.id || 'Operator';
+    }
+    if (dom.principalRoleBadge) {
+      dom.principalRoleBadge.textContent = owner ? 'OWNER' : 'QA MANAGER';
+    }
+    if (dom.principalPages) {
+      const pages = Array.isArray(p.assigned_pages) ? p.assigned_pages : [];
+      if (!owner && pages.length && !pages.includes('*')) {
+        dom.principalPages.textContent = pages.join(', ');
+        dom.principalPages.hidden = false;
+      } else {
+        dom.principalPages.hidden = true;
+      }
+    }
+    if (dom.mainConsoleLink) {
+      dom.mainConsoleLink.hidden = !owner;
+    }
+    if (dom.teamViewTab) {
+      dom.teamViewTab.hidden = !owner;
+    }
+    if (!owner && state.activeView === 'team') {
+      state.activeView = 'triage';
+    }
+  }
+
+  function renderViewVisibility() {
+    const owner = isOwner();
+    if (!owner && state.activeView === 'team') {
+      state.activeView = 'triage';
+    }
+    if (dom.viewSwitcher) {
+      dom.viewSwitcher.querySelectorAll('[data-view]').forEach((tab) => {
+        const active = tab.dataset.view === state.activeView;
+        tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        tab.tabIndex = active ? 0 : -1;
+      });
+    }
+    if (dom.triageView) dom.triageView.hidden = state.activeView !== 'triage';
+    if (dom.intelligenceView) dom.intelligenceView.hidden = state.activeView !== 'intelligence';
+    if (dom.teamView) dom.teamView.hidden = state.activeView !== 'team' || !owner;
+  }
+
+  function selectView(viewKey) {
+    const next = viewKey === 'intelligence' || viewKey === 'team' ? viewKey : 'triage';
+    if (next === 'team' && !isOwner()) {
+      state.activeView = 'triage';
+    } else {
+      state.activeView = next;
+    }
+    renderViewVisibility();
+    if (state.activeView === 'team' && isOwner()) {
+      loadOperatorsAndAudit(false);
+    }
+  }
+
   function renderTopBar() {
     const dash = state.dashboard || {};
     const summary = dash.summary || {};
     const nodes = Array.isArray(dash.nodes) ? dash.nodes : [];
+
+    renderPrincipalBar();
 
     dom.lastSyncedLabel.textContent = dash.generated_iso
       ? 'Synced ' + String(dash.generated_iso).slice(11, 19) + ' UTC'
@@ -930,8 +1063,351 @@
     dom.feedbackTableWrap.appendChild(table);
   }
 
+  function renderAlertsCard() {
+    const alerts = (state.dashboard && state.dashboard.alerts) || {};
+    const owner = isOwner();
+    const quiet = Boolean(alerts.quiet_hours_now);
+    const p1Count = Number(alerts.p1_queued_count || 0);
+    const recentAlerts = Array.isArray(alerts.recent_alerts) ? alerts.recent_alerts : [];
+
+    if (dom.viewAlertsBadge) {
+      if (p1Count > 0) {
+        dom.viewAlertsBadge.textContent = String(p1Count);
+        dom.viewAlertsBadge.hidden = false;
+      } else {
+        dom.viewAlertsBadge.hidden = true;
+      }
+    }
+
+    if (dom.alertsQuietBadge) {
+      dom.alertsQuietBadge.textContent = quiet ? 'Quiet Hours: Active' : 'Quiet Hours: Off';
+      dom.alertsQuietBadge.className = quiet ? 'status-pill pill-warn' : 'status-pill pill-ok';
+    }
+    if (dom.alertsP1Badge) {
+      dom.alertsP1Badge.textContent = `P1 Queued: ${p1Count}`;
+    }
+
+    if (dom.alertsChannelsRow) {
+      clearNode(dom.alertsChannelsRow);
+      const ch = alerts.channels || {};
+      [
+        ['telegram', 'Telegram'],
+        ['ntfy', 'ntfy'],
+        ['webhook', 'Webhook'],
+      ].forEach(([key, label]) => {
+        const active = Boolean(ch[key]);
+        dom.alertsChannelsRow.appendChild(
+          el('span', active ? 'status-pill pill-ok' : 'status-pill', `${label}: ${active ? 'On' : 'Off'}`)
+        );
+      });
+      if (alerts.push_configured === false) {
+        dom.alertsChannelsRow.appendChild(el('span', 'meta-chip', 'Local log only'));
+      }
+    }
+
+    if (dom.alertsOwnerActions) {
+      dom.alertsOwnerActions.hidden = !owner;
+    }
+
+    if (dom.alertsLogList) {
+      clearNode(dom.alertsLogList);
+      if (!recentAlerts.length) {
+        dom.alertsLogList.appendChild(el('div', 'media-placeholder', 'No live alerts logged yet.'));
+      } else {
+        recentAlerts.forEach((item) => {
+          const tierRaw = String(item.tier || 'P1').toUpperCase();
+          const tierClass = tierRaw === 'P0' ? 'tier-p0' : tierRaw === 'P1' ? 'tier-p1' : 'tier-p2';
+          const card = el('div', 'list-item-card');
+
+          const top = el('div', 'list-item-top');
+          const leftChips = el('div', 'chip-row');
+          leftChips.appendChild(el('span', `tier-badge ${tierClass}`, tierRaw));
+          if (item.status) {
+            leftChips.appendChild(el('span', 'meta-chip mono', String(item.status)));
+          }
+          if (item.page_key) {
+            leftChips.appendChild(el('span', 'meta-chip mono', String(item.page_key)));
+          }
+          top.appendChild(leftChips);
+          top.appendChild(el('span', 'mono muted-xs', String(item.ts_iso || '').replace('T', ' ').slice(0, 19)));
+          card.appendChild(top);
+
+          card.appendChild(el('div', 'list-item-title', item.title || 'Alert'));
+          if (item.body) {
+            card.appendChild(el('p', 'list-item-body', item.body));
+          }
+          dom.alertsLogList.appendChild(card);
+        });
+      }
+    }
+  }
+
+  function renderClosedLoopCard() {
+    const cl = (state.dashboard && state.dashboard.closed_loop) || {};
+    const owner = isOwner();
+    const replay = cl.gold_replay || {};
+    const drift = cl.drift || {};
+    const drifts = Array.isArray(drift.drifts) ? drift.drifts : [];
+    const rules = Array.isArray(cl.dynamic_lint_rules) ? cl.dynamic_lint_rules : [];
+    const geneMods = cl.gene_modifiers || {};
+
+    if (dom.goldReplayBadge) {
+      if (replay.total_cases !== undefined && replay.total_cases !== null) {
+        const passed = Boolean(replay.passed);
+        dom.goldReplayBadge.textContent = `${passed ? 'PASS' : 'FAIL'} · ${replay.total_cases} cases`;
+        dom.goldReplayBadge.className = passed ? 'status-pill pill-ok' : 'status-pill pill-bad';
+        dom.goldReplayBadge.title = `QA regression cases: ${replay.qa_regression_cases ?? 0}`;
+      } else {
+        dom.goldReplayBadge.textContent = 'Replay: Not run';
+        dom.goldReplayBadge.className = 'status-pill';
+      }
+    }
+
+    if (dom.driftWatchdogBadge) {
+      dom.driftWatchdogBadge.textContent = `${drifts.length} drifting`;
+      dom.driftWatchdogBadge.className = drifts.length > 0 ? 'status-pill pill-warn' : 'status-pill pill-ok';
+    }
+
+    if (dom.dynamicRulesCountBadge) {
+      dom.dynamicRulesCountBadge.textContent = `${rules.length} rules`;
+    }
+
+    if (dom.promoteClosedLoopBtn) dom.promoteClosedLoopBtn.hidden = !owner;
+    if (dom.runDriftCheckBtn) dom.runDriftCheckBtn.hidden = !owner;
+
+    if (dom.geneModifiersList) {
+      clearNode(dom.geneModifiersList);
+      const multipliers = geneMods.multipliers && typeof geneMods.multipliers === 'object' ? geneMods.multipliers : {};
+      const statuses = geneMods.statuses && typeof geneMods.statuses === 'object' ? geneMods.statuses : {};
+      const keys = Array.from(new Set([...Object.keys(multipliers), ...Object.keys(statuses)]));
+      if (!keys.length) {
+        dom.geneModifiersList.appendChild(el('span', 'muted-xs', 'No active gene weight modifiers.'));
+      } else {
+        keys.forEach((key) => {
+          const mult = multipliers[key];
+          const st = statuses[key];
+          const labelParts = [key];
+          if (mult !== undefined && mult !== null) labelParts.push(`x${mult}`);
+          if (st !== undefined && st !== null && typeof st !== 'object') labelParts.push(String(st));
+          const isReduced = typeof mult === 'number' && mult < 1;
+          const isBoosted = typeof mult === 'number' && mult > 1;
+          const cls = isReduced ? 'status-pill pill-warn mono' : isBoosted ? 'status-pill pill-info mono' : 'meta-chip mono';
+          dom.geneModifiersList.appendChild(el('span', cls, labelParts.join(' · ')));
+        });
+      }
+    }
+
+    if (dom.driftCheckedAt) {
+      dom.driftCheckedAt.textContent = drift.checked_at
+        ? 'Checked ' + String(drift.checked_at).replace('T', ' ').slice(0, 19)
+        : '';
+    }
+
+    if (dom.driftsList) {
+      clearNode(dom.driftsList);
+      if (!drifts.length) {
+        dom.driftsList.appendChild(el('div', 'media-placeholder', 'No drifting accounts detected.'));
+      } else {
+        drifts.forEach((d) => {
+          const card = el('div', 'list-item-card');
+          const top = el('div', 'list-item-top');
+          const left = el('div', 'chip-row');
+          left.appendChild(el('span', 'tier-badge tier-p1', d.page_key || 'page'));
+          left.appendChild(
+            el(
+              'span',
+              d.escalated_to_100_gate ? 'status-pill pill-bad' : 'status-pill pill-warn',
+              d.escalated_to_100_gate ? 'Escalated: 100% Gate' : 'Drift Warning'
+            )
+          );
+          top.appendChild(left);
+          top.appendChild(el('span', 'mono muted-xs', String(d.detected_at || '').replace('T', ' ').slice(0, 19)));
+          card.appendChild(top);
+          const triggers = Array.isArray(d.triggers) ? d.triggers.join(' · ') : String(d.triggers || '');
+          if (triggers) {
+            card.appendChild(el('p', 'list-item-body mono', triggers));
+          }
+          dom.driftsList.appendChild(card);
+        });
+      }
+    }
+
+    if (dom.dynamicLintList) {
+      clearNode(dom.dynamicLintList);
+      if (!rules.length) {
+        dom.dynamicLintList.appendChild(el('div', 'media-placeholder', 'No dynamic lint rules promoted yet.'));
+      } else {
+        rules.forEach((rule) => {
+          const card = el('div', 'list-item-card');
+          const top = el('div', 'list-item-top');
+          const left = el('div', 'chip-row');
+          left.appendChild(el('span', 'status-pill pill-info mono', rule.reason_code || rule.id || 'rule'));
+          if (rule.channel) left.appendChild(el('span', 'meta-chip mono', rule.channel));
+          if (rule.source_occurrences !== undefined) {
+            left.appendChild(el('span', 'meta-chip mono', `${rule.source_occurrences}x hits`));
+          }
+          top.appendChild(left);
+          top.appendChild(el('span', 'mono muted-xs', String(rule.promoted_at || '').replace('T', ' ').slice(0, 19)));
+          card.appendChild(top);
+          if (rule.message) card.appendChild(el('div', 'list-item-title', rule.message));
+          if (rule.pattern) card.appendChild(el('p', 'list-item-body mono', `Pattern: ${rule.pattern}`));
+          dom.dynamicLintList.appendChild(card);
+        });
+      }
+    }
+
+    if (dom.feedbackTotalLabel) {
+      dom.feedbackTotalLabel.textContent = `${cl.feedback_total ?? 0} total`;
+    }
+    if (dom.feedbackReasonCounts) {
+      clearNode(dom.feedbackReasonCounts);
+      const byCode = cl.feedback_by_code && typeof cl.feedback_by_code === 'object' ? cl.feedback_by_code : {};
+      const entries = Object.entries(byCode);
+      if (!entries.length) {
+        dom.feedbackReasonCounts.appendChild(el('span', 'muted-xs', 'No feedback reason codes recorded yet.'));
+      } else {
+        entries.forEach(([code, cnt]) => {
+          dom.feedbackReasonCounts.appendChild(el('span', 'meta-chip mono', `${code}: ${cnt}`));
+        });
+      }
+    }
+  }
+
+  function renderTeamAndAudit() {
+    if (!isOwner()) return;
+    const data = state.operatorsData || {};
+    const operators = Array.isArray(data.operators) ? data.operators : [];
+    const chain = data.audit_chain || (state.dashboard && state.dashboard.audit_chain) || {};
+    const entries = Array.isArray(data.recent_audit) ? data.recent_audit : [];
+    const currentPrincipal = getPrincipal();
+
+    if (dom.issuedPassphraseBanner) {
+      if (state.issuedPassphrase) {
+        dom.issuedPassphraseBanner.hidden = false;
+        dom.issuedPassphraseValue.textContent = state.issuedPassphrase;
+        dom.issuedPassphraseMeta.textContent = state.issuedPassphraseName
+          ? `Issued for ${state.issuedPassphraseName}. Copy now — this is shown once.`
+          : 'Copy and deliver this passphrase now; it will not be shown again.';
+      } else {
+        dom.issuedPassphraseBanner.hidden = true;
+      }
+    }
+
+    if (dom.operatorsCountBadge) {
+      dom.operatorsCountBadge.textContent = `${operators.length} operators`;
+    }
+
+    if (dom.operatorsListWrap) {
+      clearNode(dom.operatorsListWrap);
+      if (!operators.length) {
+        dom.operatorsListWrap.appendChild(el('div', 'media-placeholder', 'Loading operators…'));
+      } else {
+        const list = el('div', 'operators-list');
+        operators.forEach((op) => {
+          const row = el('div', 'operator-row-card');
+          const info = el('div', 'operator-row-info');
+          const head = el('div', 'operator-row-head');
+          const role = String(op.role || 'qa_manager').toLowerCase();
+          const active = op.active !== false;
+
+          head.appendChild(el('span', 'operator-row-name', op.name || op.id));
+          head.appendChild(el('span', role === 'owner' ? 'status-pill pill-info mono' : 'status-pill pill-warn mono', role.toUpperCase()));
+          head.appendChild(el('span', active ? 'status-pill pill-ok' : 'status-pill pill-bad', active ? 'Active' : 'Revoked'));
+          if (op.token_ver !== undefined) {
+            head.appendChild(el('span', 'meta-chip mono', `v${op.token_ver}`));
+          }
+          info.appendChild(head);
+
+          const pagesRow = el('div', 'chip-row');
+          const pages = Array.isArray(op.assigned_pages) ? op.assigned_pages : [];
+          if (!pages.length || pages.includes('*')) {
+            pagesRow.appendChild(el('span', 'meta-chip mono', 'All Pages (*)'));
+          } else {
+            pages.forEach((pg) => pagesRow.appendChild(el('span', 'meta-chip mono', pg)));
+          }
+          info.appendChild(pagesRow);
+          row.appendChild(info);
+
+          const actions = el('div', 'inline-actions');
+          if (op.id === currentPrincipal.id) {
+            actions.appendChild(el('span', 'meta-chip', 'Current session'));
+          } else {
+            if (active) {
+              const revokeBtn = el('button', 'btn btn-amber-outline btn-xs', 'Revoke');
+              revokeBtn.type = 'button';
+              revokeBtn.addEventListener('click', () => handleRevokeOperator(op, false));
+              actions.appendChild(revokeBtn);
+            }
+            const delBtn = el('button', 'btn btn-danger-outline btn-xs', 'Delete');
+            delBtn.type = 'button';
+            delBtn.addEventListener('click', () => handleRevokeOperator(op, true));
+            actions.appendChild(delBtn);
+          }
+          row.appendChild(actions);
+          list.appendChild(row);
+        });
+        dom.operatorsListWrap.appendChild(list);
+      }
+    }
+
+    if (dom.auditChainBadge) {
+      if (chain.valid === true) {
+        dom.auditChainBadge.textContent = `CHAIN VALID ✓ · ${chain.entries ?? entries.length} entries`;
+        dom.auditChainBadge.className = 'status-pill pill-ok mono';
+      } else if (chain.valid === false) {
+        const broken = chain.broken_seq !== undefined && chain.broken_seq !== null ? ` (#${chain.broken_seq})` : '';
+        dom.auditChainBadge.textContent = `TAMPER DETECTED${broken}`;
+        dom.auditChainBadge.className = 'status-pill pill-bad mono';
+      } else {
+        dom.auditChainBadge.textContent = 'Chain status unknown';
+        dom.auditChainBadge.className = 'status-pill';
+      }
+    }
+
+    if (dom.auditHeadHash) {
+      const hh = String(chain.head_hash || '');
+      dom.auditHeadHash.textContent = hh ? hh.slice(0, 16) + '…' : 'No head hash';
+      dom.auditHeadHash.title = hh;
+    }
+
+    if (dom.auditChainList) {
+      clearNode(dom.auditChainList);
+      if (!entries.length) {
+        dom.auditChainList.appendChild(el('div', 'media-placeholder', 'No audit chain entries recorded yet.'));
+      } else {
+        entries.forEach((entry) => {
+          const card = el('div', 'list-item-card');
+          const top = el('div', 'list-item-top');
+          const left = el('div', 'chip-row');
+          left.appendChild(el('span', 'meta-chip mono', `#${entry.seq ?? '--'}`));
+          left.appendChild(el('span', 'list-item-title', entry.action || 'action'));
+          if (entry.page_key) {
+            left.appendChild(el('span', 'meta-chip mono', entry.page_key));
+          }
+          top.appendChild(left);
+          top.appendChild(el('span', 'mono muted-xs', String(entry.ts_iso || '').replace('T', ' ').slice(0, 19)));
+          card.appendChild(top);
+
+          const foot = el('div', 'list-item-foot');
+          foot.appendChild(el('span', '', `${entry.actor_name || 'system'} (${entry.role || 'unknown'})`));
+          if (entry.target_id) {
+            foot.appendChild(el('span', 'mono', `target:${entry.target_id}`));
+          }
+          if (entry.hash) {
+            const hSpan = el('span', 'mono', `sha256:${String(entry.hash).slice(0, 12)}`);
+            hSpan.title = String(entry.hash);
+            foot.appendChild(hSpan);
+          }
+          card.appendChild(foot);
+          dom.auditChainList.appendChild(card);
+        });
+      }
+    }
+  }
+
   function renderAll() {
     renderTopBar();
+    renderViewVisibility();
     renderKpis();
     renderRoster();
     renderAccountStrip();
@@ -939,6 +1415,11 @@
     renderExceptionList();
     renderInspector();
     renderFeedback();
+    renderAlertsCard();
+    renderClosedLoopCard();
+    if (isOwner()) {
+      renderTeamAndAudit();
+    }
   }
 
   function selectAccount(pageKey) {
@@ -1133,6 +1614,126 @@
     return null;
   }
 
+  async function loadOperatorsAndAudit(showToastOnDone = false) {
+    if (!isOwner()) return;
+    try {
+      const data = await apiFetch('/api/v1/rbac/operators');
+      state.operatorsData = data;
+      renderTeamAndAudit();
+      if (showToastOnDone) showToast('Operators & audit chain refreshed');
+    } catch (err) {
+      if (!err.authRequired) {
+        showToast(err.message || 'Failed to load RBAC operators', true);
+      }
+    }
+  }
+
+  async function verifyAuditChain() {
+    if (!isOwner()) return;
+    if (dom.refreshAuditBtn) dom.refreshAuditBtn.disabled = true;
+    try {
+      const res = await apiFetch('/api/v1/qa/audit-chain');
+      state.operatorsData = {
+        ...(state.operatorsData || {}),
+        audit_chain: res.chain || {},
+        recent_audit: Array.isArray(res.entries) ? res.entries : [],
+      };
+      renderTeamAndAudit();
+      const valid = res.chain && res.chain.valid === true;
+      showToast(valid ? 'SHA-256 audit chain verified' : 'Audit chain tamper detected!', !valid);
+    } catch (err) {
+      if (!err.authRequired) {
+        showToast(err.message || 'Failed to verify audit chain', true);
+      }
+    } finally {
+      if (dom.refreshAuditBtn) dom.refreshAuditBtn.disabled = false;
+    }
+  }
+
+  async function handleRevokeOperator(op, hardDelete) {
+    if (!op || !op.id || state.actionBusy) return;
+    state.actionBusy = true;
+    try {
+      await apiFetch('/api/v1/rbac/operators/revoke', {
+        method: 'POST',
+        body: JSON.stringify({ id: op.id, delete: Boolean(hardDelete) }),
+      });
+      showToast(hardDelete ? `Deleted operator ${op.name || op.id}` : `Revoked operator ${op.name || op.id}`);
+      await loadOperatorsAndAudit(false);
+    } catch (err) {
+      if (!err.authRequired) {
+        showToast(err.message || 'Operator update failed', true);
+      }
+    } finally {
+      state.actionBusy = false;
+    }
+  }
+
+  async function runAlertAction(mode, btnEl) {
+    if (state.actionBusy) return;
+    state.actionBusy = true;
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const body = mode === 'p0'
+        ? { mode: 'p0', title: 'QA Cockpit Test P0 Alert', body: 'Manual P0 live alert test triggered from /qa.' }
+        : { mode };
+      await apiFetch('/api/v1/qa/alerts/test', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      showToast(mode === 'p0' ? 'Test P0 alert dispatched' : 'P1 digest flushed');
+      await loadDashboard(false);
+    } catch (err) {
+      if (!err.authRequired) {
+        showToast(err.message || 'Alert action failed', true);
+      }
+    } finally {
+      state.actionBusy = false;
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  async function runClosedLoopAction(endpoint, payload, btnEl, onSuccessToast) {
+    if (state.actionBusy) return;
+    state.actionBusy = true;
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const res = await apiFetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      });
+      showToast(typeof onSuccessToast === 'function' ? onSuccessToast(res) : 'Closed-loop task completed');
+      await loadDashboard(false);
+    } catch (err) {
+      if (!err.authRequired) {
+        showToast(err.message || 'Closed-loop action failed', true);
+      }
+    } finally {
+      state.actionBusy = false;
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await apiFetch('/api/v1/auth/logout', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+    } catch (_) {
+      // Clear local session state regardless of response
+    }
+    state.dashboard = null;
+    state.operatorsData = null;
+    state.issuedPassphrase = '';
+    state.issuedPassphraseName = '';
+    state.activeView = 'triage';
+    state.selectedAccountKey = 'all';
+    state.selectedExceptionId = '';
+    showAuthGate();
+    showToast('Signed out');
+  }
+
   async function loadDashboard(showToastOnDone = false) {
     if (state.loading) return;
     state.loading = true;
@@ -1142,6 +1743,9 @@
       state.dashboard = data;
       showAppShell();
       renderAll();
+      if (state.activeView === 'team' && isOwner()) {
+        loadOperatorsAndAudit(false);
+      }
       if (showToastOnDone) showToast('Dashboard refreshed');
     } catch (err) {
       if (!err.authRequired) {
@@ -1204,6 +1808,161 @@
     });
 
     dom.refreshBtn.addEventListener('click', () => loadDashboard(true));
+    if (dom.logoutBtn) {
+      dom.logoutBtn.addEventListener('click', handleLogout);
+    }
+
+    if (dom.viewSwitcher) {
+      const viewTabs = Array.from(dom.viewSwitcher.querySelectorAll('[data-view]'));
+      viewTabs.forEach((tab, idx) => {
+        tab.addEventListener('click', () => selectView(tab.dataset.view));
+        tab.addEventListener('keydown', (e) => {
+          const visibleTabs = viewTabs.filter((t) => !t.hidden);
+          const vIdx = visibleTabs.indexOf(tab);
+          if (vIdx < 0) return;
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            const next = visibleTabs[(vIdx + 1) % visibleTabs.length];
+            next.focus();
+            selectView(next.dataset.view);
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const prev = visibleTabs[(vIdx - 1 + visibleTabs.length) % visibleTabs.length];
+            prev.focus();
+            selectView(prev.dataset.view);
+          }
+        });
+      });
+    }
+
+    if (dom.sendTestP0Btn) {
+      dom.sendTestP0Btn.addEventListener('click', () => runAlertAction('p0', dom.sendTestP0Btn));
+    }
+    if (dom.flushP1Btn) {
+      dom.flushP1Btn.addEventListener('click', () => runAlertAction('flush_p1', dom.flushP1Btn));
+    }
+
+    if (dom.promoteClosedLoopBtn) {
+      dom.promoteClosedLoopBtn.addEventListener('click', () =>
+        runClosedLoopAction('/api/v1/qa/closed-loop/promote', { min_occurrences: 2 }, dom.promoteClosedLoopBtn, (res) => {
+          const promo = res.promotion || {};
+          const count = promo.promoted_rules ?? promo.promoted_count ?? promo.rules_added ?? 0;
+          return `Promotion complete (${count} rules updated)`;
+        })
+      );
+    }
+    if (dom.runDriftCheckBtn) {
+      dom.runDriftCheckBtn.addEventListener('click', () =>
+        runClosedLoopAction('/api/v1/qa/closed-loop/drift-check', { auto_escalate: true }, dom.runDriftCheckBtn, (res) => {
+          const drifts = (res.drift && Array.isArray(res.drift.drifts)) ? res.drift.drifts.length : 0;
+          return `Drift watchdog complete (${drifts} drifting)`;
+        })
+      );
+    }
+    if (dom.runReplayEvalBtn) {
+      dom.runReplayEvalBtn.addEventListener('click', () =>
+        runClosedLoopAction('/api/v1/qa/closed-loop/replay-eval', {}, dom.runReplayEvalBtn, (res) => {
+          return `Gold Replay ${res.passed ? 'PASS' : 'FAIL'} · ${res.total_cases ?? 0} cases`;
+        })
+      );
+    }
+
+    if (dom.copyPassphraseBtn) {
+      dom.copyPassphraseBtn.addEventListener('click', async () => {
+        if (!state.issuedPassphrase) return;
+        try {
+          await navigator.clipboard.writeText(state.issuedPassphrase);
+          showToast('Passphrase copied to clipboard');
+        } catch (_) {
+          showToast('Copy failed — select and copy manually', true);
+        }
+      });
+    }
+    if (dom.dismissPassphraseBtn) {
+      dom.dismissPassphraseBtn.addEventListener('click', () => {
+        state.issuedPassphrase = '';
+        state.issuedPassphraseName = '';
+        if (dom.issuedPassphraseBanner) dom.issuedPassphraseBanner.hidden = true;
+      });
+    }
+
+    if (dom.addOperatorForm) {
+      dom.addOperatorForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (dom.opFormStatus) dom.opFormStatus.hidden = true;
+        const name = (dom.opNameInput && dom.opNameInput.value.trim()) || '';
+        const role = (dom.opRoleSelect && dom.opRoleSelect.value) || 'qa_manager';
+        const passphrase = (dom.opPassphraseInput && dom.opPassphraseInput.value.trim()) || '';
+        const checkedPages = dom.opPagesCheckboxes
+          ? Array.from(dom.opPagesCheckboxes.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value)
+          : [];
+
+        if (!name) {
+          if (dom.opFormStatus) {
+            dom.opFormStatus.textContent = 'Operator name is required.';
+            dom.opFormStatus.hidden = false;
+          }
+          return;
+        }
+        if (role === 'qa_manager' && !checkedPages.length) {
+          if (dom.opFormStatus) {
+            dom.opFormStatus.textContent = 'Select at least one assigned page for a QA Manager.';
+            dom.opFormStatus.hidden = false;
+          }
+          return;
+        }
+
+        const payload = {
+          name,
+          role,
+          assigned_pages: role === 'owner' && !checkedPages.length ? ['*'] : checkedPages,
+        };
+        if (passphrase) payload.passphrase = passphrase;
+
+        if (dom.addOperatorBtn) dom.addOperatorBtn.disabled = true;
+        try {
+          const res = await apiFetch('/api/v1/rbac/operators', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          if (res.issued_passphrase) {
+            state.issuedPassphrase = res.issued_passphrase;
+            state.issuedPassphraseName = (res.operator && res.operator.name) || name;
+          } else {
+            state.issuedPassphrase = '';
+            state.issuedPassphraseName = '';
+          }
+          if (dom.opNameInput) dom.opNameInput.value = '';
+          if (dom.opPassphraseInput) dom.opPassphraseInput.value = '';
+          if (dom.opPagesCheckboxes) {
+            dom.opPagesCheckboxes.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+              cb.checked = false;
+            });
+          }
+          if (Array.isArray(res.operators)) {
+            state.operatorsData = {
+              ...(state.operatorsData || {}),
+              operators: res.operators,
+            };
+            renderTeamAndAudit();
+          }
+          await loadOperatorsAndAudit(false);
+          showToast(`Operator ${name} added`);
+        } catch (err) {
+          if (!err.authRequired && dom.opFormStatus) {
+            dom.opFormStatus.textContent = err.message || 'Failed to add operator';
+            dom.opFormStatus.hidden = false;
+          }
+        } finally {
+          if (dom.addOperatorBtn) dom.addOperatorBtn.disabled = false;
+        }
+      });
+    }
+
+    if (dom.refreshAuditBtn) {
+      dom.refreshAuditBtn.addEventListener('click', verifyAuditChain);
+    }
+
     dom.allAccountsBtn.addEventListener('click', () => selectAccount('all'));
 
     document.querySelectorAll('[data-kpi-filter]').forEach((btn) => {
@@ -1348,6 +2107,14 @@
       if (event.ctrlKey || event.metaKey || event.altKey) return;
 
       const k = event.key.toLowerCase();
+      if (k === 'r') {
+        event.preventDefault();
+        loadDashboard(true);
+        return;
+      }
+
+      if (state.activeView !== 'triage') return;
+
       if (k === 'j' || event.key === 'ArrowDown') {
         event.preventDefault();
         stepSelection(1);
@@ -1356,11 +2123,6 @@
       if (k === 'k' || event.key === 'ArrowUp') {
         event.preventDefault();
         stepSelection(-1);
-        return;
-      }
-      if (k === 'r') {
-        event.preventDefault();
-        loadDashboard(true);
         return;
       }
       if (k === 'x') {

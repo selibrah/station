@@ -525,6 +525,34 @@ def _derive_funnel_stage(
     return "objection" if objections else "inquiry"
 
 
+def _resolve_scoped_buyer_key(conn: sqlite3.Connection, bname: str, page_key: str = "") -> tuple[str, sqlite3.Row | None]:
+    """Resolve `(page_key, buyer_key)` without breaking legacy rows or colliding across sibling pages.
+
+    - Checks `f"{pk}::{base_key}"` first when `page_key` is provided.
+    - Falls back to legacy bare `base_key` ONLY if it does not exist yet or belongs to the same `page_key` (or empty).
+    - If bare `base_key` already belongs to a DIFFERENT page_key, isolates the new page under `f"{pk}::{base_key}"`.
+    """
+    base_key = _key(bname)
+    if not base_key:
+        return "", None
+    pk = str(page_key or "").strip().lower()
+    if pk and pk != "unknown":
+        scoped = f"{pk}::{base_key}"
+        scoped_row = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (scoped,)).fetchone()
+        if scoped_row is not None:
+            return scoped, scoped_row
+        legacy_row = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (base_key,)).fetchone()
+        if legacy_row is None:
+            return base_key, None
+        legacy_pk = str(legacy_row["page_key"] or "").strip().lower()
+        if not legacy_pk or legacy_pk in ("unknown", pk):
+            return base_key, legacy_row
+        # Cross-page collision detected! Isolate cleanly under `(page_key, buyer_key)` composite key.
+        return scoped, None
+    row = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (base_key,)).fetchone()
+    return base_key, row
+
+
 def ingest_buyer_touchpoint(
     buyer_name: str,
     inbound_messages: list[str] | None = None,
@@ -535,10 +563,9 @@ def ingest_buyer_touchpoint(
     page_key: str = "",
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Upsert buyer memory profile, auto-extract city/objections/persona/VIP alert/funnel stage, and store transcript."""
+    """Upsert buyer memory profile scoped by `(page_key, buyer_key)`, auto-extract city/objections/persona/VIP alert/funnel stage."""
     bname = (buyer_name or "").strip()
-    bkey = _key(bname)
-    if not bkey:
+    if not _key(bname):
         return {}
 
     now = time.time()
@@ -548,7 +575,7 @@ def ingest_buyer_touchpoint(
 
     conn = init_memory_db(db_path)
     try:
-        existing = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (bkey,)).fetchone()
+        bkey, existing = _resolve_scoped_buyer_key(conn, bname, pk)
         ex_keys = set(existing.keys()) if existing else set()
 
         # Persist unique messages
@@ -688,13 +715,12 @@ def ingest_buyer_touchpoint(
         conn.close()
 
 
-def get_buyer_profile(buyer_name: str, db_path: Path | None = None) -> dict[str, Any] | None:
-    bkey = _key(buyer_name)
-    if not bkey:
+def get_buyer_profile(buyer_name: str, db_path: Path | None = None, *, page_key: str = "") -> dict[str, Any] | None:
+    if not _key(buyer_name):
         return None
     conn = init_memory_db(db_path)
     try:
-        row = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (bkey,)).fetchone()
+        bkey, row = _resolve_scoped_buyer_key(conn, buyer_name, page_key=page_key)
         if not row:
             return None
         msg_rows = conn.execute(
@@ -707,20 +733,31 @@ def get_buyer_profile(buyer_name: str, db_path: Path | None = None) -> dict[str,
         conn.close()
 
 
-def list_buyer_profiles(limit: int = 40, persona_filter: str = "", db_path: Path | None = None) -> list[dict[str, Any]]:
+def list_buyer_profiles(
+    limit: int = 40,
+    persona_filter: str = "",
+    db_path: Path | None = None,
+    *,
+    page_key: str = "",
+) -> list[dict[str, Any]]:
     conn = init_memory_db(db_path)
     try:
         pmap = _personas_map(conn)
+        clauses: list[str] = []
+        params: list[Any] = []
         if persona_filter:
-            rows = conn.execute(
-                "SELECT * FROM buyer_profiles WHERE persona_id=? ORDER BY last_seen_at DESC LIMIT ?",
-                (persona_filter, limit),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM buyer_profiles ORDER BY last_seen_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            clauses.append("persona_id=?")
+            params.append(persona_filter)
+        pk = str(page_key or "").strip().lower()
+        if pk and pk != "all":
+            clauses.append("LOWER(page_key)=?")
+            params.append(pk)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(limit)
+        rows = conn.execute(
+            f"SELECT * FROM buyer_profiles {where} ORDER BY last_seen_at DESC LIMIT ?",
+            params,
+        ).fetchall()
         return [_row_to_profile(r, pmap) for r in rows]
     finally:
         conn.close()
@@ -1355,18 +1392,30 @@ def _detect_non_us_latam_safe(text: str) -> str:
     return ""
 
 
-def _find_buyer_row(conn: sqlite3.Connection, buyer_name_or_key: str) -> sqlite3.Row | None:
+def _find_buyer_row(conn: sqlite3.Connection, buyer_name_or_key: str, *, page_key: str = "") -> sqlite3.Row | None:
     bkey = _key(buyer_name_or_key)
     if not bkey:
         return None
+    pk = str(page_key or "").strip().lower()
+    if pk and pk != "unknown":
+        scoped_row = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (f"{pk}::{bkey}",)).fetchone()
+        if scoped_row is not None:
+            return scoped_row
     row = conn.execute("SELECT * FROM buyer_profiles WHERE buyer_key=?", (bkey,)).fetchone()
     if row is not None:
-        return row
+        r_pk = str(row["page_key"] or "").strip().lower()
+        if not pk or not r_pk or r_pk in ("unknown", pk):
+            return row
     norm_target = normalize_buyer_key(buyer_name_or_key)
     if not norm_target:
         return None
     for cand in conn.execute("SELECT * FROM buyer_profiles").fetchall():
-        if normalize_buyer_key(str(cand["buyer_key"] or "")) == norm_target or normalize_buyer_key(str(cand["display_name"] or "")) == norm_target:
+        c_pk = str(cand["page_key"] or "").strip().lower()
+        if pk and c_pk and c_pk not in ("unknown", pk):
+            continue
+        raw_ck = str(cand["buyer_key"] or "")
+        bare_ck = raw_ck.split("::", 1)[1] if "::" in raw_ck else raw_ck
+        if normalize_buyer_key(bare_ck) == norm_target or normalize_buyer_key(str(cand["display_name"] or "")) == norm_target:
             return cand
     return None
 
@@ -1579,7 +1628,7 @@ def record_nudge_sent(
     clean_body = str(reply_text or "").strip()[:600]
     conn = init_memory_db(db_path)
     try:
-        row = _find_buyer_row(conn, buyer_name)
+        row = _find_buyer_row(conn, buyer_name, page_key=page_key)
         if row is None:
             return {"ok": False, "error": f"Buyer '{buyer_name}' not found"}
         bkey = str(row["buyer_key"])
@@ -1632,7 +1681,7 @@ def dismiss_nudge(
     """Permanently exclude a buyer from future nudge candidates (nudge_dismissed=1)."""
     conn = init_memory_db(db_path)
     try:
-        row = _find_buyer_row(conn, buyer_name)
+        row = _find_buyer_row(conn, buyer_name, page_key=page_key)
         if row is None:
             return {"ok": False, "error": f"Buyer '{buyer_name}' not found"}
         bkey = str(row["buyer_key"])
