@@ -50,6 +50,8 @@ DEFAULT_Y_TOP = 1220
 MIN_Y_TOP = 1160
 MAX_Y_TOP = 1340
 MAX_KARAOKE_FRAMES = 36
+CTA_AUDIO_DIR = Path(__file__).resolve().parent / "assets" / "cta_audio"
+BIO_CTA_SAFE_BOX = (80, 1320, 900, 1520)  # Strictly inside FB Reels safe zone (away from right icons & bottom profile bar)
 
 GOLD_KEYWORDS = frozenset({
     "costco",
@@ -1207,6 +1209,114 @@ def render_callout_badge_png(
     return out_p
 
 
+def select_broll_cta_audio(
+    page_key: str = "sofia",
+    *,
+    seed: str = "",
+    cta_dir: Path | str | None = None,
+) -> Path | None:
+    """Deterministically pick a persona-matched spoken Spanish CTA MP3/WAV/M4A for the B-roll end-card."""
+    base = Path(cta_dir) if cta_dir is not None else CTA_AUDIO_DIR
+    if not base.exists() or not base.is_dir():
+        return None
+    pk = (page_key or "sofia").strip().lower()
+    if pk not in ("sofia", "carlos", "lupita"):
+        pk = "sofia"
+
+    def _find_for(prefix: str) -> list[Path]:
+        found: list[Path] = []
+        for ext in ("mp3", "m4a", "wav"):
+            found.extend(sorted(base.glob(f"{prefix}_cta_*.{ext}")))
+        return [p for p in found if p.is_file() and p.stat().st_size > 1024]
+
+    cands = _find_for(pk)
+    if not cands and pk != "sofia":
+        cands = _find_for("sofia")
+    if not cands:
+        return None
+    digest = hashlib.sha256(f"{pk}:{seed or 'default'}".encode("utf-8")).hexdigest()
+    idx = int(digest[:8], 16) % len(cands)
+    return cands[idx]
+
+
+def render_bio_cta_card_png(
+    out_png: Path,
+    *,
+    page_key: str = "sofia",
+    headline: str = "ENLACE DIRECTO EN MI BIO",
+    subtext: str = "AMAZON EE. UU. · ROOTATION BERBERINE",
+) -> Path:
+    """Render a broadcast-grade high-contrast Bio-Pointer CTA card strictly inside Meta Reels safe zones.
+
+    Uses a crisp geometric downward pointer arrow (no emoji font dependency on Termux/Linux) on the
+    left side aiming directly toward the bottom-left Facebook Reels profile/bio button.
+    """
+    out_p = Path(out_png)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    pk = (page_key or "sofia").strip().lower()
+    if pk == "carlos":
+        accent_col = (0, 229, 255, 255)      # Electric Cyan for Carlos
+        sub_col = (186, 246, 255, 255)
+    else:
+        accent_col = (255, 208, 0, 255)      # Amazon / Broadcast Gold for Sofía & Lupita
+        sub_col = (255, 240, 170, 255)
+
+    x1, y1, x2, y2 = BIO_CTA_SAFE_BOX
+    card_w = x2 - x1
+    card_h = y2 - y1
+    radius = 30
+
+    canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
+    s_draw = ImageDraw.Draw(shadow)
+    s_draw.rounded_rectangle((x1 + 6, y1 + 10, x2 + 6, y2 + 10), radius=radius, fill=(0, 0, 0, 185))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=12))
+    canvas = Image.alpha_composite(canvas, shadow)
+    draw = ImageDraw.Draw(canvas)
+
+    # Hard Neo-Brutalist Obsidian card with high-contrast border
+    draw.rounded_rectangle(
+        (x1, y1, x2, y2),
+        radius=radius,
+        fill=(10, 15, 28, 242),
+        outline=accent_col,
+        width=5,
+    )
+
+    # Left circular badge with bold geometric downward arrow pointing directly toward bottom-left Profile/Bio
+    circ_r = 46
+    cx = x1 + 78
+    cy = y1 + card_h // 2
+    draw.ellipse((cx - circ_r, cy - circ_r, cx + circ_r, cy + circ_r), fill=accent_col)
+    # Drawn arrow shaft + chevron head in deep obsidian
+    ink = (10, 15, 28, 255)
+    draw.rectangle((cx - 9, cy - 26, cx + 9, cy + 4), fill=ink)
+    draw.polygon([(cx - 24, cy + 2), (cx + 24, cy + 2), (cx, cy + 29)], fill=ink)
+
+    # Headline & subtext cleanly aligned right of the arrow badge
+    tx = x1 + 148
+    max_tw = x2 - tx - 28
+    head_txt = re.sub(r"\s+", " ", (headline or "ENLACE DIRECTO EN MI BIO").strip()).upper()
+    sub_txt = re.sub(r"\s+", " ", (subtext or "AMAZON EE. UU. · ROOTATION BERBERINE").strip()).upper()
+
+    h_font = _load_bold_font(42)
+    while _measure_text(draw, head_txt, h_font)[0] > max_tw and getattr(h_font, "size", 42) > 26:
+        h_font = _load_bold_font(int(getattr(h_font, "size", 42)) - 2)
+    s_font = _load_bold_font(26)
+    while _measure_text(draw, sub_txt, s_font)[0] > max_tw and getattr(s_font, "size", 26) > 18:
+        s_font = _load_bold_font(int(getattr(s_font, "size", 26)) - 2)
+
+    draw.text((tx, y1 + 42), head_txt, font=h_font, fill=(255, 255, 255, 255))
+    draw.text((tx, y1 + 112), sub_txt, font=s_font, fill=sub_col)
+
+    # Subtle bottom-left pointer notch on the outside edge reinforcing eye movement toward the Bio link
+    draw.polygon([(cx - 16, y2 - 2), (cx + 16, y2 - 2), (cx, y2 + 20)], fill=accent_col)
+
+    canvas.save(out_p, format="PNG", compress_level=1)
+    return out_p
+
+
 def build_antidup_fingerprint(seed_key: str) -> dict[str, Any]:
     """Deterministically generate subtle anti-duplicate grade, crop, tempo, and noise seed."""
     seed_hash = hashlib.sha256((seed_key or "rootation").encode("utf-8")).hexdigest()
@@ -1293,6 +1403,9 @@ def compose_broadcast_reel(
     enable_antidup: bool = True,
     normalize_audio: bool = True,
     audio_override_path: Path | None = None,
+    enable_broll_cta: bool = True,
+    broll_cta_audio_path: Path | None = None,
+    cta_dir: Path | None = None,
     progress_cb: Any = None,
 ) -> dict[str, Any]:
     """Assemble a full broadcast-grade 1080x1920 9:16 Reel with face-safe karaoke, stickers, zoom & mastering."""
@@ -1398,15 +1511,15 @@ def compose_broadcast_reel(
         hook_norm_info = _probe_media(hook_norm)
         hook_actual_dur = max(0.3, float(hook_norm_info.get("duration_sec") or target_hook_dur))
 
-        # 2. Optional B-Roll Segment + xfade/concat
+        # 2. Optional B-Roll Segment + Spoken Neural Spanish CTA + xfade/concat
         broll_p = Path(broll_path) if broll_path is not None else None
         broll_info = _probe_media(broll_p) if (broll_p is not None and broll_p.is_file()) else {"ok": False}
         base_mp4 = hook_norm
         b_sec = 0.0
+        broll_cta_audio_used = ""
+        broll_cta_visual_used = False
         if broll_p is not None and broll_info.get("ok") and broll_info.get("has_video"):
             b_sec = max(1.5, min(8.0, float(broll_sec or 3.5)))
-            _notify(progress_cb, f"Splicing {b_sec:.1f}s B-roll with pull-out & room tone...")
-            broll_norm = wd / "broll_norm.mp4"
             b_v_parts: list[str] = [
                 fp["crop_vf"] if fp else "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
                 "fps=30,setsar=1",
@@ -1421,37 +1534,84 @@ def compose_broadcast_reel(
                 b_v_parts.append(fp["vf_grade"])
             b_vf = ",".join(b_v_parts)
 
+            broll_norm = wd / "broll_norm.mp4"
             pink_src = f"anoisesrc=color=pink:amplitude=0.0125:sample_rate=48000:duration={b_sec:.3f},aformat=channel_layouts=stereo"
-            try:
-                _run_ffmpeg(
-                    [
-                        ffmpeg, "-y",
-                        "-t", f"{b_sec:.3f}", "-i", str(broll_p),
-                        "-f", "lavfi", "-t", f"{b_sec:.3f}", "-i", pink_src,
-                        "-map", "0:v:0", "-map", "1:a:0",
-                        "-vf", b_vf,
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
-                        "-shortest", str(broll_norm),
-                    ],
-                    timeout=180,
-                    label="B-roll pink encode",
+            cta_audio_p: Path | None = None
+            if enable_broll_cta:
+                if broll_cta_audio_path is not None and Path(broll_cta_audio_path).is_file():
+                    cta_audio_p = Path(broll_cta_audio_path)
+                else:
+                    cta_audio_p = select_broll_cta_audio(page_key=page_key, seed=out_p.stem, cta_dir=cta_dir)
+
+            broll_encoded = False
+            if cta_audio_p is not None:
+                _notify(progress_cb, f"Splicing {b_sec:.1f}s B-roll with spoken Spanish CTA ({cta_audio_p.name})...")
+                cta_info = _probe_media(cta_audio_p)
+                cta_dur = float(cta_info.get("duration_sec") or 2.6) if cta_info.get("ok") else 2.6
+                delay_ms = min(220, int(max(0.0, (b_sec - cta_dur) * 350.0)))
+                fade_st = max(0.2, b_sec - 0.12)
+                mix_fc = (
+                    f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
+                    f"adelay={delay_ms}|{delay_ms},apad=whole_dur={b_sec:.3f},"
+                    f"atrim=0:{b_sec:.3f},afade=t=out:st={fade_st:.3f}:d=0.12[cta];"
+                    f"[2:a]atrim=0:{b_sec:.3f}[bed];"
+                    f"[cta][bed]amix=inputs=2:duration=first:normalize=0[ba]"
                 )
-            except Exception:
-                _run_ffmpeg(
-                    [
-                        ffmpeg, "-y",
-                        "-t", f"{b_sec:.3f}", "-i", str(broll_p),
-                        "-f", "lavfi", "-t", f"{b_sec:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                        "-map", "0:v:0", "-map", "1:a:0",
-                        "-vf", b_vf,
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
-                        "-shortest", str(broll_norm),
-                    ],
-                    timeout=180,
-                    label="B-roll fallback encode",
-                )
+                try:
+                    _run_ffmpeg(
+                        [
+                            ffmpeg, "-y",
+                            "-t", f"{b_sec:.3f}", "-i", str(broll_p),
+                            "-i", str(cta_audio_p),
+                            "-f", "lavfi", "-t", f"{b_sec:.3f}", "-i", pink_src,
+                            "-filter_complex", mix_fc,
+                            "-map", "0:v:0", "-map", "[ba]",
+                            "-vf", b_vf,
+                            "-t", f"{b_sec:.3f}",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+                            str(broll_norm),
+                        ],
+                        timeout=180,
+                        label="B-roll spoken CTA encode",
+                    )
+                    broll_encoded = True
+                    broll_cta_audio_used = cta_audio_p.name
+                except Exception:
+                    broll_encoded = False
+
+            if not broll_encoded:
+                _notify(progress_cb, f"Splicing {b_sec:.1f}s B-roll with pull-out & room tone...")
+                try:
+                    _run_ffmpeg(
+                        [
+                            ffmpeg, "-y",
+                            "-t", f"{b_sec:.3f}", "-i", str(broll_p),
+                            "-f", "lavfi", "-t", f"{b_sec:.3f}", "-i", pink_src,
+                            "-map", "0:v:0", "-map", "1:a:0",
+                            "-vf", b_vf,
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+                            "-shortest", str(broll_norm),
+                        ],
+                        timeout=180,
+                        label="B-roll pink encode",
+                    )
+                except Exception:
+                    _run_ffmpeg(
+                        [
+                            ffmpeg, "-y",
+                            "-t", f"{b_sec:.3f}", "-i", str(broll_p),
+                            "-f", "lavfi", "-t", f"{b_sec:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                            "-map", "0:v:0", "-map", "1:a:0",
+                            "-vf", b_vf,
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+                            "-shortest", str(broll_norm),
+                        ],
+                        timeout=180,
+                        label="B-roll fallback encode",
+                    )
 
             joined_mp4 = wd / "joined_base.mp4"
             joined_ok = False
@@ -1535,6 +1695,14 @@ def compose_broadcast_reel(
             badge_start = max(0.0, base_dur - badge_span)
             overlays.append({"out_png": str(badge_png), "start": round(badge_start, 3), "end": round(base_dur, 3)})
 
+        if enable_broll_cta and b_sec > 0.0:
+            cta_png = wd / "bio_cta_card.png"
+            render_bio_cta_card_png(cta_png, page_key=page_key)
+            cta_start = max(0.0, base_dur - b_sec + 0.15)
+            if base_dur > cta_start + 0.1:
+                overlays.append({"out_png": str(cta_png), "start": round(cta_start, 3), "end": round(base_dur, 3)})
+                broll_cta_visual_used = True
+
         # 4. Single-pass FFmpeg composite + EBU R128 -14 LUFS loudness mastering
         _notify(progress_cb, "Compositing overlays & mastering -14 LUFS audio...")
         cmd = [ffmpeg, "-y", "-i", str(base_mp4)]
@@ -1590,6 +1758,8 @@ def compose_broadcast_reel(
         "karaoke_frames": len(karaoke_frames),
         "comment_bubble": has_comment_bubble,
         "callout_badge": clean_badge,
+        "broll_cta_audio": broll_cta_audio_used,
+        "broll_cta_visual": broll_cta_visual_used,
         "fingerprint": fp,
         "duration_sec": out_info.get("duration_sec", 0.0),
         "size_mb": out_info.get("size_mb", 0.0),

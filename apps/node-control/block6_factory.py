@@ -1223,6 +1223,7 @@ def start_build_reel_job(
                         enable_dynamic_zoom=bool(enable_dynamic_zoom),
                         enable_antidup=bool(enable_antidup),
                         normalize_audio=bool(normalize_audio),
+                        enable_broll_cta=True,
                         progress_cb=_progress_cb,
                     )
                     if isinstance(comp_res, dict):
@@ -1263,6 +1264,26 @@ def start_build_reel_job(
                             raise RuntimeError(f"Hook encode failed: {p1.stderr[-300:]}")
 
                         _BUILD_JOB["stage"] = f"Splicing {b_sec:.1f}s 4K physical jar B-roll ({broll_p.name})..."
+                        cta_aud = (
+                            broadcast_compositor.select_broll_cta_audio(page_key=pk, seed=out_filename)
+                            if (broadcast_compositor is not None and hasattr(broadcast_compositor, "select_broll_cta_audio"))
+                            else None
+                        )
+                        p2 = None
+                        if cta_aud is not None and cta_aud.is_file():
+                            p2 = subprocess.run(
+                                [
+                                    FFMPEG, "-y", "-t", f"{b_sec:.2f}", "-i", str(broll_p),
+                                    "-i", str(cta_aud),
+                                    "-map", "0:v:0", "-map", "1:a:0",
+                                    "-vf", vf_scale,
+                                    "-af", f"aresample=48000,aformat=channel_layouts=stereo,adelay=180|180,apad=whole_dur={b_sec:.2f},atrim=0:{b_sec:.2f}",
+                                    "-t", f"{b_sec:.2f}",
+                                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                                    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", str(b_norm),
+                                ],
+                                capture_output=True, text=True, timeout=180,
+                            )
                         def _broll_cmd(lavfi_src: str) -> list[str]:
                             return [
                                 FFMPEG, "-y", "-t", f"{b_sec:.2f}", "-i", str(broll_p),
@@ -1272,7 +1293,8 @@ def start_build_reel_job(
                                 "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", "-shortest", str(b_norm),
                             ]
 
-                        p2 = subprocess.run(_broll_cmd(broll_ambient_audio_source()), capture_output=True, text=True, timeout=180)
+                        if p2 is None or p2.returncode != 0:
+                            p2 = subprocess.run(_broll_cmd(broll_ambient_audio_source()), capture_output=True, text=True, timeout=180)
                         if p2.returncode != 0:
                             p2 = subprocess.run(
                                 _broll_cmd("anullsrc=channel_layout=stereo:sample_rate=48000"),

@@ -1495,7 +1495,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             hook_path=winner["file_path"],
             broll_path=broll_pick["path"] if broll_pick else "",
             broll_sec=cfg["broll_sec"],
-            script_text=arm_a + " El enlace está en mi bio.",
+            script_text=arm_a,
             output_name=out_stem,
             page_key=pk,
             normalize_audio=True,
