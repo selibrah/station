@@ -3046,6 +3046,17 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, qa_closed_loop.run_gold_replay_eval())
             return
 
+        if path == "/api/v1/translate":
+            pr = self._require_auth(allowed_roles=("owner", "qa_manager"))
+            if not pr:
+                return
+            res = translate_text_local(
+                str(body.get("text") or ""),
+                str(body.get("target_lang") or "en"),
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
         # All remaining POST endpoints strictly require OWNER role (blocks qa_manager from secrets/fleet/provisioning)
         pr_owner = self._require_auth(allowed_roles=("owner",))
         if not pr_owner:
@@ -4233,13 +4244,6 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             res = block10_safety.resume_all_loops(include_autopilot=True, on_event=append_event)
             append_event("ok", "Quick Setup Wizard completed — Node activated 24/7")
             self._send_json(HTTPStatus.OK, {"result": res, "setup": pc_tunnel_setup.collect_setup_status()})
-            return
-        if path == "/api/v1/translate":
-            res = translate_text_local(
-                str(body.get("text") or ""),
-                str(body.get("target_lang") or "en"),
-            )
-            self._send_json(HTTPStatus.OK, res)
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})

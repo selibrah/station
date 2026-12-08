@@ -76,6 +76,10 @@
             <span class="fleet-aqs-label">Fleet AQS</span>
             <span id="fleetAqsValue" class="fleet-aqs-value mono">--</span>
           </div>
+          <button id="openTranslateBtn" type="button" class="btn btn-secondary" title="Translate Spanish to Moroccan Darija or English (Shortcut: T)">
+            <span class="btn-text">🌐 دارجة / EN</span>
+            <kbd class="kbd">T</kbd>
+          </button>
           <button id="refreshBtn" type="button" class="btn btn-secondary" title="Refresh dashboard (Shortcut: R)">
             <span class="btn-text">Refresh</span>
             <kbd class="kbd">R</kbd>
@@ -288,6 +292,7 @@
                 <span><kbd class="kbd">F</kbd> Flag / Reject</span>
                 <span><kbd class="kbd">E</kbd> Edit / Reply</span>
                 <span><kbd class="kbd">X</kbd> Freeze Account</span>
+                <span><kbd class="kbd">T</kbd> Translate (دارجة)</span>
                 <span><kbd class="kbd">R</kbd> Refresh</span>
               </footer>
             </div>
@@ -572,6 +577,33 @@
         <img id="lightboxImg" class="lightbox-img" alt="QA evidence preview">
       </div>
       <p id="lightboxCaption" class="lightbox-caption"></p>
+    </div>
+  </dialog>
+
+  <!-- Spanish -> Darija / English Quick Translator Dialog -->
+  <dialog id="translateDialog" class="qa-dialog" closedby="any" aria-labelledby="translateDialogTitle">
+    <div class="dialog-shell">
+      <div class="dialog-header">
+        <h2 id="translateDialogTitle" class="dialog-title">🌐 Translate Spanish → دارجة / EN</h2>
+        <button id="translateDialogClose" type="button" class="icon-close-btn" aria-label="Close translator">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-form">
+        <div class="form-row">
+          <label class="field-label" for="translateSourceInput">Spanish text (DM, comment, caption, or screenshot text)</label>
+          <textarea id="translateSourceInput" class="textarea-input" rows="4" placeholder="Paste any Spanish text here…"></textarea>
+        </div>
+        <div class="translate-modal-actions">
+          <button id="translateToDarijaBtn" type="button" class="btn btn-primary">🇲🇦 ترجم للدارجة</button>
+          <button id="translateToEnBtn" type="button" class="btn btn-secondary">🇬🇧 Translate to English</button>
+          <button id="translateCopyBtn" type="button" class="btn btn-quiet" hidden>Copy</button>
+        </div>
+        <div id="translateModalResult" class="translation-result" hidden></div>
+        <p id="translateModalStatus" class="form-status" role="status" aria-live="polite" hidden></p>
+      </div>
     </div>
   </dialog>
 

@@ -192,6 +192,16 @@
     lightboxImg: $('lightboxImg'),
     lightboxCaption: $('lightboxCaption'),
 
+    openTranslateBtn: $('openTranslateBtn'),
+    translateDialog: $('translateDialog'),
+    translateDialogClose: $('translateDialogClose'),
+    translateSourceInput: $('translateSourceInput'),
+    translateToDarijaBtn: $('translateToDarijaBtn'),
+    translateToEnBtn: $('translateToEnBtn'),
+    translateCopyBtn: $('translateCopyBtn'),
+    translateModalResult: $('translateModalResult'),
+    translateModalStatus: $('translateModalStatus'),
+
     qaToast: $('qaToast'),
   };
 
@@ -728,6 +738,120 @@
     dom.lightboxDialog.showModal();
   }
 
+  const translationCache = new Map();
+
+  async function requestTranslation(rawText, targetLang) {
+    const clean = String(rawText || '').trim();
+    if (!clean) {
+      throw new Error('No text to translate');
+    }
+    const lang = targetLang === 'en' ? 'en' : 'darija';
+    const key = `${lang}:${clean}`;
+    if (translationCache.has(key)) {
+      return { translation: translationCache.get(key), target_lang: lang, cached: true };
+    }
+    const data = await apiFetch('/api/v1/translate', {
+      method: 'POST',
+      body: JSON.stringify({ text: clean, target_lang: lang }),
+    });
+    const out = String(data.translation || '').trim();
+    if (!out) {
+      throw new Error('Empty translation returned');
+    }
+    translationCache.set(key, out);
+    return { translation: out, target_lang: lang, cached: Boolean(data.cached), latency_ms: data.latency_ms };
+  }
+
+  function renderTranslationBox(box, payload, errMsg) {
+    clearNode(box);
+    box.hidden = false;
+    box.classList.remove('translation-result-error');
+    if (errMsg) {
+      box.dir = 'ltr';
+      box.classList.add('translation-result-error');
+      box.textContent = errMsg;
+      return;
+    }
+    const isDarija = payload.target_lang === 'darija';
+    box.dir = isDarija ? 'rtl' : 'ltr';
+    const metaRow = el('div', 'translation-result-meta');
+    metaRow.dir = 'ltr';
+    metaRow.appendChild(el('span', '', isDarija ? '🇲🇦 الدارجة المغربية' : '🇬🇧 English'));
+    const rightMeta = payload.cached ? 'cached' : (payload.latency_ms ? `${payload.latency_ms}ms` : 'ready');
+    metaRow.appendChild(el('span', 'mono', rightMeta));
+    box.appendChild(metaRow);
+    box.appendChild(el('div', '', payload.translation));
+  }
+
+  function createInlineTranslator(getTextFn) {
+    const controls = el('div', 'translate-btn-group');
+    const outputBox = el('div', 'translation-result');
+    outputBox.hidden = true;
+
+    const btnDarija = el('button', 'btn-tr', '🇲🇦 دارجة');
+    btnDarija.type = 'button';
+    btnDarija.title = 'ترجم للدارجة المغربية';
+    const btnEn = el('button', 'btn-tr', '🇬🇧 EN');
+    btnEn.type = 'button';
+    btnEn.title = 'Translate to English';
+
+    let activeLang = '';
+
+    async function trigger(lang) {
+      const txt = typeof getTextFn === 'function' ? String(getTextFn() || '').trim() : String(getTextFn || '').trim();
+      if (!txt) {
+        showToast('No Spanish text to translate', true);
+        return;
+      }
+      if (activeLang === lang && !outputBox.hidden && !outputBox.classList.contains('translation-result-error')) {
+        outputBox.hidden = true;
+        activeLang = '';
+        btnDarija.setAttribute('aria-pressed', 'false');
+        btnEn.setAttribute('aria-pressed', 'false');
+        return;
+      }
+      btnDarija.disabled = true;
+      btnEn.disabled = true;
+      outputBox.hidden = false;
+      outputBox.classList.remove('translation-result-error');
+      outputBox.dir = 'ltr';
+      outputBox.textContent = lang === 'darija' ? 'Translating to Darija…' : 'Translating to English…';
+      try {
+        const res = await requestTranslation(txt, lang);
+        activeLang = lang;
+        btnDarija.setAttribute('aria-pressed', lang === 'darija' ? 'true' : 'false');
+        btnEn.setAttribute('aria-pressed', lang === 'en' ? 'true' : 'false');
+        renderTranslationBox(outputBox, res, '');
+      } catch (err) {
+        activeLang = '';
+        btnDarija.setAttribute('aria-pressed', 'false');
+        btnEn.setAttribute('aria-pressed', 'false');
+        if (!err.authRequired) {
+          renderTranslationBox(outputBox, null, err.message || 'Translation unavailable');
+        }
+      } finally {
+        btnDarija.disabled = false;
+        btnEn.disabled = false;
+      }
+    }
+
+    btnDarija.addEventListener('click', () => trigger('darija'));
+    btnEn.addEventListener('click', () => trigger('en'));
+    controls.appendChild(btnDarija);
+    controls.appendChild(btnEn);
+    return { controls, outputBox, trigger };
+  }
+
+  function openTranslateModal(prefillText = '') {
+    if (!dom.translateDialog) return;
+    if (prefillText && dom.translateSourceInput) {
+      dom.translateSourceInput.value = prefillText;
+    }
+    if (dom.translateModalStatus) dom.translateModalStatus.hidden = true;
+    dom.translateDialog.showModal();
+    if (dom.translateSourceInput) dom.translateSourceInput.focus();
+  }
+
   function createActionBtn(label, className, shortcut, handler) {
     const btn = el('button', `btn ${className}`);
     btn.type = 'button';
@@ -767,6 +891,7 @@
 
   function renderInspector() {
     const ex = getSelectedException();
+    state.activeTranslateFn = null;
     clearNode(dom.inspectorCard);
 
     if (!ex) {
@@ -866,6 +991,7 @@
       dom.inspectorCard.appendChild(techRow);
 
       const capRow = el('div', 'form-row');
+      const capHead = el('div', 'translate-row-head');
       const capLabel = el('label', 'field-label', 'Caption (editable before approval)');
       capLabel.htmlFor = 'inspCaptionInput';
       const capInput = el('textarea', 'textarea-input');
@@ -873,24 +999,68 @@
       capInput.rows = 4;
       capInput.value = meta.caption || '';
       capInput.dataset.originalCaption = meta.caption || '';
-      capRow.appendChild(capLabel);
+      const capTr = createInlineTranslator(() => capInput.value);
+      capHead.appendChild(capLabel);
+      capHead.appendChild(capTr.controls);
+      capRow.appendChild(capHead);
       capRow.appendChild(capInput);
+      capRow.appendChild(capTr.outputBox);
       dom.inspectorCard.appendChild(capRow);
+      state.activeTranslateFn = (lang) => capTr.trigger(lang || 'darija');
 
       const actions = el('div', 'insp-actions');
       actions.appendChild(createActionBtn('Approve Reel', 'btn-success', 'A', () => handlePrimaryAction(ex)));
       actions.appendChild(createActionBtn('Reject', 'btn-danger-outline', 'F', () => openFlagModal(ex)));
       dom.inspectorCard.appendChild(actions);
     } else if (ex.kind === 'locked_send' || ex.kind === 'spot_audit') {
+      const buyerText = String(meta.inbound_text || '').trim();
+      const botText = String(meta.outbound_text || '').trim();
+      const buyerTr = createInlineTranslator(() => buyerText);
+      const botTr = createInlineTranslator(() => botText);
+
+      const bothBar = el('div', 'translate-both-bar');
+      bothBar.appendChild(el('span', 'translate-both-label', '🌐 Translate Spanish conversation'));
+      const bothBtns = el('div', 'translate-btn-group');
+      const bothDarija = el('button', 'btn-tr', '🇲🇦 ترجم بجوج (دارجة)');
+      bothDarija.type = 'button';
+      bothDarija.addEventListener('click', () => {
+        if (buyerText) buyerTr.trigger('darija');
+        if (botText) botTr.trigger('darija');
+      });
+      const bothEn = el('button', 'btn-tr', '🇬🇧 Translate Both (EN)');
+      bothEn.type = 'button';
+      bothEn.addEventListener('click', () => {
+        if (buyerText) buyerTr.trigger('en');
+        if (botText) botTr.trigger('en');
+      });
+      bothBtns.appendChild(bothDarija);
+      bothBtns.appendChild(bothEn);
+      bothBar.appendChild(bothBtns);
+      dom.inspectorCard.appendChild(bothBar);
+
+      state.activeTranslateFn = (lang) => {
+        const l = lang || 'darija';
+        if (buyerText) buyerTr.trigger(l);
+        if (botText) botTr.trigger(l);
+      };
+
       const diffGrid = el('div', 'diff-grid');
 
       const buyerCard = el('div', 'diff-card');
-      buyerCard.appendChild(el('span', 'diff-card-label', `Buyer Said (${meta.actor_name || 'Buyer'})`));
-      buyerCard.appendChild(el('p', 'diff-card-text', meta.inbound_text || '(No inbound text recorded)'));
+      const buyerHead = el('div', 'translate-row-head');
+      buyerHead.appendChild(el('span', 'diff-card-label', `Buyer Said (${meta.actor_name || 'Buyer'})`));
+      if (buyerText) buyerHead.appendChild(buyerTr.controls);
+      buyerCard.appendChild(buyerHead);
+      buyerCard.appendChild(el('p', 'diff-card-text', buyerText || '(No inbound text recorded)'));
+      buyerCard.appendChild(buyerTr.outputBox);
 
       const botCard = el('div', 'diff-card');
-      botCard.appendChild(el('span', 'diff-card-label', `Bot Sent (${meta.channel || 'DM'})`));
-      botCard.appendChild(el('p', 'diff-card-text', meta.outbound_text || '(No outbound text recorded)'));
+      const botHead = el('div', 'translate-row-head');
+      botHead.appendChild(el('span', 'diff-card-label', `Bot Sent (${meta.channel || 'DM'})`));
+      if (botText) botHead.appendChild(botTr.controls);
+      botCard.appendChild(botHead);
+      botCard.appendChild(el('p', 'diff-card-text', botText || '(No outbound text recorded)'));
+      botCard.appendChild(botTr.outputBox);
 
       diffGrid.appendChild(buyerCard);
       diffGrid.appendChild(botCard);
@@ -940,19 +1110,35 @@
       }
       dom.inspectorCard.appendChild(badgeRow);
 
-      dom.inspectorCard.appendChild(el('div', 'insp-summary-box', meta.text || ex.summary || ''));
+      const noteBodyText = String(meta.text || ex.summary || '').trim();
+      const noteWrap = el('div', 'insp-summary-box');
+      const noteHead = el('div', 'translate-row-head');
+      noteHead.appendChild(el('span', 'field-label', 'Client Message'));
+      const noteTr = createInlineTranslator(() => noteBodyText);
+      if (noteBodyText) noteHead.appendChild(noteTr.controls);
+      noteWrap.appendChild(noteHead);
+      noteWrap.appendChild(el('div', '', noteBodyText));
+      noteWrap.appendChild(noteTr.outputBox);
+      dom.inspectorCard.appendChild(noteWrap);
+      state.activeTranslateFn = (lang) => noteTr.trigger(lang || 'darija');
 
       const replies = Array.isArray(meta.replies) ? meta.replies : [];
       if (replies.length) {
         const timeline = el('div', 'replies-timeline');
         timeline.appendChild(el('span', 'field-label', `Replies (${replies.length})`));
         replies.forEach((rep) => {
+          const repText = String(rep.body || rep.text || '').trim();
           const item = el('div', 'reply-item');
           const head = el('div', 'reply-head');
           head.appendChild(el('span', 'reply-author', rep.author_name || rep.author || 'Studio Team'));
-          head.appendChild(el('span', 'mono', String(rep.created_at || '').slice(0, 19)));
+          const rightTools = el('div', 'translate-btn-group');
+          const repTr = createInlineTranslator(() => repText);
+          if (repText) rightTools.appendChild(repTr.controls);
+          rightTools.appendChild(el('span', 'mono', String(rep.created_at || '').slice(0, 19)));
+          head.appendChild(rightTools);
           item.appendChild(head);
-          item.appendChild(el('p', 'reply-body', rep.body || rep.text || ''));
+          item.appendChild(el('p', 'reply-body', repText));
+          item.appendChild(repTr.outputBox);
           timeline.appendChild(item);
         });
         dom.inspectorCard.appendChild(timeline);
@@ -1775,12 +1961,70 @@
     setupDialogDismiss(dom.flagDialog);
     setupDialogDismiss(dom.freezeDialog);
     setupDialogDismiss(dom.lightboxDialog);
+    setupDialogDismiss(dom.translateDialog);
 
     dom.flagDialogClose.addEventListener('click', () => dom.flagDialog.close());
     dom.flagCancelBtn.addEventListener('click', () => dom.flagDialog.close());
     dom.freezeDialogClose.addEventListener('click', () => dom.freezeDialog.close());
     dom.freezeCancelBtn.addEventListener('click', () => dom.freezeDialog.close());
     dom.lightboxClose.addEventListener('click', () => dom.lightboxDialog.close());
+    if (dom.translateDialogClose) {
+      dom.translateDialogClose.addEventListener('click', () => dom.translateDialog.close());
+    }
+    if (dom.openTranslateBtn) {
+      dom.openTranslateBtn.addEventListener('click', () => openTranslateModal(''));
+    }
+
+    async function runModalTranslate(lang) {
+      const txt = dom.translateSourceInput ? dom.translateSourceInput.value.trim() : '';
+      if (!txt) {
+        if (dom.translateModalStatus) {
+          dom.translateModalStatus.textContent = 'Paste Spanish text first.';
+          dom.translateModalStatus.hidden = false;
+        }
+        return;
+      }
+      if (dom.translateModalStatus) dom.translateModalStatus.hidden = true;
+      if (dom.translateToDarijaBtn) dom.translateToDarijaBtn.disabled = true;
+      if (dom.translateToEnBtn) dom.translateToEnBtn.disabled = true;
+      if (dom.translateModalResult) {
+        dom.translateModalResult.hidden = false;
+        dom.translateModalResult.classList.remove('translation-result-error');
+        dom.translateModalResult.dir = 'ltr';
+        dom.translateModalResult.textContent = lang === 'darija' ? 'Translating to Moroccan Darija…' : 'Translating to English…';
+      }
+      try {
+        const res = await requestTranslation(txt, lang);
+        state.lastModalTranslation = res.translation;
+        if (dom.translateModalResult) renderTranslationBox(dom.translateModalResult, res, '');
+        if (dom.translateCopyBtn) dom.translateCopyBtn.hidden = false;
+      } catch (err) {
+        if (!err.authRequired && dom.translateModalResult) {
+          renderTranslationBox(dom.translateModalResult, null, err.message || 'Translation failed');
+        }
+      } finally {
+        if (dom.translateToDarijaBtn) dom.translateToDarijaBtn.disabled = false;
+        if (dom.translateToEnBtn) dom.translateToEnBtn.disabled = false;
+      }
+    }
+
+    if (dom.translateToDarijaBtn) {
+      dom.translateToDarijaBtn.addEventListener('click', () => runModalTranslate('darija'));
+    }
+    if (dom.translateToEnBtn) {
+      dom.translateToEnBtn.addEventListener('click', () => runModalTranslate('en'));
+    }
+    if (dom.translateCopyBtn) {
+      dom.translateCopyBtn.addEventListener('click', async () => {
+        if (!state.lastModalTranslation) return;
+        try {
+          await navigator.clipboard.writeText(state.lastModalTranslation);
+          showToast('Translation copied');
+        } catch (_) {
+          showToast('Could not copy to clipboard', true);
+        }
+      });
+    }
 
     dom.authForm.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -2110,6 +2354,15 @@
       if (k === 'r') {
         event.preventDefault();
         loadDashboard(true);
+        return;
+      }
+      if (k === 't') {
+        event.preventDefault();
+        if (state.activeView === 'triage' && typeof state.activeTranslateFn === 'function') {
+          state.activeTranslateFn('darija');
+        } else {
+          openTranslateModal('');
+        }
         return;
       }
 

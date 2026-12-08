@@ -272,6 +272,19 @@ class TestPhase2RbacAuditAlertsAndIsolation(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx2:
                 urllib.request.urlopen(act_req, timeout=5)
             self.assertEqual(ctx2.exception.code, 403)
+
+            # 4) Scoped qa_manager IS allowed to call read-only POST /api/v1/translate
+            with mock.patch.object(server, "translate_text_local", return_value={"ok": True, "translation": "شحال الثمن؟", "target_lang": "darija", "cached": True, "latency_ms": 0}):
+                tr_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/translate",
+                    data=json.dumps({"text": "¿Cuánto cuesta?", "target_lang": "darija"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Cookie": cookie},
+                    method="POST",
+                )
+                with urllib.request.urlopen(tr_req, timeout=5) as tr_r:
+                    tr_d = json.loads(tr_r.read().decode("utf-8"))
+                self.assertTrue(tr_d["ok"])
+                self.assertEqual(tr_d["target_lang"], "darija")
         finally:
             srv.shutdown()
             srv.server_close()
