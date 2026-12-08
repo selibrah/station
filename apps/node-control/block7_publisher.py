@@ -1646,6 +1646,23 @@ def start_publish_job(
                         "finished_at": time.time(),
                         "error_stage": "",
                     })
+                    try:
+                        import qa_screenshots
+                        qa_screenshots.capture_qa_evidence(
+                            channel="reel_publish",
+                            page_key=pk,
+                            asset_id=target_aid,
+                            page_name=target_page_name,
+                            actor_name=filename,
+                            stage="post_publish_fb_create",
+                            outcome="ok",
+                            outbound_text=caption.strip(),
+                            captured_while_locked=True,
+                            extra={"via": "facebook.com/reels/create/", "file_sha256": str(file_sha or "")[:16]},
+                            db_path=db_path,
+                        )
+                    except Exception:
+                        pass
                     log("ok", f"Block 7 PUBLISHED Reel '{filename}' to {target_page_name} via facebook.com/reels/create/")
                     return
 
