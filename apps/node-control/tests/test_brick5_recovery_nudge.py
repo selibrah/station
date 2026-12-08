@@ -163,16 +163,21 @@ class TestBrick5RecoveryNudge(unittest.TestCase):
         self.assertEqual(res["stats"]["won_after_nudge"], 1)  # Clara
         self.assertEqual(res["stats"]["dismissed"], 1)  # Ex6 Dismissed
 
-        # Draft R1 & R2 and verify compliance lint + 0 medical words + link included
+        # Draft R1 & R2 and verify compliance lint + 0 medical words + 0-link anti-spam contract
         d1 = block3_closer.draft_followup_nudge("Ana Eligible R1", round_num=1, page_key="sofia", now=now, db_path=self.db_path)
         self.assertTrue(d1["ok"])
         self.assertTrue(d1["lint_ok"])
-        self.assertIn("linktw.in/lpsneg", d1["reply_text"])
+        self.assertTrue(d1.get("allow_no_link"))
+        self.assertNotIn("http", d1["reply_text"].lower())
+        self.assertIn("enlace de arriba", d1["reply_text"].lower())
+        self.assertNotIn("gift card", d1["reply_text"].lower())
 
         d2 = block3_closer.draft_followup_nudge("Beto Eligible R2", round_num=2, page_key="carlos", now=now, db_path=self.db_path)
         self.assertTrue(d2["ok"])
         self.assertTrue(d2["lint_ok"])
-        self.assertIn("linktwin.co/slgfhg", d2["reply_text"])
+        self.assertTrue(d2.get("allow_no_link"))
+        self.assertNotIn("http", d2["reply_text"].lower())
+        self.assertIn("enlace de", d2["reply_text"].lower())
 
         # Dismissing Ana removes her immediately from candidates
         dis = buyer_memory.dismiss_nudge("Ana Eligible R1", note="Not interested", db_path=self.db_path)

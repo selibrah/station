@@ -65,7 +65,7 @@ class TestInstantTranslator(unittest.TestCase):
             self.assertEqual(en_first["translation"], "Is this Rootation available on Amazon?")
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0]["url"], f"{server.POCKET_AI_URL}/generate")
-            self.assertEqual(calls[0]["timeout"], 20.0)
+            self.assertEqual(calls[0]["timeout"], 35.0)
 
             # Second call for same text & language MUST hit disk cache with 0 Pocket AI calls
             en_cached = server.translate_text_local(src, "en", cache_file=self.cache_file)

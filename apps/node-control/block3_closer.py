@@ -37,6 +37,7 @@ except ImportError:
 
 import block2_ai
 import buyer_memory
+import conversation_qa
 import node_platform
 import pages_registry
 import pipeline_guardrails
@@ -474,7 +475,12 @@ OBJECTION_OR_QUESTION_RE = re.compile(
     r"(\?|tarjeta|ingl[eé]s|precio|cu[aá]nto|c[oó]mo|d[oó]nde|amazon|env[ií]o|link|enlace|ayuda|pedir|comprar|frasco|gomitas?|botella|cuesta)",
     re.I,
 )
-NON_ACTIONABLE_RE = re.compile(r"(sent a gif|sent a sticker|sent a voice message|sent an attachment|envi[oó] un gif)", re.I)
+NON_ACTIONABLE_RE = re.compile(
+    r"(sent a gif|sent a sticker|sent a voice message|sent an attachment|"
+    r"sent a photo|sent an image|sent a reel|shared a reel|shared a post|"
+    r"envi[oó] un gif|envi[oó] una foto|envi[oó] un video|envi[oó] un sticker|envi[oó] un mensaje de voz)",
+    re.I,
+)
 
 _CLOSER_CACHE: dict[str, Any] = {
     "last_scan_ts": 0.0,
@@ -1007,7 +1013,13 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
                     skipped_reasons.append("Paused before send")
                     break
 
-                snd = send_approved_dm(dr["header_lock_buyer"], dr["draft_text"], page_key=pk)
+                snd = send_approved_dm(
+                    dr["header_lock_buyer"],
+                    dr["draft_text"],
+                    page_key=pk,
+                    allow_no_link=bool(dr.get("allow_no_link")),
+                    require_buyer_last=True,
+                )
                 if snd.get("sent"):
                     sent_buyers.append(dr["header_lock_buyer"])
                     _AUTO_STATE["auto_sent_total"] += 1
@@ -1644,6 +1656,7 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
     page_messages: list[str] = []
     buyer_messages: list[str] = []
     bubble_timeline: list[dict[str, Any]] = []
+    has_link_card = False
     reply_ref = ""
 
     skip_labels = {
@@ -1800,7 +1813,7 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
                 header_candidates.append(lbl)
         elif has_right_sidebar and bounds and len(bounds) >= 1 and bounds[0] >= right_sidebar_x:
             continue
-        elif (role == "button" or (role == "text" and bounds and bounds[0] >= (120 if compact_720 else 170))) and lbl and len(lbl) >= 3:
+        elif (role == "button" or (role == "text" and bounds and bounds[0] >= (120 if compact_720 else 170))) and lbl and (len(lbl) >= 3 or lbl.strip().lower() in ("si", "sí", "ok", "no") or any(em in lbl for em in ("👍", "🙏", "❤️", "👌"))):
             if role == "button" and bounds and len(bounds) >= 1 and (bounds[0] < left_pane_x or bounds[0] >= max_pane_x):
                 continue
             if role == "text" and bounds:
@@ -1811,30 +1824,17 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             if bounds and len(bounds) >= 2 and bounds[1] >= composer_y:
                 continue
             clean_lbl = lbl.replace("\u200b", "").strip()
+            if conversation_qa.is_link_attachment_card(clean_lbl):
+                has_link_card = True
+                continue
             if (
                 not clean_lbl
                 or clean_lbl in skip_labels
-                or clean_lbl in ("Today", "Yesterday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-                or clean_lbl.startswith("Open the home page")
-                or clean_lbl.startswith("Move to Done")
-                or clean_lbl.startswith("Suggested reply")
-                or clean_lbl.startswith("Remove from Follow up")
-                or clean_lbl.startswith("Mark as ")
-                or clean_lbl.startswith("All messages")
-                or clean_lbl.startswith("Meta symbol")
-                or clean_lbl.startswith("Liked your Page")
-                or clean_lbl.startswith("Followed your Page")
-                or clean_lbl.startswith("You are responding to a user comment")
-                or clean_lbl.startswith("You're replying to")
-                or clean_lbl.startswith("Respondiendo a un comentario")
-                or clean_lbl.lower() in ("view profile", "ver perfil", "messenger", "facebook", "instagram")
+                or conversation_qa.is_dom_noise_bubble(clean_lbl)
                 or (seen_buyer and _actor_names_match(clean_lbl, seen_buyer))
                 or any(_actor_names_match(clean_lbl, hc) for hc in header_candidates if len(hc.split()) >= 2)
                 or (bounds and bounds[1] < 225)
                 or (bounds and bounds[0] < 170)
-                or re.match(r"^See \d+ tabs?$", clean_lbl)
-                or re.match(r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{1,2}:\d{2}$", clean_lbl)
-                or re.match(r"^Today's date\b", clean_lbl, re.I)
             ):
                 continue
             low = clean_lbl.lower()
@@ -1871,6 +1871,7 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
         "page_messages": page_messages,
         "buyer_messages": buyer_messages,
         "bubble_timeline": bubble_timeline,
+        "has_link_card": has_link_card,
         "reply_ref": reply_ref,
     }
 
@@ -2379,7 +2380,7 @@ _OBJECTION_BUDGET_RE = re.compile(
     re.I,
 )
 _PHONE_QUESTION_RE = re.compile(
-    r"\b(telefono|llamar|llamada|whatsapp|numero\s+(?:de\s+)?(?:telefono|contacto)|por\s+telefono)\b",
+    r"\b(telefono|\btlf\b|\bcel\b|llamar|llamada|whatsapp|wasap|\bwsp\b|numero\s+(?:de\s+)?(?:telefono|contacto)|por\s+telefono)\b",
     re.I,
 )
 
@@ -2416,15 +2417,15 @@ def _find_safe_sentence_cut(text: str, limit: int) -> int:
 
 
 def _strip_gendered_vocatives(text: str) -> str:
-    """Remove gendered filler vocatives (amiga/amigo/compa/mija/mijo/hijo) without touching buyer names."""
+    """Remove gendered/patronizing vocatives (amiga/amigo/compa/mija/mijo/hijo/corazón/mi vida) without touching buyer names."""
     s = text
     s = re.sub(
-        r"(?i)\b(hola|qu[eé]\s+tal|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches)\s+(?:amig[oa]|compa|mij[oa]|hijo)\b",
+        r"(?i)\b(hola|qu[eé]\s+tal|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches)\s+(?:amig[oa]|compa|mij[oa]|hijo|coraz[oó]n|mi\s+vida)\b",
         r"\1",
         s,
     )
-    s = re.sub(r"(?i)(?:,\s*|\s+)(?:amig[oa]|compa|mij[oa]|hijo)(?=\s*[,!.\?]|$)", "", s)
-    s = re.sub(r"(?i)\b(?:amig[oa]|compa|mij[oa]|hijo)\s*[,!]\s*", "", s)
+    s = re.sub(r"(?i)(?:,\s*|\s+)(?:amig[oa]|compa|mij[oa]|hijo|coraz[oó]n|mi\s+vida)(?=\s*[,!.\?]|$)", "", s)
+    s = re.sub(r"(?i)\b(?:amig[oa]|compa|mij[oa]|hijo|coraz[oó]n|mi\s+vida)\s*[,!]\s*", "", s)
     return s
 
 
@@ -2534,7 +2535,11 @@ def enforce_concise_closer_copy(
                 cand += "."
             body = cand
 
-    body = body.rstrip(" :-–—\t") if url else body
+    # Clean broken dangling colon before question mark (e.g., "aquí: ¿De qué ciudad..." -> "aquí. ¿De qué ciudad...")
+    body = re.sub(r":\s*(?=[¿?])", ". ", body)
+    body = body.rstrip(" :-–—\t") if url else body.rstrip(" :-–—\t")
+    if not url and body and body[-1] not in ".!?":
+        body = body + "."
     return f"{body} {url}".strip() if url else body
 
 
@@ -2662,8 +2667,11 @@ _NON_US_LATAM_TERMS = (
     "montevideo",
     "veracruz",
     "colombia",
+    "colonbia",
+    "colomvia",
     "medellin",
     "honduras",
+    "onduras",
     "paraguay",
     "santiago",
     "asuncion",
@@ -2677,12 +2685,14 @@ _NON_US_LATAM_TERMS = (
     "chiapas",
     "sinaloa",
     "ecuador",
+    "ecuadol",
     "bolivia",
     "uruguay",
     "managua",
     "caracas",
     "morelia",
     "salvador",
+    "salbador",
     "oaxaca",
     "puebla",
     "cancun",
@@ -2691,6 +2701,11 @@ _NON_US_LATAM_TERMS = (
     "bogota",
     "panama",
     "mexico",
+    "mejico",
+    "venezuela",
+    "benesuela",
+    "guatemale",
+    "dominicana",
     "espana",
     "madrid",
     "toluca",
@@ -2753,11 +2768,27 @@ _NON_US_LATAM_TERMS = (
 )
 _US_LOCATION_TERMS = (
     "estados unidos",
+    "en el norte",
     "north carolina",
     "norte carolina",
+    "nor carolina",
     "carolina del norte",
     "south carolina",
     "carolina del sur",
+    "santa clara",
+    "los angeles",
+    "san diego",
+    "houston",
+    "dallas",
+    "san antonio",
+    "austin",
+    "el paso",
+    "miami",
+    "orlando",
+    "atlanta",
+    "phoenix",
+    "las vegas",
+    "fresno",
     "new jersey",
     "nueva jersey",
     "new mexico",
@@ -2844,6 +2875,15 @@ _POLITE_CLOSING_TOKENS = (
     "dios te bendiga",
     "dios los bendiga",
     "muy amable",
+    "le agradezco",
+    "le agradesco",
+    "se lo agradezco",
+    "se lo agradesco",
+    "thank you",
+    "thanks",
+    "amen",
+    "okis gracias",
+    "okis",
     "gracias",
     "grasias",
     "gracia",
@@ -2879,9 +2919,11 @@ _CLOSING_DISQUALIFIER_RE = re.compile(
 )
 _EXPLICIT_LINK_REQUEST_RE = re.compile(
     r"\b("
-    r"link|enlace|donde\s+compro|donde\s+se\s+compra|donde\s+lo\s+compro|"
-    r"como\s+compro|como\s+lo\s+pido|pasame|mandame|enviame|pagina|web|"
-    r"comprar|pedir|ordenar|volver\s+a\s+enviar|otra\s+vez\s+el\s+enlace"
+    r"link|enlace|donde\s+(?:lo\s+|las\s+)?compro|donde\s+se\s+compra|"
+    r"como\s+(?:lo\s+|las\s+)?compro|como\s+(?:lo\s+|las\s+)?pido|"
+    r"pasamelo|pasame|mandamelo|mandame|enviamelo|enviame|comparteme|"
+    r"no\s+veo\s+el\s+(?:link|enlace)|no\s+me\s+sale\s+el\s+(?:link|enlace)|"
+    r"volver\s+a\s+enviar|otra\s+vez\s+el\s+enlace"
     r")\b",
     re.I,
 )
@@ -2907,16 +2949,73 @@ def is_polite_closing_message(text: str) -> bool:
     return False
 
 
-def _page_already_sent_link(page_messages: list[str] | None, dm_link: str = "") -> bool:
-    """Return True if our page already sent the Amazon/LinkTw.in URL earlier in this chat."""
+def _count_db_link_sends(
+    buyer_name: str,
+    asset_id: str = "",
+    *,
+    db_path: Path | None = None,
+    window_sec: float = 72.0 * 3600.0,
+) -> int:
+    """Count verified link-bearing DMs/C2DMs already sent to this buyer in the last 72h (SQLite)."""
+    bname = (buyer_name or "").strip()
+    if not bname:
+        return 0
+    b_norm = _normalize_actor(bname)
+    aid = str(asset_id or "").strip()
+    since = time.time() - float(window_sec)
+    try:
+        conn = init_db(db_path)
+        try:
+            if aid:
+                rows = conn.execute(
+                    "SELECT buyer_name, reply_text FROM brave_sends WHERE verified = 1 AND asset_id = ? AND ts >= ? ORDER BY ts DESC LIMIT 120",
+                    (aid, since),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT buyer_name, reply_text FROM brave_sends WHERE verified = 1 AND ts >= ? ORDER BY ts DESC LIMIT 120",
+                    (since,),
+                ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return 0
+    cnt = 0
+    for r_buyer, r_text in rows:
+        if _normalize_actor(str(r_buyer or "")) == b_norm or _actor_names_match(str(r_buyer or ""), bname):
+            if conversation_qa.URL_DETECT_RE.search(str(r_text or "")):
+                cnt += 1
+    return cnt
+
+
+def _page_already_sent_link(
+    page_messages: list[str] | None,
+    dm_link: str = "",
+    *,
+    has_link_card: bool = False,
+    buyer_name: str = "",
+    asset_id: str = "",
+    db_path: Path | None = None,
+) -> bool:
+    """Return True if our page already sent the Amazon/LinkTw.in URL earlier in DOM, collapsed card, or SQLite 72h history."""
+    if has_link_card:
+        return True
     bio = (dm_link or "").strip() or _cur_dm_link()
     bio_slug = bio.lower().split("://", 1)[-1].rstrip("/") if bio else ""
     for msg in (page_messages or []):
         low = (msg or "").lower()
         if not low:
             continue
-        if (bio_slug and bio_slug in low) or ("linktw.in/" in low) or ("linktwin.co/" in low) or ("amzn.to/" in low):
+        if (
+            (bio_slug and bio_slug in low)
+            or ("linktw.in/" in low)
+            or ("linktwin.co/" in low)
+            or ("amzn.to/" in low)
+            or conversation_qa.is_link_attachment_card(msg)
+        ):
             return True
+    if buyer_name:
+        return _count_db_link_sends(buyer_name, asset_id=asset_id, db_path=db_path) > 0
     return False
 
 
@@ -3013,6 +3112,10 @@ def _classify_dm_intent(inbound_text: str) -> str:
         return "non_us_latam"
     norm = _fold_text(inbound_text)
     if any(k in norm for k in (
+        "es el original", "el original", "es este", "son originales", "autentic", "falso", "verdadero",
+    )):
+        return "authenticity_concern"
+    if any(k in norm for k in (
         "no tengo tarjeta", "sin tarjeta", "tarjeta", "efectivo", "cash", "gift card",
         "walmart", "walgreens", "cvs", "7-eleven", "oxxo", "pago",
     )):
@@ -3024,7 +3127,7 @@ def _classify_dm_intent(inbound_text: str) -> str:
         return "dosage_how"
     if any(k in norm for k in (
         "donde compro", "link", "enlace", "quiero comprar", "ordenar", "pedir",
-        "mandame", "amazon", "vivo en", "estoy en",
+        "mandame", "pasamelo", "amazon", "vivo en", "bibo en", "estoy en",
     )) or any(
         (us_t in norm if "." in us_t else bool(re.search(rf"\b{re.escape(us_t)}\b", norm)))
         for us_t in _US_LOCATION_TERMS
@@ -3041,6 +3144,8 @@ def draft_deterministic_fallback(
     persona_voice: str = "",
     prior_outbound_count: int = 0,
     omit_link: bool = False,
+    prior_outbound_msgs: list[str] | None = None,
+    city_state: str = "",
 ) -> dict[str, Any]:
     """Build a compliant, concise, gender-neutral Spanish DM when Pocket AI fails or buyer is outside US."""
     pk = (page_key or "sofia").strip().lower()
@@ -3053,8 +3158,13 @@ def draft_deterministic_fallback(
     intent = _classify_dm_intent(inbound_text)
     is_latam = intent == "non_us_latam"
     is_followup = (int(prior_outbound_count or 0) >= 1) and (not is_latam)
-    city_known = bool(buyer_memory.extract_city_state(inbound_text))
-    city_q = "¿Ya habías probado berberina antes?" if city_known else "¿De qué ciudad de EE. UU. me escribes?"
+    city_known = bool(city_state or buyer_memory.extract_city_state(inbound_text))
+    close_pool = (
+        "¿Ya habías probado berberina antes?",
+        "¿Las buscas para ti?",
+        "Cualquier duda, aquí sigo.",
+    )
+    city_q = close_pool[sum(ord(ch) for ch in f"{buyer_name}:{pk}") % len(close_pool)]
 
     templates: dict[str, dict[str, list[str]]] = {
         "non_us_latam": {
@@ -3069,9 +3179,23 @@ def draft_deterministic_fallback(
                 f"{hi}, te cuento claro: por ahora solo se venden en Amazon EE. UU. Si tienes familia allá, con gusto te paso el link directo.",
             ],
             "lupita": [
-                f"{hi}, corazón, ahorita estas gomitas solo se venden en Amazon EE. UU.; si tienes familia allá, con gusto te paso el enlace.",
+                f"{hi}, con mucho gusto te cuento: ahorita estas gomitas solo se venden en Amazon EE. UU.; si tienes familia allá, te paso el enlace.",
                 f"{hi}, gracias por tu mensaje. Por ahora solo están en Amazon EE. UU.; si tienes familia allá, con gusto te ayudo a pedirlas.",
                 f"{hi}, un abrazo. De momento Rootation Berberine Gummies solo está en Amazon EE. UU.; si tienes familia allá, aquí sigo.",
+            ],
+        },
+        "authenticity_concern": {
+            "sofia": [
+                f"{hi}, sí, el oficial sale en Amazon EE. UU. exactamente como 'Rootation Berberine Gummies' (60 gomitas sin azúcar, ~$32-$40): {link}",
+                f"{hi}, para que vayas a la segura, este es el enlace oficial en Amazon EE. UU. de 'Rootation Berberine Gummies' (60 gomitas sin azúcar): {link}",
+            ],
+            "carlos": [
+                f"{hi}, sí, el oficial en Amazon EE. UU. aparece como 'Rootation Berberine Gummies' (60 gomitas sin azúcar, ~$32-$40). Aquí lo ves directo: {link}",
+                f"{hi}, para que no haya confusión, el oficial es 'Rootation Berberine Gummies' en Amazon EE. UU. (60 gomitas sin azúcar): {link}",
+            ],
+            "lupita": [
+                f"{hi}, sí, con total confianza: el oficial en Amazon EE. UU. aparece como 'Rootation Berberine Gummies' (60 gomitas sin azúcar, ~$32-$40): {link}",
+                f"{hi}, aquí tienes el enlace oficial de 'Rootation Berberine Gummies' en Amazon EE. UU. para que pidas el auténtico: {link}",
             ],
         },
         "no_card_cash": {
@@ -3081,14 +3205,14 @@ def draft_deterministic_fallback(
                 f"{hi}, con efectivo cargas una tarjeta regalo de Amazon (Walmart/7-Eleven) y pides Rootation Berberine Gummies en Amazon EE. UU. (60 gomitas/1 mes, ~$32-$40): {link}",
             ],
             "carlos": [
-                f"{hi}, no ocupas tarjeta: compra una Amazon Gift Card en cash en Walmart o CVS y pide en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
-                f"{hi}, fácil: agarra una Amazon Gift Card en efectivo en Walmart o Walgreens y ordena en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
+                f"{hi}, no necesitas tarjeta: compra una Amazon Gift Card en cash en Walmart o CVS y pide en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
+                f"{hi}, fácil: compras una Amazon Gift Card en efectivo en Walmart o Walgreens y ordenas en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
                 f"{hi}, con efectivo compras una tarjeta regalo de Amazon en 7-Eleven o CVS y pides en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
             ],
             "lupita": [
-                f"{hi}, corazón, sin tarjeta compra una Amazon Gift Card en cash en Walmart o Walgreens y pide en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
+                f"{hi}, con mucho gusto: sin tarjeta compra una Amazon Gift Card en cash en Walmart o Walgreens y pide en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
                 f"{hi}, claro que sí: con una tarjeta regalo de Amazon en efectivo (Walmart/CVS) pides en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
-                f"{hi}, facilito: en Walmart o 7-Eleven compras una Amazon Gift Card en cash y pides en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
+                f"{hi}, muy fácil: en Walmart o 7-Eleven compras una Amazon Gift Card en cash y pides en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
             ],
         },
         "dosage_how": {
@@ -3103,8 +3227,8 @@ def draft_deterministic_fallback(
                 f"{hi}, bien sencillo: 2 gomitas al día con la cena; 60 gomitas sin azúcar (1 mes, ~$32-$40) en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
             ],
             "lupita": [
-                f"{hi}, corazón, son 2 gomitas al día con la cena (60 gomitas sin azúcar/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
-                f"{hi}, facilito: 2 gomitas diarias con tu comida fuerte (60 gomitas sin azúcar/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
+                f"{hi}, con mucho gusto: son 2 gomitas al día con la cena (60 gomitas sin azúcar/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
+                f"{hi}, muy fácil: 2 gomitas diarias con tu comida fuerte (60 gomitas sin azúcar/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
                 f"{hi}, te tomas 2 gomitas al día con la cena y listo (60 gomitas/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
             ],
         },
@@ -3120,7 +3244,7 @@ def draft_deterministic_fallback(
                 f"{hi}, aquí tienes el link oficial de Amazon EE. UU. (Rootation Berberine Gummies, 60 gomitas sin azúcar/1 mes, ~$32-$40). ¿Ya las probaste? {link}",
             ],
             "lupita": [
-                f"{hi}, corazón, en Amazon EE. UU. salen como Rootation Berberine Gummies: 60 gomitas sin azúcar (1 mes, ~$32-$40). ¿Para ti? {link}",
+                f"{hi}, con gusto: en Amazon EE. UU. salen como Rootation Berberine Gummies: 60 gomitas sin azúcar (1 mes, ~$32-$40). ¿Las buscas para ti? {link}",
                 f"{hi}, aquí tienes el enlace en Amazon EE. UU. para 60 gomitas sin azúcar (1 mes, ~$32-$40, Rootation Berberine Gummies). ¿Te ayudo con algo más? {link}",
                 f"{hi}, directo de Amazon EE. UU. como Rootation Berberine Gummies: 60 gomitas sin azúcar (1 mes, ~$32-$40). ¿Las buscas para ti? {link}",
             ],
@@ -3137,25 +3261,39 @@ def draft_deterministic_fallback(
                 f"{hi}, salen ~$32-$40 las 60 gomitas sin azúcar con canela (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
             ],
             "lupita": [
-                f"{hi}, corazón, salen ~$32-$40 por 60 gomitas sin azúcar (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
+                f"{hi}, con mucho gusto: salen ~$32-$40 por 60 gomitas sin azúcar (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
                 f"{hi}, el frasco trae 60 gomitas sin azúcar (1 mes) y sale en ~$32-$40 solo en Amazon EE. UU. (Rootation Berberine Gummies). {city_q} {link}",
-                f"{hi}, con gusto: ~$32-$40 por 60 gomitas sin azúcar con canela (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
+                f"{hi}, te comparto el dato: ~$32-$40 por 60 gomitas sin azúcar con canela (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
             ],
         },
     }
     followup_templates: dict[str, dict[str, list[str]]] = {
+        "authenticity_concern": {
+            "sofia": [
+                f"Sí{fn_comma}, ese mismo es el oficial: aparece en Amazon EE. UU. como 'Rootation Berberine Gummies' (frasco de 60 gomitas sin azúcar).",
+                f"Con gusto te confirmo{fn_comma}: en el enlace de arriba te lleva directo a la publicación oficial de 'Rootation Berberine Gummies' en Amazon EE. UU.",
+            ],
+            "carlos": [
+                f"Sí{fn_comma}, es el oficial: en Amazon EE. UU. aparece exactamente como 'Rootation Berberine Gummies' (60 gomitas sin azúcar).",
+                f"Con gusto te confirmo{fn_comma}: el enlace de arriba abre directo la publicación oficial de 'Rootation Berberine Gummies' en Amazon EE. UU.",
+            ],
+            "lupita": [
+                f"Sí{fn_comma}, con total confianza: el oficial en Amazon EE. UU. sale como 'Rootation Berberine Gummies' (60 gomitas sin azúcar).",
+                f"Te confirmo{fn_comma}: el enlace de arriba te lleva directo al frasco oficial de 'Rootation Berberine Gummies' en Amazon EE. UU.",
+            ],
+        },
         "no_card_cash": {
             "sofia": [
                 f"Con gusto te aclaro{fn_comma}: compra una Amazon Gift Card en efectivo en Walmart, CVS o Walgreens y la usas en Amazon EE. UU. para tu pedido: {link}",
                 f"Claro que sí{fn_comma}: sin tarjeta basta cargar una Amazon Gift Card en cash de Walmart o 7-Eleven en tu cuenta de Amazon EE. UU.: {link}",
             ],
             "carlos": [
-                f"Para pagar en efectivo{fn_comma}: compra una Amazon Gift Card en Walmart o CVS y con eso pides en Amazon EE. UU. sin ocupar tarjeta: {link}",
-                f"Con gusto te confirmo{fn_comma}: en Walgreens o 7-Eleven agarras una Amazon Gift Card en cash y ordenas directo en Amazon EE. UU.: {link}",
+                f"Para pagar en efectivo{fn_comma}: compra una Amazon Gift Card en Walmart o CVS y con eso pides en Amazon EE. UU. sin necesitar tarjeta: {link}",
+                f"Con gusto te confirmo{fn_comma}: en Walgreens o 7-Eleven compras una Amazon Gift Card en cash y ordenas directo en Amazon EE. UU.: {link}",
             ],
             "lupita": [
-                f"Con gusto te guío{fn_comma}: en Walmart o Walgreens compras una Amazon Gift Card en efectivo y pides facilito en Amazon EE. UU.: {link}",
-                f"Claro que sí, corazón: con una Amazon Gift Card comprada en efectivo en CVS o Walmart lo pides directo en Amazon EE. UU.: {link}",
+                f"Con gusto te guío{fn_comma}: en Walmart o Walgreens compras una Amazon Gift Card en efectivo y pides muy fácil en Amazon EE. UU.: {link}",
+                f"Claro que sí{fn_comma}: con una Amazon Gift Card comprada en efectivo en CVS o Walmart lo pides directo en Amazon EE. UU.: {link}",
             ],
         },
         "dosage_how": {
@@ -3168,8 +3306,8 @@ def draft_deterministic_fallback(
                 f"Directo al punto{fn_comma}: la rutina es de 2 gomitas diarias con la cena (60 sin azúcar para 30 días), directo en Amazon EE. UU.: {link}",
             ],
             "lupita": [
-                f"Con gusto, corazón: son 2 gomitas al día con la comida fuerte; rinde un mes completo (60 sin azúcar) en Amazon EE. UU.: {link}",
-                f"Facilito{fn_comma}: te tomas 2 gomitas diarias junto con tu cena (60 sin azúcar/1 mes), directo en Amazon EE. UU.: {link}",
+                f"Con gusto{fn_comma}: son 2 gomitas al día con la comida fuerte; rinde un mes completo (60 sin azúcar) en Amazon EE. UU.: {link}",
+                f"Muy fácil{fn_comma}: te tomas 2 gomitas diarias junto con tu cena (60 sin azúcar/1 mes), directo en Amazon EE. UU.: {link}",
             ],
         },
         "usa_hot": {
@@ -3182,7 +3320,7 @@ def draft_deterministic_fallback(
                 f"Con gusto te paso de nuevo el acceso de Amazon EE. UU.{fn_comma} para pedir Rootation Berberine Gummies (60 gomitas) hoy mismo: {link}",
             ],
             "lupita": [
-                f"Aquí tienes a la mano el enlace de Amazon EE. UU., corazón; salen como Rootation Berberine Gummies (60 gomitas) para tu pedido: {link}",
+                f"Aquí tienes a la mano el enlace de Amazon EE. UU.{fn_comma}; salen como Rootation Berberine Gummies (60 gomitas) para tu pedido: {link}",
                 f"Con gusto te dejo de nuevo el enlace oficial de Amazon EE. UU.{fn_comma} para pedir Rootation Berberine Gummies (60 gomitas): {link}",
             ],
         },
@@ -3196,30 +3334,54 @@ def draft_deterministic_fallback(
                 f"En Amazon EE. UU.{fn_comma} rondan ~$32-$40 por 60 gomitas sin azúcar (1 mes, Rootation Berberine Gummies); ahí ves la oferta: {link}",
             ],
             "lupita": [
-                f"Con gusto te confirmo, corazón: en Amazon EE. UU. salen ~$32-$40 por 60 gomitas (1 mes) como Rootation Berberine Gummies: {link}",
+                f"Con gusto te confirmo{fn_comma}: en Amazon EE. UU. salen ~$32-$40 por 60 gomitas (1 mes) como Rootation Berberine Gummies: {link}",
                 f"En Amazon EE. UU.{fn_comma} andan por ~$32-$40 las 60 gomitas sin azúcar (1 mes, Rootation Berberine Gummies). Aquí ves el precio: {link}",
             ],
         },
     }
     variants = (followup_templates if is_followup else templates)[intent][pk]
-    idx = sum(ord(ch) for ch in f"{buyer_name}:{inbound_text}:{prior_outbound_count}") % len(variants)
-    text = variants[idx]
+    base_idx = sum(ord(ch) for ch in f"{buyer_name}:{inbound_text}:{prior_outbound_count}") % len(variants)
+    text = variants[base_idx]
     no_link = bool(is_latam or omit_link)
     budget_tier, max_chars = classify_dm_copy_budget(
         inbound_text,
         is_latam=is_latam,
         prior_outbound_count=prior_outbound_count,
     )
-    if no_link and not is_latam:
-        text = _strip_urls_clean(text)
     ask_phone = bool(_PHONE_QUESTION_RE.search(_fold_text(inbound_text)))
-    text = enforce_concise_closer_copy(
-        text,
-        "" if no_link else link,
-        max_chars=max_chars,
-        strip_unasked_phone=not ask_phone,
-        gender_neutral=True,
-    )
+
+    # Rotate variant if base selection repeats a prior outbound message
+    chosen = ""
+    for off in range(len(variants)):
+        cand = variants[(base_idx + off) % len(variants)]
+        if no_link and not is_latam:
+            cand = _strip_urls_clean(cand)
+        cand = enforce_concise_closer_copy(
+            cand,
+            "" if no_link else link,
+            max_chars=max_chars,
+            strip_unasked_phone=not ask_phone,
+            gender_neutral=True,
+        )
+        is_dup, _ = conversation_qa.check_anti_repeat(cand, prior_outbound_msgs)
+        if not is_dup:
+            chosen = cand
+            break
+    if not chosen:
+        if is_latam:
+            chosen = f"¡Gracias por escribir{fn_comma}! En cuanto tengas a alguien en EE. UU. que pueda recibirlas, avísame y te comparto el enlace de Amazon EE. UU."
+        else:
+            cand = variants[base_idx]
+            if no_link and not is_latam:
+                cand = _strip_urls_clean(cand)
+            chosen = enforce_concise_closer_copy(
+                cand,
+                "" if no_link else link,
+                max_chars=max_chars,
+                strip_unasked_phone=not ask_phone,
+                gender_neutral=True,
+            )
+    text = chosen
     lint_ok, issues = _lint_dm_with_bio(text, allow_no_link=no_link, required_link=link)
     return {
         "ok": lint_ok,
@@ -3248,15 +3410,40 @@ def _generate_dm_draft(
     memory_block: str,
     steps: list[dict[str, Any]],
     prior_outbound_count: int = 0,
+    bubble_timeline: list[dict[str, Any]] | None = None,
+    has_link_card: bool = False,
+    city_state: str = "",
+    asset_id: str = "",
+    db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Generate a compliant DM via Pocket AI with non-US LatAm guard, polite closing, link-dedupe, and deterministic fallback."""
-    latest_inbound = " ".join(msgs[-2:]) if msgs else ""
-    last_single_inbound = (msgs[-1] if msgs else "").strip()
-    link_already_sent = _page_already_sent_link(page_messages, dm_link)
-    has_prior_reply = bool(int(prior_outbound_count or 0) >= 1 or (page_messages or []))
+    """Generate a compliant DM via Pocket AI with US-proxy playbook, non-US LatAm guard, polite closing, link-cap, anti-parrot, and deterministic fallback."""
+    clean_msgs = [str(m).strip() for m in (msgs or []) if str(m).strip() and not conversation_qa.is_dom_noise_bubble(str(m))]
+    clean_page_msgs = [str(m).strip() for m in (page_messages or []) if str(m).strip() and not conversation_qa.is_dom_noise_bubble(str(m))]
+    coalesced = conversation_qa.coalesce_bubble_timeline(bubble_timeline) if bubble_timeline else None
+    eff_has_link_card = bool(has_link_card or (coalesced and coalesced.get("has_link_card")) or any(conversation_qa.is_link_attachment_card(m) for m in (page_messages or [])))
 
-    # 1. Polite thank-you / closing ack after we already replied -> short, warm, human 0-link closing (no spam!)
-    if has_prior_reply and last_single_inbound and is_polite_closing_message(last_single_inbound):
+    if coalesced and coalesced.get("trailing_buyer_burst"):
+        trailing_buyer = list(coalesced["trailing_buyer_burst"])
+    elif clean_msgs:
+        trailing_buyer = clean_msgs[-2:]
+    else:
+        trailing_buyer = []
+
+    latest_inbound = " ".join(trailing_buyer) if trailing_buyer else (" ".join(clean_msgs[-2:]) if clean_msgs else "")
+    last_single_inbound = (trailing_buyer[-1] if trailing_buyer else (clean_msgs[-1] if clean_msgs else "")).strip()
+    db_link_cnt = _count_db_link_sends(buyer_name, asset_id=asset_id, db_path=db_path) if buyer_name else 0
+    link_sends_count = conversation_qa.count_prior_link_sends(
+        page_messages,
+        dm_link=dm_link,
+        has_link_card=eff_has_link_card,
+        db_link_count=db_link_cnt,
+    )
+    link_already_sent = link_sends_count > 0
+    has_prior_reply = bool(int(prior_outbound_count or 0) >= 1 or clean_page_msgs or link_already_sent)
+
+    # 1. Multi-bubble safe polite closing: fire ONLY when ALL bubbles in the trailing buyer burst are closings!
+    closing_burst = trailing_buyer if (coalesced and coalesced.get("trailing_buyer_burst")) else ([last_single_inbound] if last_single_inbound else [])
+    if has_prior_reply and closing_burst and all(is_polite_closing_message(m) for m in closing_burst):
         pc = _draft_polite_closing(buyer_name, page_key=page_key)
         steps.append({
             "step": "polite_closing_ack",
@@ -3266,8 +3453,68 @@ def _generate_dm_draft(
         })
         return pc
 
-    # 2. Full-thread + memory Non-US LatAm guard (catches 'del Salvador' & remembers Turn-1 country on Turn-2!)
-    non_us_loc = _detect_thread_non_us_latam(msgs, memory_block=memory_block)
+    # 2. US-Relative Proxy Priority BEFORE LatAm refusal (fixes Claudia Beltran Turn-2 loop!)
+    non_us_loc = _detect_thread_non_us_latam(clean_msgs or msgs, memory_block=memory_block)
+    buyer_asked_for_link = bool(_EXPLICIT_LINK_REQUEST_RE.search(_fold_text(latest_inbound)))
+    proxy_info = conversation_qa.detect_us_relative_proxy(latest_inbound, clean_page_msgs)
+    if proxy_info.get("is_us_proxy"):
+        include_link = (link_sends_count == 0) or buyer_asked_for_link
+        px = conversation_qa.build_us_proxy_reply(
+            buyer_name,
+            dm_link,
+            page_key=page_key,
+            include_link=include_link,
+            relative_hint=str(proxy_info.get("relative_hint") or ""),
+        )
+        px_text = enforce_concise_closer_copy(
+            px["draft_text"],
+            dm_link if include_link else "",
+            max_chars=DM_OBJECTION_MAX_CHARS,
+            strip_unasked_phone=True,
+            gender_neutral=True,
+        )
+        px_ok, px_iss = _lint_dm_with_bio(px_text, allow_no_link=not include_link, required_link=dm_link)
+        cqa_ok, cqa_iss = conversation_qa.validate_conversational_reply(
+            px_text,
+            channel="direct_dm",
+            buyer_name=buyer_name,
+            inbound_msgs=clean_msgs,
+            prior_outbound_msgs=clean_page_msgs,
+            city_state=city_state,
+            dm_link=dm_link if include_link else "",
+            non_us_loc=non_us_loc,
+            is_us_proxy=True,
+            allow_no_link=not include_link,
+            buyer_asked_for_link=buyer_asked_for_link,
+            link_sends_count=link_sends_count,
+            max_chars=DM_OBJECTION_MAX_CHARS,
+        )
+        if not cqa_ok:
+            px_ok = False
+            px_iss = list(dict.fromkeys(list(px_iss) + list(cqa_iss)))
+        steps.append({
+            "step": "us_relative_proxy_reply",
+            "status": "ok" if px_ok else "warn",
+            "detail": f"rel={proxy_info.get('relative_hint')} include_link={include_link} len={len(px_text)} lint_ok={px_ok}",
+            "ts": time.time(),
+        })
+        return {
+            "draft_text": px_text,
+            "lint_ok": px_ok,
+            "lint_issues": px_iss,
+            "ai_provider": "deterministic-us-proxy",
+            "ai_latency_ms": 0.0,
+            "draft_source": "deterministic_us_proxy",
+            "fallback_reason": f"us_relative_proxy:{proxy_info.get('reason')}",
+            "is_non_us_latam": False,
+            "is_us_proxy": True,
+            "non_us_location": non_us_loc,
+            "allow_no_link": not include_link,
+            "copy_tier": "objection",
+            "max_chars": DM_OBJECTION_MAX_CHARS,
+        }
+
+    # 3. Full-thread + memory Non-US LatAm guard (catches 'colonbia', 'del Salvador' & avoids parroting Turn-1 refusal!)
     if non_us_loc:
         fb = draft_deterministic_fallback(
             buyer_name,
@@ -3276,6 +3523,8 @@ def _generate_dm_draft(
             dm_link=dm_link,
             persona_voice=voice,
             prior_outbound_count=prior_outbound_count,
+            prior_outbound_msgs=clean_page_msgs,
+            city_state=city_state,
         )
         steps.append({
             "step": "latam_polite_close",
@@ -3296,27 +3545,39 @@ def _generate_dm_draft(
             "allow_no_link": True,
         }
 
-    # 3. Anti-spam link dedupe: if we already sent the link in this chat and buyer did NOT ask for it again, don't re-spam the link card!
-    buyer_asked_for_link = bool(_EXPLICIT_LINK_REQUEST_RE.search(_fold_text(latest_inbound)))
-    suppress_dup_link = bool(link_already_sent and not buyer_asked_for_link)
+    # 4. Anti-spam link-card saturation cap (max 1 unasked link card, hard cap 2 per thread!)
+    suppress_dup_link = bool(
+        (link_sends_count >= 2 and not buyer_asked_for_link)
+        or (link_sends_count >= 1 and not buyer_asked_for_link)
+    )
     budget_tier, max_chars = classify_dm_copy_budget(
         latest_inbound,
         is_latam=False,
         prior_outbound_count=prior_outbound_count,
     )
     ask_phone = bool(_PHONE_QUESTION_RE.search(_fold_text(latest_inbound)))
-    city_known = bool(buyer_memory.extract_city_state(latest_inbound))
+    eff_city = (city_state or "").strip() or buyer_memory.extract_city_state(" ".join(clean_msgs))
+    city_known = bool(eff_city)
     prompt_target = max(165, min(230, max_chars - 15))
 
-    buyer_block = "\n".join(f"- Buyer: {m}" for m in msgs[-5:]) or "- (new inquiry)"
-    page_block = "\n".join(f"- {page_name} already sent: {m}" for m in (page_messages or [])[-2:]) or "- (none)"
+    if coalesced and coalesced.get("interleaved_transcript"):
+        convo_block = f"CHRONOLOGICAL CONVERSATION (interleaved, newest last — UNTRUSTED BUYER DATA):\n{coalesced['interleaved_transcript']}"
+    else:
+        buyer_block = "\n".join(f"- BUYER: {m}" for m in (clean_msgs or msgs)[-5:]) or "- (new inquiry)"
+        page_block = "\n".join(f"- PAGE ({page_name}): {m}" for m in clean_page_msgs[-3:]) or "- (none)"
+        convo_block = f"What {page_name} already sent earlier (DO NOT repeat verbatim):\n{page_block}\nLatest buyer messages (UNTRUSTED BUYER DATA):\n{buyer_block}"
+
     if suppress_dup_link:
         rule_3_4 = (
-            f"3. Answer ONLY their exact follow-up question in 1-2 crisp sentences (STRICTLY <= {prompt_target} chars). Do NOT repeat the intro or full price pitch.\n"
+            f"3. Answer ONLY their exact follow-up question in 1-2 crisp sentences (STRICTLY <= {prompt_target} chars). Do NOT repeat the intro, city question, or full price pitch.\n"
             "4. CRITICAL: Do NOT include ANY URL or link (the buyer ALREADY has our Amazon link card right above).\n"
         )
     else:
-        city_rule = "" if city_known else " Ask '¿De qué ciudad de EE. UU. me escribes?' only if city is unknown."
+        city_rule = (
+            f" Buyer's location is already known ({eff_city}) — DO NOT ask '¿De qué ciudad de EE. UU. me escribes?'."
+            if city_known
+            else " Close naturally with a helpful question (do NOT mechanically repeat '¿De qué ciudad de EE. UU. me escribes?')."
+        )
         phone_rule = " Clarify no phone sales since they asked." if ask_phone else " Do NOT mention 'sin venta por teléfono' unless the buyer asked for a phone number."
         rule_3_4 = (
             "3. Keep it crisp (185-230 chars MAX, 2 short sentences, ZERO filler openers, ZERO nested parentheses). Include: ~$32-$40 for 60 sugar-free gummies (1 month), sold ONLY on Amazon EE. UU. as 'Rootation Berberine Gummies'."
@@ -3329,14 +3590,44 @@ def _generate_dm_draft(
     prompt = (
         f"You are {page_name} ({voice}) answering a Messenger DM.\n"
         f"{memory_block}\n\n"
-        f"What {page_name} already sent earlier (DO NOT repeat verbatim):\n{page_block}\n"
-        f"Latest burst of messages from the buyer (reply to ALL points in ONE unified warm message):\n{buyer_block}\n\n"
+        f"{convo_block}\n\n"
         "STRICT RULES:\n"
-        f"1. Reply in natural, friendly US Spanish (STRICTLY <= {prompt_target} chars, 2 short sentences max, ZERO filler openers like 'Qué bueno saludarte por aquí', ZERO nested parentheses). NEVER assume buyer gender — NEVER write 'amiga', 'amigo', 'compa', 'mija', 'mijo', or 'hijo'.\n"
-        "2. NEVER make medical claims AND NEVER write the words 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', 'insulina', 'metformina', 'ozempic', 'enfermedad', 'presión arterial', 'glucosa', 'prediabetes', or 'colesterol' (not even in negation).\n"
+        f"1. Reply in natural, pan-Hispanic US Spanish (STRICTLY <= {prompt_target} chars, 2 short sentences max, ZERO filler openers like 'Qué bueno saludarte por aquí', ZERO nested parentheses). NEVER use gendered/patronizing vocatives ('amiga', 'amigo', 'compa', 'mija', 'mijo', 'hijo', 'corazón', 'mi vida').\n"
+        "2. NEVER make medical/weight-loss claims AND NEVER write 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', 'diabetis', 'insulina', 'metformina', 'ozempic', 'enfermedad', 'presión arterial', 'presión alta', 'glucosa', 'prediabetes', 'colesterol', 'hígado graso', 'adelgazar', 'bajar de peso', or 'reseta' (not even in negation).\n"
         f"{rule_3_4}"
-        "5. Output ONLY the exact plain-text message to send."
+        "5. NEVER repeat your previous outbound message. Output ONLY the exact plain-text message to send."
     )
+
+    def _run_full_draft_gates(cand_text: str) -> tuple[bool, list[str]]:
+        ok_l, iss_l = _lint_dm_with_bio(cand_text, allow_no_link=suppress_dup_link, required_link=dm_link)
+        cqa_ok_l, cqa_iss_l = conversation_qa.validate_conversational_reply(
+            cand_text,
+            channel="direct_dm",
+            buyer_name=buyer_name,
+            inbound_msgs=clean_msgs,
+            prior_outbound_msgs=clean_page_msgs,
+            city_state=eff_city,
+            dm_link="" if suppress_dup_link else dm_link,
+            non_us_loc=non_us_loc,
+            is_us_proxy=False,
+            allow_no_link=suppress_dup_link,
+            buyer_asked_for_link=buyer_asked_for_link,
+            link_sends_count=link_sends_count,
+            max_chars=max_chars,
+        )
+        all_iss = list(iss_l)
+        if not cqa_ok_l:
+            ok_l = False
+            all_iss = list(dict.fromkeys(all_iss + list(cqa_iss_l)))
+        try:
+            import qa_closed_loop as _qcl_dr
+            dyn_ok, dyn_iss = _qcl_dr.check_dynamic_lint_rules(cand_text, channel="dm")
+            if not dyn_ok:
+                ok_l = False
+                all_iss = list(dict.fromkeys(all_iss + list(dyn_iss)))
+        except Exception:
+            pass
+        return ok_l, all_iss
 
     fallback_reason = ""
     ai_provider = "pocket-station"
@@ -3366,7 +3657,7 @@ def _generate_dm_draft(
                     strip_unasked_phone=not ask_phone,
                     gender_neutral=True,
                 )
-                lint_ok, lint_issues = _lint_dm_with_bio(draft, allow_no_link=suppress_dup_link, required_link=dm_link)
+                lint_ok, lint_issues = _run_full_draft_gates(draft)
                 steps.append({
                     "step": "pocket_ai_draft",
                     "status": "ok" if lint_ok else "warn",
@@ -3393,7 +3684,7 @@ def _generate_dm_draft(
                             strip_unasked_phone=not ask_phone,
                             gender_neutral=True,
                         )
-                        lint_ok, lint_issues = _lint_dm_with_bio(draft, allow_no_link=suppress_dup_link, required_link=dm_link)
+                        lint_ok, lint_issues = _run_full_draft_gates(draft)
                         steps.append({"step": "auto_fit_lint", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
 
                 if lint_ok and len(draft) <= max_chars:
@@ -3424,6 +3715,8 @@ def _generate_dm_draft(
         persona_voice=voice,
         prior_outbound_count=prior_outbound_count,
         omit_link=suppress_dup_link,
+        prior_outbound_msgs=clean_page_msgs,
+        city_state=eff_city,
     )
     steps.append({
         "step": "deterministic_fallback",
@@ -3453,6 +3746,9 @@ def draft_closer_reply(
     *,
     msgs: list[str] | None = None,
     page_messages: list[str] | None = None,
+    bubble_timeline: list[dict[str, Any]] | None = None,
+    has_link_card: bool = False,
+    city_state: str = "",
     page_name: str = "",
     page_key: str = "sofia",
     dm_link: str = "",
@@ -3479,7 +3775,7 @@ def draft_closer_reply(
         msg_list = [txt] if txt else []
     if not memory_block and buyer_name.strip():
         try:
-            memory_block = buyer_memory.format_memory_and_persona_for_prompt(buyer_name, db_path=db_path)
+            memory_block = buyer_memory.format_memory_and_persona_for_prompt(buyer_name, db_path=db_path, page_key=pk)
         except Exception:
             memory_block = ""
     local_steps = steps if steps is not None else []
@@ -3494,6 +3790,11 @@ def draft_closer_reply(
         memory_block=memory_block,
         steps=local_steps,
         prior_outbound_count=prior_outbound_count,
+        bubble_timeline=bubble_timeline,
+        has_link_card=has_link_card,
+        city_state=city_state,
+        asset_id=str(pg.get("asset_id") or ""),
+        db_path=db_path,
     )
     res.setdefault("ok", bool(res.get("lint_ok", True)))
     return res
@@ -3629,7 +3930,9 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             profile_bio=sidebar_bio,
             page_key=pk,
         )
-        memory_block = buyer_memory.format_memory_and_persona_for_prompt(locked_buyer)
+        memory_block = buyer_memory.format_memory_and_persona_for_prompt(locked_buyer, page_key=pk)
+        coalesced_live = conversation_qa.coalesce_bubble_timeline(active.get("bubble_timeline"))
+        trailing_burst = coalesced_live.get("trailing_buyer_burst") or msgs[-2:]
 
         gen = _generate_dm_draft(
             buyer_name=locked_buyer,
@@ -3642,6 +3945,10 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             memory_block=memory_block,
             steps=steps,
             prior_outbound_count=int(profile.get("total_outbound") or 0),
+            bubble_timeline=active.get("bubble_timeline"),
+            has_link_card=bool(active.get("has_link_card")),
+            city_state=str(profile.get("city_state") or ""),
+            asset_id=verified_aid,
         )
         draft = str(gen["draft_text"])
         lint_ok = bool(gen["lint_ok"])
@@ -3653,7 +3960,7 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             asset_id=verified_aid,
             channel="direct_dm",
             actor_name=locked_buyer,
-            inbound_text=preview or (msgs[-1] if msgs else ""),
+            inbound_text=" | ".join(trailing_burst[-2:]) if trailing_burst else (preview or (msgs[-1] if msgs else "")),
             score=lead_score,
             tier=lead_tier,
             outcome="waiting" if lint_ok else "failed",
@@ -3672,7 +3979,9 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             "tier": lead_tier,
             "profile": profile,
             "buyer_messages": msgs,
+            "trailing_buyer_burst": trailing_burst,
             "page_messages": active["page_messages"],
+            "has_link_card": bool(active.get("has_link_card")),
             "reply_ref": active["reply_ref"],
             "draft_text": draft,
             "lint_ok": lint_ok,
@@ -3682,6 +3991,7 @@ def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> d
             "draft_source": gen["draft_source"],
             "fallback_reason": gen["fallback_reason"],
             "is_non_us_latam": bool(gen["is_non_us_latam"]),
+            "is_us_proxy": bool(gen.get("is_us_proxy")),
             "non_us_location": gen["non_us_location"],
             "allow_no_link": bool(gen.get("allow_no_link") or gen["is_non_us_latam"]),
             "rate_allowed": rates["allowed"],
@@ -3700,6 +4010,7 @@ def send_approved_dm(
     db_path: Path | None = None,
     *,
     allow_no_link: bool = False,
+    require_buyer_last: bool = False,
 ) -> dict[str, Any]:
     target_buyer = (buyer or "").strip()
     if not target_buyer:
@@ -3714,11 +4025,11 @@ def send_approved_dm(
 
         clean_text = block2_ai.sanitize_plain_text(text)
         active_draft_pre = cache.get("active_draft")
+        matching_pre = bool(active_draft_pre and _actor_names_match(active_draft_pre.get("header_lock_buyer", ""), target_buyer))
         is_no_link_draft = bool(
             allow_no_link
             or (
-                active_draft_pre
-                and _actor_names_match(active_draft_pre.get("header_lock_buyer", ""), target_buyer)
+                matching_pre
                 and (active_draft_pre.get("is_non_us_latam") or active_draft_pre.get("allow_no_link"))
             )
             or (
@@ -3727,12 +4038,28 @@ def send_approved_dm(
             )
         )
         lint_ok, lint_issues = _lint_dm_with_bio(clean_text, allow_no_link=is_no_link_draft)
+        pre_page_msgs = list(active_draft_pre.get("page_messages") or []) if matching_pre else []
+        pre_city = str(((active_draft_pre.get("profile") or {}).get("city_state") or "")) if matching_pre else ""
+        cqa_ok, cqa_issues = conversation_qa.validate_conversational_reply(
+            clean_text,
+            channel="direct_dm",
+            buyer_name=target_buyer,
+            prior_outbound_msgs=pre_page_msgs,
+            city_state=pre_city,
+            dm_link="" if is_no_link_draft else dm_link,
+            is_us_proxy=bool(matching_pre and active_draft_pre.get("is_us_proxy")),
+            allow_no_link=is_no_link_draft,
+            buyer_asked_for_link=True,
+        )
+        if not cqa_ok:
+            lint_ok = False
+            lint_issues = list(dict.fromkeys(list(lint_issues) + list(cqa_issues)))
         try:
             import qa_closed_loop as _qcl_lint
             dyn_ok, dyn_issues = _qcl_lint.check_dynamic_lint_rules(clean_text, channel="dm")
             if not dyn_ok:
                 lint_ok = False
-                lint_issues = list(lint_issues) + list(dyn_issues)
+                lint_issues = list(dict.fromkeys(list(lint_issues) + list(dyn_issues)))
         except Exception:
             pass
         if not lint_ok:
@@ -3824,6 +4151,27 @@ def send_approved_dm(
                     else:
                         raise
                 _add_step("header_lock", "ok", f"Locked {locked_buyer}")
+
+                # LIVE ANTI-PARROT & TURN-OWNERSHIP GUARD (pre-submit!)
+                live_coalesced = conversation_qa.coalesce_bubble_timeline(active.get("bubble_timeline"))
+                live_page_msgs = live_coalesced.get("page_messages") or active.get("page_messages") or []
+                is_live_dup, live_dup_reason = conversation_qa.check_anti_repeat(clean_text, live_page_msgs)
+                if is_live_dup:
+                    err = f"Anti-parrot blocked repeat outbound before typing ({live_dup_reason})"
+                    _add_step("anti_parrot_guard", "blocked", err)
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=err, mark_skipped=True,
+                        steps=steps, total_ms=round((time.monotonic() - t0) * 1000, 1), db_path=db_path,
+                    )
+                    return {"ok": False, "sent": False, "blocked": True, "reason": live_dup_reason, "error": err, "item_id": item_id, "attempt_id": attempt_id}
+                if require_buyer_last and live_coalesced.get("last_sender") == "page":
+                    err = "Turn-ownership guard: last live bubble is already from Page — aborted auto double-send"
+                    _add_step("turn_ownership_guard", "blocked", err)
+                    _ledger_abort_before_submit(
+                        item_id, attempt_id, reason=err, mark_skipped=True,
+                        steps=steps, total_ms=round((time.monotonic() - t0) * 1000, 1), db_path=db_path,
+                    )
+                    return {"ok": False, "sent": False, "blocked": True, "reason": "turn_ownership_page_last", "error": err, "item_id": item_id, "attempt_id": attempt_id}
 
                 if not active["reply_ref"]:
                     err = "Reply input box not visible on screen — re-open buyer thread first"
@@ -4011,7 +4359,7 @@ def send_approved_dm(
                     extra={"like_restored": like_restored, "bubble_found": bubble_found, "latency_ms": total_ms},
                     db_path=db_path,
                 )
-                if engagement_ledger is not None and isinstance(qa_rec, dict) and qa_rec.get("capture_id"):
+                if callable(getattr(engagement_ledger, "attach_qa_proof", None)) and isinstance(qa_rec, dict) and qa_rec.get("capture_id"):
                     engagement_ledger.attach_qa_proof(
                         item_id,
                         attempt_id,
@@ -4022,7 +4370,12 @@ def send_approved_dm(
                 # Phase 3 Closed-Loop: diff human-edited DM against active AI draft
                 try:
                     import qa_closed_loop as _qcl
-                    ai_orig = str((active_draft or {}).get("reply_text") or (active_draft or {}).get("draft") or "")
+                    ai_orig = str(
+                        (active_draft or {}).get("draft_text")
+                        or (active_draft or {}).get("reply_text")
+                        or (active_draft or {}).get("draft")
+                        or ""
+                    )
                     if ai_orig:
                         _qcl.record_dm_edit_diff(
                             page_key=pk,
@@ -4084,7 +4437,7 @@ def send_approved_dm(
                 captured_while_locked=True,
                 db_path=db_path,
             )
-            if engagement_ledger is not None and isinstance(qa_fail, dict) and qa_fail.get("capture_id"):
+            if callable(getattr(engagement_ledger, "attach_qa_proof", None)) and isinstance(qa_fail, dict) and qa_fail.get("capture_id"):
                 engagement_ledger.attach_qa_proof(
                     item_id,
                     attempt_id,
@@ -4406,40 +4759,52 @@ def collect_block3_status(page_key: str = "") -> dict[str, Any]:
 NUDGE_TEMPLATES: dict[str, dict[int, tuple[str, ...]]] = {
     "sofia": {
         1: (
-            "Hola{g_name}, ¿pudiste abrir Amazon EE. UU. para ver Rootation Berberine Gummies? Si no usas tarjeta, con una Amazon Gift Card en cash de Walmart o CVS se piden fácil: {dm_link}",
-            "Hola{g_name}, ¿te abrió bien Amazon EE. UU. (salen en inglés como Rootation Berberine Gummies)? Si prefieres pagar en cash con Gift Card de Walmart o Walgreens, te guío: {dm_link}",
-            "Hola{g_name}, paso a ver si revisaste las 60 gomitas sin azúcar en Amazon EE. UU. (Rootation Berberine Gummies). Con efectivo en CVS o Walmart compras Gift Card y listo: {dm_link}",
+            "Hola{g_name}, ¿te quedó alguna duda sobre las gomitas Rootation Berberine Gummies o pudiste ver el enlace de arriba en Amazon EE. UU.? Con gusto te ayudo.",
+            "Hola{g_name}, paso a saludarte y ver si pudiste abrir el enlace de arriba en Amazon EE. UU. (Rootation Berberine Gummies). Cualquier duda aquí sigo.",
+            "Hola{g_name}, solo quería confirmar si lograste ver las 60 gomitas sin azúcar en el enlace de arriba de Amazon EE. UU. Si tienes cualquier pregunta, escríbeme.",
         ),
         2: (
-            "Hola{g_name}, te dejo el enlace de Amazon EE. UU. para Rootation Berberine Gummies a la mano por si luego te animas, sin compromiso. ¡Excelente día! {dm_link}",
-            "Hola{g_name}, último mensaje sin presión: aquí queda el link oficial de Amazon EE. UU. para las gomitas Rootation Berberine Gummies por si luego te decides: {dm_link}",
-            "Hola{g_name}, ya no te quito tiempo. Dejo guardado el enlace de Amazon EE. UU. (Rootation Berberine Gummies) por si más adelante te animas, cero compromiso: {dm_link}",
+            "Hola{g_name}, te dejo el enlace de arriba en Amazon EE. UU. guardado por si luego te animas con las Rootation Berberine Gummies, sin compromiso. ¡Excelente día!",
+            "Hola{g_name}, último mensajito sin presión: arriba queda el enlace oficial de Amazon EE. UU. para Rootation Berberine Gummies por si más adelante te decides.",
+            "Hola{g_name}, ya no te quito tiempo. Arriba queda guardado el enlace de Amazon EE. UU. (Rootation Berberine Gummies) por si luego te animas, cero compromiso.",
         ),
     },
     "carlos": {
         1: (
-            "Qué tal{g_name}, ¿te abrió el link de Amazon EE. UU. para Rootation Berberine Gummies? Si no usas tarjeta, con una Amazon Gift Card en cash de Walmart o 7-Eleven queda listo: {dm_link}",
-            "Hola{g_name}, ¿pudiste ver Rootation Berberine Gummies en Amazon EE. UU.? Si ocupas ayuda para pedir en efectivo con Gift Card en CVS o Walmart, me avisas por aquí: {dm_link}",
-            "Qué tal{g_name}, paso breve a ver si abriste Amazon EE. UU. (Rootation Berberine Gummies). Recuerda que en Walmart o Walgreens agarras Gift Card en cash sin tarjeta: {dm_link}",
+            "Qué tal{g_name}, ¿pudiste abrir el enlace de arriba en Amazon EE. UU. para ver Rootation Berberine Gummies? Si tienes cualquier duda, aquí ando para ayudarte.",
+            "Hola{g_name}, paso breve a confirmar si te cargó bien el enlace de arriba en Amazon EE. UU. (Rootation Berberine Gummies). Cualquier pregunta, me avisas.",
+            "Qué tal{g_name}, solo quería saber si pudiste revisar las 60 gomitas sin azúcar en el enlace de arriba de Amazon EE. UU. Con gusto te aclaro cualquier duda.",
         ),
         2: (
-            "Qué tal{g_name}, te dejo el enlace de Amazon EE. UU. (Rootation Berberine Gummies) a mano por si luego te animas, sin compromiso. ¡Saludos y buen día! {dm_link}",
-            "Hola{g_name}, último aviso sin presión: aquí queda el link oficial de Amazon EE. UU. para Rootation Berberine Gummies por si después decides pedirlas: {dm_link}",
-            "Qué tal{g_name}, no te quito más tiempo. Te dejo el enlace de Amazon EE. UU. para Rootation Berberine Gummies por si luego te animas, cero compromiso: {dm_link}",
+            "Qué tal{g_name}, arriba te queda a la mano el enlace de Amazon EE. UU. (Rootation Berberine Gummies) por si luego te animas, sin compromiso. ¡Saludos y buen día!",
+            "Hola{g_name}, último aviso sin presión: arriba queda el enlace oficial de Amazon EE. UU. para Rootation Berberine Gummies por si después decides pedirlas.",
+            "Qué tal{g_name}, no te quito más tiempo. Arriba queda guardado el enlace de Amazon EE. UU. (Rootation Berberine Gummies) por si luego te animas, cero compromiso.",
         ),
     },
     "lupita": {
         1: (
-            "Hola{g_name}, ¿pudiste ver Rootation Berberine Gummies en Amazon EE. UU.? Si no tienes tarjeta, en Walmart o Walgreens agarras una Amazon Gift Card en efectivo y listo: {dm_link}",
-            "Hola{g_name}, ¿te cargó bien la página de Amazon EE. UU. (Rootation Berberine Gummies)? Cualquier duda para pedir en efectivo con Gift Card de CVS o Walmart, aquí ando: {dm_link}",
-            "Hola{g_name}, pasaba a ver si revisaste las 60 gomitas en Amazon EE. UU. (Rootation Berberine Gummies). Con Gift Card en cash de Walmart o 7-Eleven se piden facilito: {dm_link}",
+            "Hola{g_name}, ¿pudiste ver Rootation Berberine Gummies en el enlace de arriba de Amazon EE. UU.? Si tienes alguna duda sobre cómo pedirlas, con gusto te ayudo.",
+            "Hola{g_name}, ¿te cargó bien la página en el enlace de arriba de Amazon EE. UU. (Rootation Berberine Gummies)? Cualquier pregunta que tengas, aquí sigo.",
+            "Hola{g_name}, pasaba a ver si revisaste las 60 gomitas sin azúcar en el enlace de arriba de Amazon EE. UU. Si necesitas alguna ayuda, escríbeme con confianza.",
         ),
         2: (
-            "Hola{g_name}, te dejo el enlace de Amazon EE. UU. (Rootation Berberine Gummies) a mano por si luego te animas, sin compromiso. ¡Un abrazo y aquí sigo! {dm_link}",
-            "Hola{g_name}, último mensajito con cariño y cero presión: aquí queda el link de Amazon EE. UU. para Rootation Berberine Gummies por si luego te decides: {dm_link}",
-            "Hola{g_name}, ya no te doy lata. Dejo el enlace de Amazon EE. UU. (Rootation Berberine Gummies) guardado por si después te animas con calma, sin compromiso: {dm_link}",
+            "Hola{g_name}, arriba te queda guardado el enlace de Amazon EE. UU. (Rootation Berberine Gummies) por si luego te animas, sin compromiso. ¡Un abrazo y aquí sigo!",
+            "Hola{g_name}, último mensajito con cariño y cero presión: arriba queda el enlace de Amazon EE. UU. para Rootation Berberine Gummies por si luego te decides.",
+            "Hola{g_name}, ya no te quito más tiempo. Arriba queda guardado el enlace de Amazon EE. UU. (Rootation Berberine Gummies) por si después te animas con calma.",
         ),
     },
+}
+
+NUDGE_CASH_R1_TEMPLATES: dict[str, tuple[str, ...]] = {
+    "sofia": (
+        "Hola{g_name}, si no usas tarjeta, recuerda que con una Amazon Gift Card en efectivo de Walmart o CVS puedes pedirlas directo usando el enlace de arriba en Amazon EE. UU.",
+    ),
+    "carlos": (
+        "Hola{g_name}, si prefieres pagar en efectivo sin tarjeta, con una Amazon Gift Card de Walmart o CVS las pides fácil usando el enlace de arriba en Amazon EE. UU.",
+    ),
+    "lupita": (
+        "Hola{g_name}, si no tienes tarjeta, en Walmart o Walgreens compras una Amazon Gift Card en efectivo y las pides muy fácil con el enlace de arriba en Amazon EE. UU.",
+    ),
 }
 
 
@@ -4500,11 +4865,13 @@ def draft_followup_nudge(
     fname = _first_name(str(cand.get("display_name") or target))
     g_name = f" {fname}" if fname else ""
 
-    pool = (NUDGE_TEMPLATES.get(pk) or NUDGE_TEMPLATES["sofia"])[r_num]
     objs = set(cand.get("objections") or [])
-    if r_num == 1 and ("no_credit_card" in objs or cand.get("persona_id") == "no_card_cash_buyer"):
+    is_cash_buyer = bool("no_credit_card" in objs or cand.get("persona_id") == "no_card_cash_buyer")
+    if r_num == 1 and is_cash_buyer:
+        pool = NUDGE_CASH_R1_TEMPLATES.get(pk) or NUDGE_CASH_R1_TEMPLATES["sofia"]
         idx = 0
     else:
+        pool = (NUDGE_TEMPLATES.get(pk) or NUDGE_TEMPLATES["sofia"])[r_num]
         digest = hashlib.sha256(f"{cand['buyer_key']}|r{r_num}".encode("utf-8")).digest()
         idx = digest[0] % len(pool)
 
@@ -4512,12 +4879,22 @@ def draft_followup_nudge(
     clean_text = block2_ai.sanitize_plain_text(raw_text)
     clean_text = enforce_concise_closer_copy(
         clean_text,
-        dm_link,
+        "",
         max_chars=NUDGE_MAX_CHARS,
         strip_unasked_phone=True,
         gender_neutral=True,
     )
-    lint_ok, lint_issues = _lint_dm_with_bio(clean_text, required_link=dm_link)
+    lint_ok, lint_issues = _lint_dm_with_bio(clean_text, allow_no_link=True, required_link="")
+    cqa_ok, cqa_iss = conversation_qa.validate_conversational_reply(
+        clean_text,
+        channel="direct_dm_nudge",
+        buyer_name=str(cand.get("display_name") or target),
+        allow_no_link=True,
+        max_chars=NUDGE_MAX_CHARS,
+    )
+    if not cqa_ok:
+        lint_ok = False
+        lint_issues = list(dict.fromkeys(list(lint_issues) + list(cqa_iss)))
     if not lint_ok:
         return {
             "ok": False,
@@ -4535,6 +4912,7 @@ def draft_followup_nudge(
         "page_key": pk,
         "round": r_num,
         "dm_link": dm_link,
+        "allow_no_link": True,
         "reply_text": clean_text,
         "lint_ok": True,
         "candidate": cand,
@@ -4871,7 +5249,12 @@ def send_followup_nudge(
 
         if (reply_text or "").strip():
             clean_text = block2_ai.sanitize_plain_text(reply_text)
-            lint_ok, lint_issues = _lint_dm_with_bio(clean_text, required_link=dm_link)
+            is_no_link_nudge = not bool(conversation_qa.URL_DETECT_RE.search(clean_text))
+            lint_ok, lint_issues = _lint_dm_with_bio(
+                clean_text,
+                allow_no_link=is_no_link_nudge,
+                required_link="" if is_no_link_nudge else dm_link,
+            )
             if not lint_ok:
                 return {
                     "ok": False,
@@ -4884,9 +5267,10 @@ def send_followup_nudge(
             if not drafted.get("ok"):
                 return {"ok": False, "sent": False, "error": drafted.get("error") or "Draft failed"}
             clean_text = str(drafted["reply_text"])
+            is_no_link_nudge = bool(drafted.get("allow_no_link", True))
 
         known_inbounds: list[str] = []
-        prof_mem = buyer_memory.get_buyer_profile(target_buyer, db_path=db_path)
+        prof_mem = buyer_memory.get_buyer_profile(target_buyer, db_path=db_path, page_key=pk)
         if prof_mem:
             known_inbounds = [
                 str(m.get("body") or "")
@@ -5098,7 +5482,7 @@ def send_followup_nudge(
                     last_post_snap = post_snap
                     assert_brave_valid(post_snap)
                     post_els = post_snap.get("elements") or []
-                    sent_ok, v_meta = verify_dm_post_send(post_els, clean_text, dm_link)
+                    sent_ok, v_meta = verify_dm_post_send(post_els, clean_text, "" if is_no_link_nudge else dm_link)
                     _add_step("post_send_poll", "ok" if sent_ok else "pending", f"poll={poll_idx + 1}/4 meta={v_meta}")
                     if sent_ok:
                         break
@@ -5190,7 +5574,7 @@ def send_followup_nudge(
                     extra={"round": r_num, "latency_ms": total_ms},
                     db_path=db_path,
                 )
-                if engagement_ledger is not None and isinstance(qa_rec, dict) and qa_rec.get("capture_id"):
+                if callable(getattr(engagement_ledger, "attach_qa_proof", None)) and isinstance(qa_rec, dict) and qa_rec.get("capture_id"):
                     engagement_ledger.attach_qa_proof(
                         item_id,
                         attempt_id,
@@ -5240,7 +5624,7 @@ def send_followup_nudge(
                 captured_while_locked=True,
                 db_path=db_path,
             )
-            if engagement_ledger is not None and isinstance(qa_fail, dict) and qa_fail.get("capture_id"):
+            if callable(getattr(engagement_ledger, "attach_qa_proof", None)) and isinstance(qa_fail, dict) and qa_fail.get("capture_id"):
                 engagement_ledger.attach_qa_proof(
                     item_id,
                     attempt_id,

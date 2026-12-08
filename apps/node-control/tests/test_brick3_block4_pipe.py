@@ -76,7 +76,7 @@ class TestBrick3Block4Pipe(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_01_input_has_pasted_text_catches_x323_and_shifted_ref_e69(self) -> None:
-        clean = "¡Hola, Amiga! Son gomitas sin azúcar de berberina con canela en Amazon EE. UU. Te mandé los detalles por Messenger."
+        clean = "¡Hola! Son gomitas sin azúcar de berberina con canela en Amazon EE. UU. Te mandé los detalles por Messenger."
         # Exact S20 FE forensics (fail_public_comment_1796659741511.json):
         # typing shifted @e68 -> @e69, bounds=[323, 1128, 876, 1222], Facebook prepended @mention
         mid_snap = {
@@ -97,7 +97,7 @@ class TestBrick3Block4Pipe(unittest.TestCase):
                 {
                     "ref": "e69",
                     "role": "input",
-                    "label": "Jsalomonespin ¡Hola, Amiga! Son gomitas sin azúcar de berber",
+                    "label": "Jsalomonespin ¡Hola! Son gomitas sin azúcar de berber",
                     "bounds": [323, 1128, 876, 1222],
                 },
                 {"ref": "e70", "role": "button", "label": "Comment", "bounds": [380, 1230, 500, 1275]},

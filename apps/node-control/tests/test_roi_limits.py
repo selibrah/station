@@ -293,7 +293,7 @@ class TestRoiLimitsPhase1(unittest.TestCase):
             conn = block7_publisher.init_publish_db(db_p)
             conn.execute(
                 "INSERT INTO published_reels(ts, asset_id, page_name, filename, caption, mode, ai_label_set, verified) VALUES(?,?,?,?,?,?,1,1)",
-                (now_ts, "1538603465993151", "Sofía Bienestar", "SOFIA_Reel_01.mp4", clean_cap, "publish_now"),
+                (time.time(), "1538603465993151", "Sofía Bienestar", "SOFIA_Reel_01.mp4", clean_cap, "publish_now"),
             )
             conn.commit()
             conn.close()

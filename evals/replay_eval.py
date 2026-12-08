@@ -46,6 +46,10 @@ def main() -> int:
         elif k == "qa_regression":
             assert c.get("reason_code"), f"Missing reason_code on {c['id']}"
             assert c.get("must_never_regress") is True, f"qa_regression {c['id']} must set must_never_regress=True"
+        elif k == "conversation_qa":
+            assert c.get("channel") in ("direct_dm", "c2dm", "public_comment", "direct_dm_nudge"), f"Invalid channel on {c['id']}"
+            assert isinstance(c.get("expected"), dict) and len(c["expected"]) > 0, f"Missing expected dict on {c['id']}"
+            assert c.get("must_never_regress") is True, f"conversation_qa {c['id']} must set must_never_regress=True"
 
     print(
         f"REPLAY OK: {len(cases)} gold cases ({kinds}) + {len(recipe_files)} recipes validated."

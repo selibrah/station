@@ -412,6 +412,9 @@ def run_gold_replay_eval(*, gold_file: Path | None = None) -> dict[str, Any]:
         elif k == "qa_regression":
             if c.get("must_never_regress") is not True or not c.get("reason_code"):
                 errors.append(f"{c.get('id')}: qa_regression missing reason_code or must_never_regress=true")
+        elif k == "conversation_qa":
+            if c.get("must_never_regress") is not True or not isinstance(c.get("expected"), dict) or not c.get("channel"):
+                errors.append(f"{c.get('id')}: conversation_qa missing channel, expected, or must_never_regress=true")
 
     return {
         "ok": True,

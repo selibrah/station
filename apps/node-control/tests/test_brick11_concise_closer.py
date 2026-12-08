@@ -147,7 +147,9 @@ class TestBrick11ConciseCloser(unittest.TestCase):
                         235,
                         f"Nudge {pk} R{round_num} exceeds 235c ({len(rendered)}): {rendered}",
                     )
-                    self.assertIn(link, rendered)
+                    self.assertNotIn("http", rendered.lower())
+                    self.assertIn("enlace", rendered.lower())
+                    self.assertIn("arriba", rendered.lower())
                     self.assertIsNone(block2_ai.FORBIDDEN_MEDICAL_RE.search(rendered))
                     self.assertIsNone(GENDERED_VOCATIVE_RE.search(rendered), f"Gendered vocative in {pk} R{round_num}: {rendered}")
 

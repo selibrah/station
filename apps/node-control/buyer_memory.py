@@ -94,6 +94,8 @@ US_LOCATION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bindio\b", re.I), "Indio, CA"),
     (re.compile(r"\blos\s+[aá]ngeles\b", re.I), "Los Angeles, CA"),
     (re.compile(r"\bsan\s+diego\b", re.I), "San Diego, CA"),
+    (re.compile(r"\bsanta\s+clara\b", re.I), "Santa Clara, CA"),
+    (re.compile(r"\bsan\s+jos[eé]\b(?=.*\b(?:ca|cali|california)\b)", re.I), "San Jose, CA"),
     (re.compile(r"\bfresno\b", re.I), "Fresno, CA"),
     (re.compile(r"\bcalifornia+\b|\bcali\b", re.I), "California, US"),
     (re.compile(r"\bhouston\b", re.I), "Houston, TX"),
@@ -106,7 +108,7 @@ US_LOCATION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\borlando\b", re.I), "Orlando, FL"),
     (re.compile(r"\bkissimmee\b", re.I), "Kissimmee, FL"),
     (re.compile(r"\bflorida\b", re.I), "Florida, US"),
-    (re.compile(r"\bnorth\s+carolina\b|\bnorte\s+carolina\b|\bcarolina\s+del\s+norte\b", re.I), "North Carolina, US"),
+    (re.compile(r"\bnorth\s+carolina\b|\bnorte\s+carolina\b|\bnor\s+carolina\b|\bcarolina\s+del\s+norte\b", re.I), "North Carolina, US"),
     (re.compile(r"\bsouth\s+carolina\b|\bcarolina\s+del\s+sur\b", re.I), "South Carolina, US"),
     (re.compile(r"\bnew\s+jersey\b|\bnueva\s+jersey\b", re.I), "New Jersey, US"),
     (re.compile(r"\bnew\s+mexico\b|\bnuevo\s+m[eé]xico\b", re.I), "New Mexico, US"),
@@ -141,10 +143,11 @@ US_LOCATION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 OBJECTION_RULES: list[tuple[str, str, re.Pattern[str]]] = [
     ("no_credit_card", "No credit/debit card (wants cash)", re.compile(r"(no\s+tengo\s+tarjeta|sin\s+tarjeta|solo\s+efectivo|cash|no\s+card|pagar\s+en\s+efectivo)", re.I)),
-    ("past_product_failed", "Tried drops/pills before with no results", re.compile(r"(en\s+gotas|y\s+nada|no\s+me\s+sirvi|no\s+funciona|ya\s+prob[eé]|ya\s+compr[eé].*(gotas|pastillas|c[aá]psulas))", re.I)),
-    ("sugar_wellness_question", "Asked about sugar balance / wellness", re.compile(r"(az[uú]car|azucar|glucosa|diabetes|insulina|regular\s+[eé]l\s+az)", re.I)),
-    ("price_or_how_to_buy", "Asked price / how to order", re.compile(r"(cu[aá]nto|cuestan|precio|c[oó]mo\s+(la|las)\s+(consigo|tengo|compro)|conpra|necesito\s+uno|nesesito\s+uno|d[oó]nde)", re.I)),
-    ("wants_phone_order", "Asked for phone number / WhatsApp order", re.compile(r"(tel[eé]fono|llamar|whatsapp|n[uú]mero\s+para\s+pedir|por\s+tel[eé]fono)", re.I)),
+    ("past_product_failed", "Tried drops/pills before with no results", re.compile(r"(en\s+gotas|y\s+nada|no\s+me\s+sirvi|no\s+me\s+hicieron|por\s+\d+\s+meses.*nada|no\s+funciona|ya\s+prob[eé]|ya\s+compr[eé].*(gotas|pastillas|c[aá]psulas))", re.I)),
+    ("authenticity_concern", "Wants to confirm the official authentic Rootation bottle", re.compile(r"(es\s+el\s+original|el\s+original|es\s+este|son\s+originales|falso|aut[eé]ntic[oa])", re.I)),
+    ("sugar_wellness_question", "Asked about sugar balance / wellness", re.compile(r"(az[uú]car|azucar|glucosa|diabetes|diabetis|diavet|insulina|regular\s+[eé]l\s+az)", re.I)),
+    ("price_or_how_to_buy", "Asked price / how to order", re.compile(r"(cu[aá]nto|cuestan|pre\s*cio|price|c[oó]mo\s+(la|las)\s+(consigo|con\s*[cs]egir|tengo|compro)|conpra|compear|[bv]e[nm]den|p[aá]samelo|necesito\s+uno|nesesito\s+uno|d[oó]nde)", re.I)),
+    ("wants_phone_order", "Asked for phone number / WhatsApp order", re.compile(r"(tel[eé]fono|\btlf\b|\bcel\b|llamar|whatsapp|wasap|\bwsp\b|n[uú]mero\s+para\s+pedir|por\s+tel[eé]fono)", re.I)),
     ("english_amazon_friction", "Confused by English Amazon listing", re.compile(r"(est[aá]\s+en\s+ingl[eé]s|no\s+entiendo\s+amazon|no\s+s[eé]\s+usar\s+amazon|no\s+lo\s+encuentro)", re.I)),
 ]
 
@@ -153,7 +156,7 @@ VIP_ALERT_RULES: list[tuple[str, re.Pattern[str]]] = [
         "Order issue / Complaint — handle personally",
         re.compile(
             r"(?:\bno\s+me\s+(?:lleg[oó]|llegaron|han\s+llegado|ha\s+llegado)\b"
-            r"|\bnunca\s+lleg\w*"
+            r"|\b(?:no|nunca)\s+\w*lleg\w*"
             r"|\b(?:estafa|fraude|reembolso|devoluci[oó]n|devolver|cancelar\s+(?:el\s+)?pedido|me\s+cobraron|da[ñn]ad[oa]s?|rot[oa]s?|queja|mal\s+servicio|enga[ñn]o|no\s+sirven?)\b)",
             re.I,
         ),
@@ -161,7 +164,10 @@ VIP_ALERT_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "Medical / Safety question — handle personally",
         re.compile(
-            r"\b(?:embarazad[ao]s?|lactancia|amamantando|quimioterapia|di[aá]lisis|reacci[oó]n\s+al[eé]rgica|alergia\s+grave|hospitalizad[ao]s?|efectos?\s+secundarios?\s+graves?)\b",
+            r"(?:\b(?:embarazad[ao]s?|embaras\w*|lactancia|amamantando|quimioterapia|di[aá]lisis|"
+            r"reacci[oó]n\s+al[eé]rgica|alergia\s+grave|hospitalizad[ao]s?|efectos?\s+secundarios?\s+graves?|"
+            r"diavet\w*|diabetis|metformina|insulina|ozempic|presi[oó]n\s+alta|hipertensi[oó]n|"
+            r"me\s+duele\s+el\s+est[oó]mago|dolor\s+de\s+est[oó]mago|mareos?\s+fuertes?|bajar\s+de\s+peso|reseta|receta\s+m[eé]dica)\b)",
             re.I,
         ),
     ),
@@ -312,9 +318,12 @@ def extract_city_state(text: str) -> str:
     for pat, label in US_LOCATION_PATTERNS:
         if pat.search(raw) or (folded and pat.search(folded)):
             return label
-    m = re.search(r"(?:Lives in|From|Vive en|De)\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]+,\s*[A-Za-z\s]{2,20})", raw)
+    m = re.search(r"(?:Lives in|From|Vive en|Bibo en|Vivo en|De)\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]+,?\s*(?:CA|TX|FL|NY|NJ|GA|NC|SC|AZ|NV|IL|VA|WA|OR|CO|UT|OH|PA|MA|MD|TN|OK|KS|CT|MN|WI|IN|MO|LA|AL|KY|PR|[A-Za-z\s]{2,20}))", raw, re.I)
     if m:
         return m.group(1).strip()[:40]
+    m_st = re.search(r"\b(?:en|de)\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]+(?:\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]+)?\s*,?\s*(CA|TX|FL|NY|NJ|GA|NC|SC|AZ|NV|IL|VA|WA|OR|CO|UT|OH|PA|MA|MD|TN)\b", raw)
+    if m_st:
+        return f"{m_st.group(1).upper()}, US"
     return ""
 
 
@@ -570,27 +579,32 @@ def ingest_buyer_touchpoint(
 
     now = time.time()
     pk = str(page_key or "").strip().lower()
-    in_msgs = [m.strip() for m in (inbound_messages or []) if m and m.strip()]
-    out_msgs = [m.strip() for m in (outbound_messages or []) if m and m.strip()]
+    try:
+        import conversation_qa as _cqa
+        _is_noise = _cqa.is_dom_noise_bubble
+    except Exception:
+        _is_noise = lambda _s: False  # noqa: E731
+    in_msgs = [m.strip() for m in (inbound_messages or []) if m and m.strip() and not _is_noise(m)]
+    out_msgs = [m.strip() for m in (outbound_messages or []) if m and m.strip() and not _is_noise(m)]
 
     conn = init_memory_db(db_path)
     try:
         bkey, existing = _resolve_scoped_buyer_key(conn, bname, pk)
         ex_keys = set(existing.keys()) if existing else set()
 
-        # Persist unique messages
+        # Persist unique messages with monotonic micro-offset timestamps to preserve burst ordering
         new_in_cnt = 0
-        for m in in_msgs:
+        for idx_m, m in enumerate(in_msgs):
             cur = conn.execute(
                 "INSERT OR IGNORE INTO buyer_messages(buyer_key, direction, body, ts) VALUES (?, 'inbound', ?, ?)",
-                (bkey, m[:600], now),
+                (bkey, m[:600], now + idx_m * 0.001),
             )
             new_in_cnt += cur.rowcount
         new_out_cnt = 0
-        for m in out_msgs:
+        for idx_m, m in enumerate(out_msgs):
             cur = conn.execute(
                 "INSERT OR IGNORE INTO buyer_messages(buyer_key, direction, body, ts) VALUES (?, 'outbound', ?, ?)",
-                (bkey, m[:600], now),
+                (bkey, m[:600], now + (len(in_msgs) + idx_m) * 0.001),
             )
             new_out_cnt += cur.rowcount
 
@@ -809,9 +823,14 @@ def update_buyer_profile_manual(
         conn.close()
 
 
-def format_memory_and_persona_for_prompt(buyer_name: str, db_path: Path | None = None) -> str:
+def format_memory_and_persona_for_prompt(
+    buyer_name: str,
+    db_path: Path | None = None,
+    *,
+    page_key: str = "",
+) -> str:
     """Build Jazolino-style personalized memory + recurring persona playbook block for Sofía's AI prompt."""
-    prof = get_buyer_profile(buyer_name, db_path=db_path)
+    prof = get_buyer_profile(buyer_name, db_path=db_path, page_key=page_key)
     if not prof:
         return ""
     conn = init_memory_db(db_path)
@@ -1676,6 +1695,7 @@ def dismiss_nudge(
     buyer_name: str,
     *,
     note: str = "",
+    page_key: str = "",
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Permanently exclude a buyer from future nudge candidates (nudge_dismissed=1)."""

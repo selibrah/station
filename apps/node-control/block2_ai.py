@@ -81,9 +81,10 @@ FLOW_PERSONA_ASSET = os.environ.get(
 
 FORBIDDEN_MEDICAL_RE = re.compile(
     r"\b(cura(r|s|n)?|sana(r|s|n)?|medicamento|medicina|tratamiento\s+m[eé]dico|diagn[oó]stico|"
-    r"diabetes|prediabetes|diab[eé]tic[oa]s?|insulina|metformina|ozempic|enfermedad|"
-    r"presi[oó]n\s+arterial|hipertensi[oó]n|colesterol|glucosa|az[uú]car\s+en\s+la\s+sangre|"
-    r"remedio|adelgazar|"
+    r"diabetes|diabetis|diavetes|diavet\w*|prediabetes|diab[eé]tic[oa]s?|insulina|metformina|ozempic|enfermedad|"
+    r"presi[oó]n\s+(?:arterial|alta)|hipertensi[oó]n|colesterol|colesteror|glucosa|glucemia|glicemia|"
+    r"az[uú]car\s+en\s+la\s+sangre|h[ií]gado\s+graso|"
+    r"remedio|adelgazar|bajar\s+de\s+peso|perder\s+peso|reseta|receta\s+m[eé]dica|"
     r"cure|cures|treat\s+diabetes|replaces\s+medicine)\b",
     re.I,
 )
@@ -201,7 +202,12 @@ def format_age(seconds: float) -> str:
 
 def sanitize_plain_text(text: str) -> str:
     s = (text or "").strip().strip('"').strip("'")
+    s = re.sub(r"<think>[\s\S]*?</think>", " ", s, flags=re.I)
+    s = re.sub(r"<Elicitations\b[\s\S]*?</Elicitations>", " ", s, flags=re.I)
+    s = re.sub(r"<\|[^|]+\|>", " ", s)
+    s = re.sub(r"</?(?:Section|TextBox|Header|Subtitle|Option|Prompt|Assistant|System|User|div|span|p|br)\b[^>]*>", " ", s, flags=re.I)
     s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", lambda m: m.group(2) if m.group(1).startswith("http") else f"{m.group(1)}: {m.group(2)}", s)
+    s = re.sub(r"`{1,3}([^`]*)`{1,3}", r"\1", s)
     s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
     s = re.sub(r"\*([^*]+)\*", r"\1", s)
     return re.sub(r"\s{2,}", " ", s).strip()
@@ -220,8 +226,15 @@ def lint_sofia_text(
         issues.append("Reply too short")
     if len(clean) > 420:
         issues.append(f"Too long ({len(clean)} chars > 420)")
-    if re.search(r"\[[^\]]+\]\(https?://", clean) or "**" in clean:
-        issues.append("Contains raw Markdown formatting")
+    if (
+        re.search(r"\[[^\]]+\]\(https?://", clean)
+        or "**" in clean
+        or "`" in clean
+        or "<|" in clean
+        or re.search(r"</?[a-zA-Z][^>]*>", clean)
+        or re.search(r"\{\s*(?:g_name|dm_link|buyer|link|name)\s*\}|\[LINK\]|\[URL\]", clean, re.I)
+    ):
+        issues.append("Contains raw Markdown/XML/placeholder formatting")
     m = FORBIDDEN_MEDICAL_RE.search(clean)
     if m:
         issues.append(f"Blocked medical keyword: '{m.group(0)}'")
