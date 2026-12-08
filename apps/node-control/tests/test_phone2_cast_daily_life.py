@@ -138,6 +138,10 @@ class TestPhone2CastAndDailyLife(unittest.TestCase):
         self.assertEqual(parsed.get("reply_ref"), "@e4")
         self.assertTrue(any("donde consigo" in m.lower() for m in (parsed.get("buyer_messages") or [])))
 
+    def test_07_should_pick_daily_life_slot_uses_tournament_log_cleanly(self):
+        self.assertTrue(block9_strategist.should_pick_daily_life_slot("elena", 0.67))
+        self.assertFalse(block9_strategist.should_pick_daily_life_slot("elena", 0.0))
+
 
 if __name__ == "__main__":
     unittest.main()

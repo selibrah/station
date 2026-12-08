@@ -360,13 +360,14 @@ def pick_daily_life_episode(
 def _recent_autopilot_history(page_key: str, limit: int = 12) -> tuple[list[str], list[str], list[str]]:
     """Return (recent_episode_ids, recent_set_ids, recent_episode_types) for a page from tournament log."""
     pk = (page_key or "").strip().lower()
-    tlog = _read_json(TOURNAMENT_LOG_FILE, [])
+    tlog = _read_json(DATA_DIR / "block9_tournament_log.json", [])
     if not isinstance(tlog, list):
         return [], [], []
     eps: list[str] = []
     sets: list[str] = []
     types: list[str] = []
-    for entry in tlog[-60:]:
+    # Tournament log stores newest entries first (index 0); iterate oldest->newest over the recent window
+    for entry in reversed(tlog[:60]):
         if not isinstance(entry, dict) or str(entry.get("page_key") or "").lower() != pk:
             continue
         if entry.get("episode_id"):
