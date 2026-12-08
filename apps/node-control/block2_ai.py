@@ -1259,7 +1259,7 @@ def _flow_generate_worker(
         time.sleep(0.9)
         s_set = _phone_snap()
         set_els = s_set.get("elements") or []
-        for lbl in ("Video", "Ingredients", "9:16", "720p", "x1"):
+        for lbl in ("Video", "Ingredients", "9:16", "720p", "8s", "x1"):
             ref = next(("@" + str(e["ref"]) for e in set_els if e.get("label") == lbl), None)
             if ref:
                 _phone_act({"action": "tap", "target": ref})

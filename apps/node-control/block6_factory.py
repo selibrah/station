@@ -291,8 +291,8 @@ def evaluate_reel_qa(info: dict[str, Any], lufs: float | None = None) -> dict[st
     checks.append({"name": "9:16 Vertical", "ok": res_ok or ratio_ok, "detail": f"{info.get('width', 0)}x{info.get('height', 0)}"})
 
     dur = float(info.get("duration_sec") or 0.0)
-    dur_ok = 7.0 <= dur <= 45.0
-    checks.append({"name": "Reels Duration", "ok": dur_ok, "detail": f"{dur:.1f}s (ideal 11–35s)"})
+    dur_ok = 3.8 <= dur <= 45.0
+    checks.append({"name": "Reels Duration", "ok": dur_ok, "detail": f"{dur:.1f}s (ideal 4–35s)"})
 
     aud_ok = bool(info.get("has_audio"))
     checks.append({"name": "Audio Stream", "ok": aud_ok, "detail": "AAC present" if aud_ok else "Silent video"})

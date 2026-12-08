@@ -169,6 +169,33 @@ class TestPhone2CastAndDailyLife(unittest.TestCase):
         ]
         self.assertEqual(block2_ai._find_flow_more_button(els_fallback_720), "@e4")
 
+    def test_09_daily_life_4s_sentinel_qa_and_organic_caption_ftc_rule(self):
+        import block6_factory
+        import block7_publisher
+
+        # 4.1s pure Daily Life clip passes Sentinel QA; 3.0s still fails
+        qa_4s = block6_factory.evaluate_reel_qa(
+            {"width": 1080, "height": 1920, "is_9_16": True, "duration_sec": 4.1, "has_audio": True},
+            lufs=-14.5,
+        )
+        self.assertTrue(qa_4s["passed"])
+        qa_3s = block6_factory.evaluate_reel_qa(
+            {"width": 1080, "height": 1920, "is_9_16": True, "duration_sec": 3.0, "has_audio": True},
+            lufs=-14.5,
+        )
+        self.assertFalse(qa_3s["passed"])
+
+        # Pure organic Daily Life caption (0 product/link mentions) allowed without #ad
+        ok_org, errs_org, _ = block7_publisher.lint_reel_caption(
+            "Dime que no soy la única que almuerza café helado en días ocupados ☕😅",
+            require_ad_disclosure=False,
+        )
+        self.assertTrue(ok_org, errs_org)
+
+        # Commercial mention STILL triggers FTC check
+        self.assertTrue(bool(block7_publisher._COMMERCIAL_MENTION_RE.search("Mira mis gomitas de berberina en bio")))
+        self.assertFalse(bool(block7_publisher._COMMERCIAL_MENTION_RE.search("Dime que no soy la única que almuerza café helado")))
+
 
 if __name__ == "__main__":
     unittest.main()

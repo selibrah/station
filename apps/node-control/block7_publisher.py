@@ -379,8 +379,14 @@ def save_config(updates: dict[str, Any], cfg_file: Path | None = None) -> dict[s
     return cfg
 
 
-def lint_reel_caption(caption: str) -> tuple[bool, list[str], list[str]]:
-    """Enforce 150% Bio reach + FTC #ad + zero medical claims on Facebook Reel captions."""
+_COMMERCIAL_MENTION_RE = re.compile(
+    r"\b(rootation|berberin\w*|gomit\w*|gumm\w*|enlace|link|bio|precio|amazon|suplement\w*|supplement\w*|descuento|promo|shop|compra\w*)\b",
+    re.I,
+)
+
+
+def lint_reel_caption(caption: str, *, require_ad_disclosure: bool = True) -> tuple[bool, list[str], list[str]]:
+    """Enforce 150% Bio reach + FTC #ad (on commercial Reels) + zero medical claims on Facebook Reel captions."""
     clean = (caption or "").strip()
     errors: list[str] = []
     warnings: list[str] = []
@@ -389,7 +395,7 @@ def lint_reel_caption(caption: str) -> tuple[bool, list[str], list[str]]:
         errors.append("Caption too short (write at least 15 chars describing the Reel)")
     if len(clean) > 600:
         warnings.append(f"Caption is long ({len(clean)} chars) — concise <= 320 chars performs best on Reels")
-    if "#ad" not in clean.lower():
+    if require_ad_disclosure and "#ad" not in clean.lower():
         errors.append("Missing mandatory FTC disclosure: add #ad to the caption")
     if FORBIDDEN_URL_RE.search(clean):
         errors.append("Blocked clickable URL in Facebook Reel caption (0-Link rule preserves reach & 150% Bio commission)")
@@ -474,7 +480,8 @@ def preflight_reel_for_publish(
             bad = [f"{c['name']}: {c['detail']}" for c in qa["checks"] if not c["ok"]]
             errors.append("Sentinel MP4 QA failed: " + ", ".join(bad))
 
-    cap_ok, cap_errs, cap_warns = lint_reel_caption(caption)
+    is_pure_daily_life = "_dailylife" in clean_name.lower() and not _COMMERCIAL_MENTION_RE.search(caption or "")
+    cap_ok, cap_errs, cap_warns = lint_reel_caption(caption, require_ad_disclosure=not is_pure_daily_life)
     errors.extend(cap_errs)
     warnings.extend(cap_warns)
 
