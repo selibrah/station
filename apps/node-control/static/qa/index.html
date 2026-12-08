@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Account QA Cockpit — Station Node Control</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <script>
+    (function () {
+      var base = window.location.pathname.replace(/\/qa(?:\/.*)?$/, '');
+      if (base === '/') base = '';
+      var css = document.createElement('link');
+      css.rel = 'stylesheet';
+      css.href = base + '/static/qa/qa.css';
+      document.head.appendChild(css);
+      var js = document.createElement('script');
+      js.defer = true;
+      js.src = base + '/static/qa/qa.js';
+      document.head.appendChild(js);
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#triageMain">Skip to triage workspace</a>
+
+  <!-- Sign-In Gate (shown on 401 auth_required) -->
+  <section id="authGate" class="auth-gate" hidden aria-labelledby="authGateTitle">
+    <div class="auth-card">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-tag">Station Node Control</span>
+      </div>
+      <h1 id="authGateTitle" class="auth-title">Account QA Cockpit</h1>
+      <p class="auth-copy">Enter your operator passphrase to unlock fleet Account QA, pre-publish reel approvals, and atomic loop controls.</p>
+      <form id="authForm" class="auth-form" novalidate>
+        <label class="field-label" for="authPassphrase">Operator passphrase</label>
+        <input
+          id="authPassphrase"
+          class="text-input"
+          type="password"
+          name="passphrase"
+          autocomplete="current-password"
+          placeholder="Enter passphrase"
+          required
+        >
+        <p id="authStatus" class="form-status" role="status" aria-live="polite" hidden></p>
+        <button id="authSubmitBtn" class="btn btn-primary full-width" type="submit">Sign in to QA Cockpit</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Main Cockpit Shell -->
+  <div id="qaApp" class="qa-shell" hidden>
+    <header class="top-bar">
+      <div class="top-bar-inner">
+        <div class="brand-group">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div class="brand-titles">
+            <h1 class="brand-title">Account QA Cockpit</h1>
+            <span id="lastSyncedLabel" class="brand-sub mono">Syncing fleet…</span>
+          </div>
+        </div>
+
+        <div id="fleetNodesStrip" class="fleet-nodes" aria-label="Fleet nodes status"></div>
+
+        <div class="top-actions">
+          <div class="fleet-aqs-pill" title="Fleet average Account Quality Score">
+            <span class="fleet-aqs-label">Fleet AQS</span>
+            <span id="fleetAqsValue" class="fleet-aqs-value mono">--</span>
+          </div>
+          <button id="refreshBtn" type="button" class="btn btn-secondary" title="Refresh dashboard (Shortcut: R)">
+            <span class="btn-text">Refresh</span>
+            <kbd class="kbd">R</kbd>
+          </button>
+          <a id="mainConsoleLink" class="btn btn-quiet" href="/">Main Console</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="triageMain" class="qa-main">
+      <!-- Summary KPI Strip -->
+      <section class="kpi-strip" aria-label="Fleet QA summary">
+        <button type="button" class="kpi-cell kpi-red" data-kpi-filter="action_needed">
+          <span class="kpi-label">Red Accounts</span>
+          <span id="kpiRedAccounts" class="kpi-value mono">0</span>
+        </button>
+        <button type="button" class="kpi-cell kpi-amber" data-kpi-filter="action_needed">
+          <span class="kpi-label">Amber Accounts</span>
+          <span id="kpiAmberAccounts" class="kpi-value mono">0</span>
+        </button>
+        <button type="button" class="kpi-cell" data-kpi-filter="pending_qa_reel">
+          <span class="kpi-label">Pending Reels</span>
+          <span id="kpiPendingReels" class="kpi-value mono">0</span>
+        </button>
+        <button type="button" class="kpi-cell" data-kpi-filter="locked_send">
+          <span class="kpi-label">Locked Sends</span>
+          <span id="kpiLockedSends" class="kpi-value mono">0</span>
+        </button>
+        <button type="button" class="kpi-cell" data-kpi-filter="client_note">
+          <span class="kpi-label">Open Client Notes</span>
+          <span id="kpiClientNotes" class="kpi-value mono">0</span>
+        </button>
+        <button type="button" class="kpi-cell kpi-green" data-kpi-action="toggle-green">
+          <span class="kpi-label">Healthy Green</span>
+          <span id="kpiGreenAccounts" class="kpi-value mono">0</span>
+        </button>
+      </section>
+
+      <!-- Workspace Grid: Left Roster + Right Triage Pane -->
+      <div class="workspace-grid">
+        <!-- Left Column: Traffic-Light Account Roster -->
+        <aside class="roster-panel" aria-label="Account traffic-light roster">
+          <div class="roster-header">
+            <h2 class="panel-heading">Accounts</h2>
+            <span id="rosterTotalCount" class="count-chip mono">0</span>
+          </div>
+
+          <button id="allAccountsBtn" type="button" class="roster-all-btn" aria-pressed="true">
+            <span>All Accounts</span>
+            <span id="allAccountsExceptionsBadge" class="count-chip mono">0</span>
+          </button>
+
+          <div id="priorityRosterList" class="roster-list" role="list"></div>
+
+          <details id="greenDrawer" class="green-drawer">
+            <summary id="greenDrawerSummary" class="green-drawer-summary">
+              <span class="green-dot" aria-hidden="true"></span>
+              <span id="greenDrawerLabel">Healthy Green Accounts (0) — No action needed</span>
+            </summary>
+            <div id="greenRosterList" class="roster-list green-roster-list" role="list"></div>
+          </details>
+        </aside>
+
+        <!-- Right Column: Account Controls + Filter Tabs + Split-Pane Triage -->
+        <section class="triage-column" aria-label="Exception triage">
+          <!-- Account Control Strip (visible when a specific account is selected) -->
+          <section id="accountControlStrip" class="account-strip" hidden aria-label="Selected account controls">
+            <div class="account-strip-top">
+              <div class="account-strip-id">
+                <span id="stripTrafficPill" class="traffic-pill">GREEN</span>
+                <h2 id="stripAccountName" class="strip-account-name">Account</h2>
+                <span id="stripNodeLabel" class="meta-chip mono"></span>
+                <span id="stripSamplingTier" class="meta-chip"></span>
+                <span id="stripFrozenBadge" class="frozen-pill" hidden>FROZEN</span>
+              </div>
+              <div class="account-strip-primary-actions">
+                <div class="gate-toggle-group" role="group" aria-label="Pre-publish QA policy">
+                  <button id="policyAutoBtn" type="button" class="seg-btn" aria-pressed="false">Auto Policy</button>
+                  <button id="policyGateBtn" type="button" class="seg-btn" aria-pressed="false">100% Gate</button>
+                </div>
+                <button id="freezeAccountBtn" type="button" class="btn btn-danger">
+                  <span id="freezeAccountBtnLabel">Freeze Account</span>
+                  <kbd class="kbd kbd-on-dark">X</kbd>
+                </button>
+              </div>
+            </div>
+
+            <div class="account-strip-bottom">
+              <div class="aqs-pillars" aria-label="AQS 4-pillar breakdown">
+                <div class="aqs-score-box">
+                  <span class="aqs-score-label">AQS</span>
+                  <span id="stripAqsScore" class="aqs-score-num mono">--</span>
+                </div>
+                <div class="pillar-bars">
+                  <div class="pillar-item">
+                    <div class="pillar-head"><span>Safe</span><span id="pillarSafeVal" class="mono">0</span></div>
+                    <div class="pillar-track"><div id="pillarSafeFill" class="pillar-fill"></div></div>
+                  </div>
+                  <div class="pillar-item">
+                    <div class="pillar-head"><span>Prod</span><span id="pillarProdVal" class="mono">0</span></div>
+                    <div class="pillar-track"><div id="pillarProdFill" class="pillar-fill"></div></div>
+                  </div>
+                  <div class="pillar-item">
+                    <div class="pillar-head"><span>Ret</span><span id="pillarRetVal" class="mono">0</span></div>
+                    <div class="pillar-track"><div id="pillarRetFill" class="pillar-fill"></div></div>
+                  </div>
+                  <div class="pillar-item">
+                    <div class="pillar-head"><span>Exec</span><span id="pillarExecVal" class="mono">0</span></div>
+                    <div class="pillar-track"><div id="pillarExecFill" class="pillar-fill"></div></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="loop-controls" role="group" aria-label="Automation loop pause controls">
+                <button type="button" class="loop-pill" data-loop-block="dm" aria-pressed="false">
+                  <span class="loop-dot" aria-hidden="true"></span>
+                  <span>DM</span>
+                </button>
+                <button type="button" class="loop-pill" data-loop-block="comments" aria-pressed="false">
+                  <span class="loop-dot" aria-hidden="true"></span>
+                  <span>Comments</span>
+                </button>
+                <button type="button" class="loop-pill" data-loop-block="publish" aria-pressed="false">
+                  <span class="loop-dot" aria-hidden="true"></span>
+                  <span>Publish</span>
+                </button>
+                <button type="button" class="loop-pill" data-loop-block="autopilot" aria-pressed="false">
+                  <span class="loop-dot" aria-hidden="true"></span>
+                  <span>Autopilot</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="stripReasonsRow" class="strip-reasons" hidden></div>
+          </section>
+
+          <!-- Queue Filter Tablist -->
+          <div class="queue-tabs-bar">
+            <div id="queueTablist" class="queue-tablist" role="tablist" aria-label="Exception queue filter">
+              <button type="button" role="tab" class="queue-tab" data-filter="action_needed" aria-selected="true">
+                <span>Action Needed</span>
+                <span id="tabCountAction" class="tab-badge mono">0</span>
+              </button>
+              <button type="button" role="tab" class="queue-tab" data-filter="pending_qa_reel" aria-selected="false">
+                <span>Pending Reels</span>
+                <span id="tabCountReels" class="tab-badge mono">0</span>
+              </button>
+              <button type="button" role="tab" class="queue-tab" data-filter="locked_send" aria-selected="false">
+                <span>Locked Sends</span>
+                <span id="tabCountLocked" class="tab-badge mono">0</span>
+              </button>
+              <button type="button" role="tab" class="queue-tab" data-filter="client_note" aria-selected="false">
+                <span>Client Notes</span>
+                <span id="tabCountNotes" class="tab-badge mono">0</span>
+              </button>
+              <button type="button" role="tab" class="queue-tab" data-filter="spot_audit" aria-selected="false">
+                <span>Spot Audit</span>
+                <span id="tabCountSpot" class="tab-badge mono">0</span>
+              </button>
+              <button type="button" role="tab" class="queue-tab" data-filter="all" aria-selected="false">
+                <span>All</span>
+                <span id="tabCountAll" class="tab-badge mono">0</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Split-Pane Exception Triage -->
+          <div id="splitPane" class="split-pane">
+            <!-- Left Pane: Exception List -->
+            <div id="exceptionListWrap" class="exception-list-wrap">
+              <div id="exceptionList" class="exception-list" role="listbox" aria-label="Exceptions queue"></div>
+            </div>
+
+            <!-- Right Pane: Tailored Inspector -->
+            <div id="inspectorWrap" class="inspector-wrap">
+              <div id="inspectorEmptyState" class="empty-state" hidden>
+                <div class="empty-badge">CLEAR</div>
+                <h3 id="emptyStateTitle" class="empty-title">All assigned accounts clear</h3>
+                <p id="emptyStateBody" class="empty-body">0 Red/Amber exceptions. Switch to 12% Spot Audit or expand Green accounts if needed.</p>
+                <div class="empty-actions">
+                  <button id="emptySwitchSpotBtn" type="button" class="btn btn-secondary">Switch to Spot Audit</button>
+                  <button id="emptyExpandGreenBtn" type="button" class="btn btn-quiet">Expand Green Accounts</button>
+                </div>
+              </div>
+
+              <article id="inspectorCard" class="inspector-card" hidden aria-live="polite"></article>
+
+              <footer class="shortcut-bar" aria-label="Keyboard shortcuts">
+                <span><kbd class="kbd">J</kbd>/<kbd class="kbd">K</kbd> Next/Prev</span>
+                <span><kbd class="kbd">A</kbd> Approve / Resolve</span>
+                <span><kbd class="kbd">F</kbd> Flag / Reject</span>
+                <span><kbd class="kbd">E</kbd> Edit / Reply</span>
+                <span><kbd class="kbd">X</kbd> Freeze Account</span>
+                <span><kbd class="kbd">R</kbd> Refresh</span>
+              </footer>
+            </div>
+          </div>
+
+          <!-- Bottom Recent QA Decisions Log -->
+          <details id="feedbackDrawer" class="feedback-drawer">
+            <summary class="feedback-summary">
+              <span id="feedbackDrawerTitle">Recent QA Decisions (0)</span>
+              <span class="feedback-hint">Audit trail</span>
+            </summary>
+            <div id="feedbackTableWrap" class="feedback-table-wrap"></div>
+          </details>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Flag / Reject Modal Dialog -->
+  <dialog id="flagDialog" class="qa-dialog" closedby="any" aria-labelledby="flagDialogTitle">
+    <div class="dialog-shell">
+      <div class="dialog-header">
+        <h2 id="flagDialogTitle" class="dialog-title">Flag or reject item</h2>
+        <button id="flagDialogClose" type="button" class="icon-close-btn" aria-label="Close dialog">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="flagForm" class="dialog-form" novalidate>
+        <p id="flagContextLabel" class="dialog-context"></p>
+
+        <div class="form-row">
+          <label class="field-label" for="flagReasonSelect">Reason code</label>
+          <select id="flagReasonSelect" class="control-select" required></select>
+        </div>
+
+        <div class="form-row">
+          <label class="field-label" for="flagNoteInput">Operator note</label>
+          <textarea
+            id="flagNoteInput"
+            class="textarea-input"
+            rows="3"
+            maxlength="320"
+            placeholder="Describe what failed or what needs adjustment..."
+          ></textarea>
+        </div>
+
+        <label id="flagDemoteRow" class="checkbox-row" hidden>
+          <input id="flagDemoteCheckbox" type="checkbox" checked>
+          <span>Demote page into tighter pre-publish QA sampling</span>
+        </label>
+
+        <p id="flagFormStatus" class="form-status" role="status" aria-live="polite" hidden></p>
+
+        <div class="dialog-footer">
+          <button id="flagCancelBtn" type="button" class="btn btn-quiet">Cancel</button>
+          <button id="flagSubmitBtn" type="submit" class="btn btn-danger">Submit flag</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Freeze / Resume Account Confirmation Dialog -->
+  <dialog id="freezeDialog" class="qa-dialog" closedby="any" aria-labelledby="freezeDialogTitle">
+    <div class="dialog-shell">
+      <div class="dialog-header">
+        <h2 id="freezeDialogTitle" class="dialog-title">Freeze all automation loops?</h2>
+        <button id="freezeDialogClose" type="button" class="icon-close-btn" aria-label="Close dialog">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="freezeForm" class="dialog-form" novalidate>
+        <p id="freezeDialogDesc" class="dialog-context"></p>
+
+        <div id="freezeReasonRow" class="form-row">
+          <label class="field-label" for="freezeReasonInput">Freeze reason</label>
+          <input
+            id="freezeReasonInput"
+            class="text-input"
+            type="text"
+            maxlength="240"
+            placeholder="e.g. Manual QA investigation — bottle artifact or DM drift"
+          >
+        </div>
+
+        <div class="dialog-footer">
+          <button id="freezeCancelBtn" type="button" class="btn btn-quiet">Cancel</button>
+          <button id="freezeConfirmBtn" type="submit" class="btn btn-danger">Confirm Freeze</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Screenshot / Contact-Sheet Lightbox Dialog -->
+  <dialog id="lightboxDialog" class="qa-dialog lightbox-dialog" closedby="any" aria-labelledby="lightboxTitle">
+    <div class="lightbox-shell">
+      <div class="dialog-header">
+        <h2 id="lightboxTitle" class="dialog-title">Evidence inspection</h2>
+        <button id="lightboxClose" type="button" class="icon-close-btn" aria-label="Close lightbox">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+          </svg>
+        </button>
+      </div>
+      <div class="lightbox-media-wrap">
+        <img id="lightboxImg" class="lightbox-img" alt="QA evidence preview">
+      </div>
+      <p id="lightboxCaption" class="lightbox-caption"></p>
+    </div>
+  </dialog>
+
+  <!-- Toast Live Region -->
+  <div id="qaToast" class="qa-toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

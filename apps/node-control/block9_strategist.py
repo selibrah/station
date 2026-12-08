@@ -1314,6 +1314,8 @@ def _next_autopilot_page(page_key: str = "") -> dict[str, Any]:
     capped_ranked: list[tuple[tuple[int, int, int, int], dict[str, Any]]] = []
     for idx, pg in enumerate(active_pages):
         pk = str(pg.get("page_key") or "sofia").strip().lower()
+        if pages_registry.is_page_block_paused(pk, "autopilot"):
+            continue
         eff_cap = int(_get_effective_page_limits(pk).get("daily_reel_cap") or pg.get("daily_reel_cap") or 2)
         built_24h = int((by_page_usage.get(pk) or {}).get("reels_24h") or 0)
         sc = int(sched_24h.get(pk, 0))
@@ -1483,6 +1485,10 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
     ledger = block2_ai.inspect_flow_ledger()
     pg = _next_autopilot_page(page_key=page_key) or {}
     pk = str(pg.get("page_key") or "sofia").strip().lower()
+    if pages_registry.is_page_block_paused(pk, "autopilot") and not force:
+        reason = f"Page '{pk}' autopilot is frozen/paused"
+        _AP_STATE["stage_detail"] = reason
+        return {"ok": True, "skipped": True, "reason": reason, "page_key": pk}
     pg_name = str(pg.get("page_name") or pk.title())
     pg_limits = _get_effective_page_limits(pk)
 
@@ -1527,7 +1533,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             sched_label = "ready_to_post/ (Ready Only)"
             sched_err = ""
             if cfg["auto_publish_mode"] == "schedule_prime" and open_slot:
-                sch = block7_publisher.enqueue_scheduled_reel(ready_pick["name"], caption, open_slot["ts"], page_key=pk)
+                sch = block7_publisher.enqueue_scheduled_reel(ready_pick["name"], caption, open_slot["ts"], page_key=pk, auto_gate=True)
                 if sch.get("ok"):
                     sched_label = open_slot["label"]
                     _AP_STATE["last_scheduled_for"] = sched_label
@@ -1840,7 +1846,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         sched_label = "ready_to_post/ (Ready Only)"
         sched_err = ""
         if cfg["auto_publish_mode"] == "schedule_prime" and open_slot:
-            sch = block7_publisher.enqueue_scheduled_reel(final_file, caption, open_slot["ts"], page_key=pk)
+            sch = block7_publisher.enqueue_scheduled_reel(final_file, caption, open_slot["ts"], page_key=pk, auto_gate=True)
             if sch.get("ok"):
                 sched_label = open_slot["label"]
                 _AP_STATE["last_scheduled_for"] = sched_label

@@ -741,8 +741,8 @@ def run_auto_comments_sweep(
             _AUTO_STATE["sweeps_total"] += 1
 
             rates = get_comment_rates()
-            pub_breaker_open, pub_br = (False, {}) if force else pipeline_guardrails.is_channel_open("public_comment")
-            c2_breaker_open, c2_br = (False, {}) if force else pipeline_guardrails.is_channel_open("c2dm")
+            pub_breaker_open, pub_br = (False, {}) if force else pipeline_guardrails.is_channel_open("public_comment", page_key=pk)
+            c2_breaker_open, c2_br = (False, {}) if force else pipeline_guardrails.is_channel_open("c2dm", page_key=pk)
             if pub_breaker_open and c2_breaker_open:
                 msg = (
                     f"Circuit breakers open: public_comment ({int(pub_br.get('remaining_sec', 0))}s) "
@@ -861,7 +861,7 @@ def run_auto_comments_sweep(
                 rates_now = get_comment_rates()
 
                 # 1. Public 0-Link Reply (respects channel-scoped circuit breaker)
-                pub_br_now, _ = (False, {}) if force else pipeline_guardrails.is_channel_open("public_comment")
+                pub_br_now, _ = (False, {}) if force else pipeline_guardrails.is_channel_open("public_comment", page_key=pk)
                 if cand.get("needs_reply") and rates_now["public_comment"]["allowed"] and draft.get("public_lint_ok") and not pub_br_now:
                     _AUTO_STATE["state"] = "posting_public"
                     p_res = send_public_comment_reply(
@@ -910,7 +910,7 @@ def run_auto_comments_sweep(
                 # 2. Decouple Public Reply vs C2DM Burst (Audit #27):
                 #    Send ONLY the public 0-link reply on this sweep when both qualify, and schedule
                 #    C2DM with a randomized 180-420s (3-7 min) cooldown instead of bursting in 10-18s.
-                c2_br_now, _ = (False, {}) if force else pipeline_guardrails.is_channel_open("c2dm")
+                c2_br_now, _ = (False, {}) if force else pipeline_guardrails.is_channel_open("c2dm", page_key=pk)
                 wants_c2 = bool(
                     cfg["send_c2dm"]
                     and not manychat_yield
@@ -2708,8 +2708,8 @@ def send_public_comment_reply(
 
             if sent_ok:
                 _ledger_confirm(item_id, attempt_id, outbound_text=clean, steps=steps, total_ms=ms, db_path=db_path)
-                pipeline_guardrails.record_channel_success("public_comment")
-                qa_screenshots.capture_qa_evidence(
+                pipeline_guardrails.record_channel_success("public_comment", page_key=pk)
+                qa_rec = qa_screenshots.capture_qa_evidence(
                     channel="public_comment",
                     page_key=pk,
                     asset_id=verified_aid,
@@ -2723,6 +2723,14 @@ def send_public_comment_reply(
                     extra={"latency_ms": ms},
                     db_path=db_path,
                 )
+                if engagement_ledger is not None and isinstance(qa_rec, dict) and qa_rec.get("capture_id"):
+                    engagement_ledger.attach_qa_proof(
+                        item_id,
+                        attempt_id,
+                        qa_capture_id=str(qa_rec.get("capture_id") or ""),
+                        qa_image_url=str(qa_rec.get("image_url") or ""),
+                        db_path=db_path,
+                    )
                 conn = block3_closer.init_db(db_path)
                 try:
                     conn.execute(
@@ -2754,7 +2762,7 @@ def send_public_comment_reply(
                 page_key=pk,
                 snapshot=last_post_snap or mid_snap,
             )
-            qa_screenshots.capture_qa_evidence(
+            qa_fail = qa_screenshots.capture_qa_evidence(
                 channel="public_comment",
                 page_key=pk,
                 asset_id=verified_aid,
@@ -2768,6 +2776,14 @@ def send_public_comment_reply(
                 captured_while_locked=True,
                 db_path=db_path,
             )
+            if engagement_ledger is not None and isinstance(qa_fail, dict) and qa_fail.get("capture_id"):
+                engagement_ledger.attach_qa_proof(
+                    item_id,
+                    attempt_id,
+                    qa_capture_id=str(qa_fail.get("capture_id") or ""),
+                    qa_image_url=str(qa_fail.get("image_url") or ""),
+                    db_path=db_path,
+                )
             logger.warning("Block 4 public comment ambiguous after submit for %s — locked permanently (unconfirmed_locked)", author)
             return {
                 "ok": False,
@@ -3111,8 +3127,8 @@ def send_c2dm_private_reply(
 
             if sent_ok:
                 _ledger_confirm(item_id, attempt_id, outbound_text=clean, steps=steps, total_ms=ms, db_path=db_path)
-                pipeline_guardrails.record_channel_success("c2dm")
-                qa_screenshots.capture_qa_evidence(
+                pipeline_guardrails.record_channel_success("c2dm", page_key=pk)
+                qa_rec = qa_screenshots.capture_qa_evidence(
                     channel="c2dm",
                     page_key=pk,
                     asset_id=verified_aid,
@@ -3125,6 +3141,14 @@ def send_c2dm_private_reply(
                     extra={"latency_ms": ms},
                     db_path=db_path,
                 )
+                if engagement_ledger is not None and isinstance(qa_rec, dict) and qa_rec.get("capture_id"):
+                    engagement_ledger.attach_qa_proof(
+                        item_id,
+                        attempt_id,
+                        qa_capture_id=str(qa_rec.get("capture_id") or ""),
+                        qa_image_url=str(qa_rec.get("image_url") or ""),
+                        db_path=db_path,
+                    )
                 conn = block3_closer.init_db(db_path)
                 try:
                     conn.execute(
@@ -3162,7 +3186,7 @@ def send_c2dm_private_reply(
                 page_key=pk,
                 snapshot=last_after_snap or modal_snap,
             )
-            qa_screenshots.capture_qa_evidence(
+            qa_fail = qa_screenshots.capture_qa_evidence(
                 channel="c2dm",
                 page_key=pk,
                 asset_id=verified_aid,
@@ -3175,6 +3199,14 @@ def send_c2dm_private_reply(
                 captured_while_locked=True,
                 db_path=db_path,
             )
+            if engagement_ledger is not None and isinstance(qa_fail, dict) and qa_fail.get("capture_id"):
+                engagement_ledger.attach_qa_proof(
+                    item_id,
+                    attempt_id,
+                    qa_capture_id=str(qa_fail.get("capture_id") or ""),
+                    qa_image_url=str(qa_fail.get("image_url") or ""),
+                    db_path=db_path,
+                )
             logger.warning("Block 4 C2DM ambiguous after submit for %s — locked permanently (unconfirmed_locked)", author)
             return {
                 "ok": False,

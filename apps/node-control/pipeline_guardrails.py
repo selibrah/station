@@ -162,47 +162,128 @@ def save_failure_snapshot(
         return ""
 
 
+def _norm_page_key(page_key: str) -> str:
+    return re.sub(r"[^a-z0-9_-]+", "", str(page_key or "").strip().lower())[:24]
+
+
+def _page_channel_key(page_key: str, channel: str) -> str:
+    return f"{_norm_page_key(page_key)}:{str(channel or '').strip().lower()}"
+
+
 def is_channel_open(
     channel: str,
     *,
+    page_key: str = "",
     now: float | None = None,
     state_path: Path | None = None,
 ) -> tuple[bool, dict[str, Any]]:
-    """Return (is_open, entry) where is_open=True means channel is auto-paused."""
+    """Return (is_open, entry) where is_open=True means channel (or (page_key, channel)) is auto-paused.
+
+    Scoping semantics:
+      - When `page_key` is provided: checks `(page_key, channel)` AND global `channel`.
+        Sibling pages are completely isolated from each other's failure streaks and trips.
+      - When `page_key` is empty: returns open if global `channel` OR any page-scoped `*:channel`
+        breaker is currently open (preserving backwards compatibility for legacy callers).
+    """
     ch = str(channel or "").strip().lower()
+    pk = _norm_page_key(page_key)
     ts = float(now if now is not None else time.time())
     spath = Path(state_path) if state_path is not None else BREAKERS_PATH
     with _GUARD_LOCK:
-        state = _read_json_file(spath, {"channels": {}})
-        entry = dict(_default_breaker_entry(), **((state.get("channels") or {}).get(ch) or {}))
-        open_until = float(entry.get("open_until_ts") or 0.0)
-        is_open = open_until > ts
-        remaining = max(0.0, open_until - ts) if is_open else 0.0
-        entry["open"] = is_open
-        entry["remaining_sec"] = round(remaining, 1)
-        return is_open, entry
+        state = _read_json_file(spath, {"channels": {}, "page_channels": {}})
+        chans = state.get("channels") or {}
+        pchans = state.get("page_channels") or {}
+        global_entry = dict(_default_breaker_entry(), **(chans.get(ch) or {}))
+        global_open_until = float(global_entry.get("open_until_ts") or 0.0)
+        global_is_open = global_open_until > ts
+
+        if pk:
+            pkey = f"{pk}:{ch}"
+            p_entry = dict(_default_breaker_entry(), **(pchans.get(pkey) or {}))
+            p_entry["page_key"] = pk
+            p_entry["channel"] = ch
+            p_open_until = float(p_entry.get("open_until_ts") or 0.0)
+            p_is_open = p_open_until > ts
+            if p_is_open:
+                p_entry["open"] = True
+                p_entry["remaining_sec"] = round(max(0.0, p_open_until - ts), 1)
+                return True, p_entry
+            if global_is_open:
+                global_entry["open"] = True
+                global_entry["remaining_sec"] = round(max(0.0, global_open_until - ts), 1)
+                global_entry["scope"] = "global"
+                return True, global_entry
+            p_entry["open"] = False
+            p_entry["remaining_sec"] = 0.0
+            return False, p_entry
+
+        # Global/unscoped query: global channel OR any open page-scoped entry for this channel
+        if global_is_open:
+            global_entry["open"] = True
+            global_entry["remaining_sec"] = round(max(0.0, global_open_until - ts), 1)
+            return True, global_entry
+
+        best_open: dict[str, Any] | None = None
+        best_rem = 0.0
+        for pkey, raw in pchans.items():
+            if not isinstance(raw, dict) or not str(pkey).endswith(f":{ch}"):
+                continue
+            ou = float(raw.get("open_until_ts") or 0.0)
+            if ou > ts:
+                rem = round(max(0.0, ou - ts), 1)
+                if rem >= best_rem:
+                    best_rem = rem
+                    cand = dict(_default_breaker_entry(), **raw)
+                    cand["open"] = True
+                    cand["remaining_sec"] = rem
+                    best_open = cand
+        if best_open is not None:
+            return True, best_open
+
+        global_entry["open"] = False
+        global_entry["remaining_sec"] = 0.0
+        return False, global_entry
 
 
 def record_channel_success(
     channel: str,
     *,
+    page_key: str = "",
     now: float | None = None,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Reset consecutive failure streak and close breaker after a confirmed success."""
+    """Reset consecutive failure streak and close breaker after a confirmed success.
+
+    When `page_key` is provided, resets ONLY `(page_key, channel)` so healthy sibling pages
+    never wipe another page's active error streak or soft-ban breaker.
+    """
     ch = str(channel or "").strip().lower()
+    pk = _norm_page_key(page_key)
     ts = float(now if now is not None else time.time())
     spath = Path(state_path) if state_path is not None else BREAKERS_PATH
     with _GUARD_LOCK:
-        state = _read_json_file(spath, {"channels": {}})
-        chans = state.setdefault("channels", {})
-        entry = dict(_default_breaker_entry(), **(chans.get(ch) or {}))
-        entry["consecutive_failures"] = 0
-        entry["open_until_ts"] = 0.0
-        entry["last_success_ts"] = ts
-        entry["last_error_code"] = ""
-        entry["last_reason"] = ""
-        chans[ch] = entry
+        state = _read_json_file(spath, {"channels": {}, "page_channels": {}})
+        if pk:
+            pchans = state.setdefault("page_channels", {})
+            pkey = f"{pk}:{ch}"
+            entry = dict(_default_breaker_entry(), **(pchans.get(pkey) or {}))
+            entry["page_key"] = pk
+            entry["channel"] = ch
+            entry["consecutive_failures"] = 0
+            entry["open_until_ts"] = 0.0
+            entry["last_success_ts"] = ts
+            entry["last_error_code"] = ""
+            entry["last_reason"] = ""
+            pchans[pkey] = entry
+        else:
+            chans = state.setdefault("channels", {})
+            entry = dict(_default_breaker_entry(), **(chans.get(ch) or {}))
+            entry["consecutive_failures"] = 0
+            entry["open_until_ts"] = 0.0
+            entry["last_success_ts"] = ts
+            entry["last_error_code"] = ""
+            entry["last_reason"] = ""
+            chans[ch] = entry
         state["updated_ts"] = ts
         _write_json_atomic(spath, state)
         out = dict(entry)
@@ -226,17 +307,27 @@ def record_channel_failure(
     state_path: Path | None = None,
     forensics_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Record a pre-submit / unconfirmed / header-lock failure and trip ONLY this channel at threshold."""
+    """Record a pre-submit / unconfirmed / header-lock failure and trip ONLY `(page_key, channel)` (or global channel if unscoped)."""
     ch = str(channel or "").strip().lower()
+    pk = _norm_page_key(page_key)
     ts = float(now if now is not None else time.time())
     spath = Path(state_path) if state_path is not None else BREAKERS_PATH
     thresh = max(1, int(threshold))
     cd = max(60.0, float(cooldown_sec))
 
     with _GUARD_LOCK:
-        state = _read_json_file(spath, {"channels": {}})
-        chans = state.setdefault("channels", {})
-        entry = dict(_default_breaker_entry(), **(chans.get(ch) or {}))
+        state = _read_json_file(spath, {"channels": {}, "page_channels": {}})
+        if pk:
+            target_map = state.setdefault("page_channels", {})
+            slot_key = f"{pk}:{ch}"
+        else:
+            target_map = state.setdefault("channels", {})
+            slot_key = ch
+
+        entry = dict(_default_breaker_entry(), **(target_map.get(slot_key) or {}))
+        if pk:
+            entry["page_key"] = pk
+            entry["channel"] = ch
         was_open = float(entry.get("open_until_ts") or 0.0) > ts
         # If prior cooldown already expired, start a fresh streak from 0 before incrementing
         if not was_open and float(entry.get("open_until_ts") or 0.0) > 0.0:
@@ -248,7 +339,7 @@ def record_channel_failure(
         entry["last_error_code"] = str(error_code or "")
         entry["last_reason"] = _redact_text(reason)[:300]
         entry["last_actor"] = str(actor_name or "")
-        entry["last_page_key"] = str(page_key or "")
+        entry["last_page_key"] = pk
 
         just_tripped = False
         if entry["consecutive_failures"] >= thresh:
@@ -270,7 +361,7 @@ def record_channel_failure(
                 error_code=error_code,
                 reason=reason,
                 actor_name=actor_name,
-                page_key=page_key,
+                page_key=pk,
                 extra=extra,
                 now=ts,
                 forensics_dir=forensics_dir,
@@ -278,7 +369,7 @@ def record_channel_failure(
             if forensics_path:
                 entry["last_forensics_file"] = forensics_path
 
-        chans[ch] = entry
+        target_map[slot_key] = entry
         state["updated_ts"] = ts
         _write_json_atomic(spath, state)
 
@@ -294,50 +385,111 @@ def record_channel_failure(
 def reset_channel_breaker(
     channel: str = "all",
     *,
+    page_key: str = "",
     now: float | None = None,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Manually reset one channel breaker or 'all'."""
+    """Manually reset one channel breaker or 'all' (optionally scoped to a single `page_key`)."""
     ch = str(channel or "all").strip().lower()
+    pk = _norm_page_key(page_key)
     ts = float(now if now is not None else time.time())
     spath = Path(state_path) if state_path is not None else BREAKERS_PATH
     targets = list(CHANNELS) if ch in ("all", "*") else [ch]
     with _GUARD_LOCK:
-        state = _read_json_file(spath, {"channels": {}})
+        state = _read_json_file(spath, {"channels": {}, "page_channels": {}})
         chans = state.setdefault("channels", {})
-        for t in targets:
-            entry = dict(_default_breaker_entry(), **(chans.get(t) or {}))
-            entry["consecutive_failures"] = 0
-            entry["open_until_ts"] = 0.0
-            entry["last_error_code"] = ""
-            entry["last_reason"] = ""
-            chans[t] = entry
+        pchans = state.setdefault("page_channels", {})
+        if pk:
+            for t in targets:
+                pkey = f"{pk}:{t}"
+                if pkey in pchans or ch not in ("all", "*"):
+                    entry = dict(_default_breaker_entry(), **(pchans.get(pkey) or {}))
+                    entry["page_key"] = pk
+                    entry["channel"] = t
+                    entry["consecutive_failures"] = 0
+                    entry["open_until_ts"] = 0.0
+                    entry["last_error_code"] = ""
+                    entry["last_reason"] = ""
+                    pchans[pkey] = entry
+        else:
+            for t in targets:
+                entry = dict(_default_breaker_entry(), **(chans.get(t) or {}))
+                entry["consecutive_failures"] = 0
+                entry["open_until_ts"] = 0.0
+                entry["last_error_code"] = ""
+                entry["last_reason"] = ""
+                chans[t] = entry
+            for pkey in list(pchans.keys()):
+                parts = str(pkey).split(":", 1)
+                if len(parts) == 2 and parts[1] in targets:
+                    entry = dict(_default_breaker_entry(), **(pchans.get(pkey) or {}))
+                    entry["consecutive_failures"] = 0
+                    entry["open_until_ts"] = 0.0
+                    entry["last_error_code"] = ""
+                    entry["last_reason"] = ""
+                    pchans[pkey] = entry
         state["updated_ts"] = ts
         _write_json_atomic(spath, state)
-    return get_breakers_status(now=ts, state_path=spath)
+    return get_breakers_status(page_key=pk, now=ts, state_path=spath)
 
 
 def get_breakers_status(
     *,
+    page_key: str = "",
     now: float | None = None,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Return status dict for all 3 channels plus summary flags."""
+    """Return status dict for all channels plus per-page scoped breakers and summary flags."""
+    pk = _norm_page_key(page_key)
     ts = float(now if now is not None else time.time())
     spath = Path(state_path) if state_path is not None else BREAKERS_PATH
     out_channels: dict[str, Any] = {}
     any_open = False
     open_list: list[str] = []
     for ch in CHANNELS:
-        is_open, entry = is_channel_open(ch, now=ts, state_path=spath)
+        is_open, entry = is_channel_open(ch, page_key=pk, now=ts, state_path=spath)
         out_channels[ch] = entry
         if is_open:
             any_open = True
             open_list.append(ch)
+
+    page_channels_out: dict[str, dict[str, Any]] = {}
+    open_page_channels: list[dict[str, Any]] = []
+    with _GUARD_LOCK:
+        state = _read_json_file(spath, {"channels": {}, "page_channels": {}})
+        pchans = state.get("page_channels") or {}
+        for pkey, raw in pchans.items():
+            if not isinstance(raw, dict) or ":" not in str(pkey):
+                continue
+            item_pk, item_ch = str(pkey).split(":", 1)
+            if pk and item_pk != pk:
+                continue
+            ent = dict(_default_breaker_entry(), **raw)
+            ou = float(ent.get("open_until_ts") or 0.0)
+            is_op = ou > ts
+            rem = round(max(0.0, ou - ts), 1) if is_op else 0.0
+            ent["page_key"] = item_pk
+            ent["channel"] = item_ch
+            ent["open"] = is_op
+            ent["remaining_sec"] = rem
+            page_channels_out.setdefault(item_pk, {})[item_ch] = ent
+            if is_op:
+                any_open = True
+                open_page_channels.append({
+                    "page_key": item_pk,
+                    "channel": item_ch,
+                    "remaining_sec": rem,
+                    "consecutive_failures": int(ent.get("consecutive_failures") or 0),
+                    "last_error_code": str(ent.get("last_error_code") or ""),
+                    "last_reason": str(ent.get("last_reason") or ""),
+                })
+
     return {
         "any_open": any_open,
         "open_channels": open_list,
         "channels": out_channels,
+        "page_channels": page_channels_out,
+        "open_page_channels": open_page_channels,
     }
 
 

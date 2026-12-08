@@ -345,6 +345,129 @@ def ensure_thumbnail(video_path: Path) -> Path | None:
         return None
 
 
+QA_PACKETS_DIR = DATA_DIR / "qa_packets"
+
+
+def resolve_qa_packet_asset(filename: str) -> Path | None:
+    """Safely resolve a cached QA packet JPEG contact sheet or MP3 audio preview."""
+    clean = Path(str(filename or "")).name
+    if not clean or clean != str(filename or "").strip():
+        return None
+    if not clean.lower().endswith((".jpg", ".jpeg", ".mp3")):
+        return None
+    p = (QA_PACKETS_DIR / clean).resolve()
+    try:
+        p.relative_to(QA_PACKETS_DIR.resolve())
+    except ValueError:
+        return None
+    return p if p.is_file() else None
+
+
+def build_reel_qa_packet(
+    video_path: Path,
+    *,
+    item_id: str = "",
+    info: dict[str, Any] | None = None,
+    lufs: float | None = None,
+    packets_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Generate a lightweight Pre-Publish QA Packet: 3-frame JPEG contact sheet + 5s audio preview + Sentinel checks."""
+    pdir = Path(packets_dir) if packets_dir is not None else QA_PACKETS_DIR
+    pdir.mkdir(parents=True, exist_ok=True)
+
+    probe = dict(info) if isinstance(info, dict) and info else (probe_media(video_path) if video_path.exists() else {})
+    dur = float(probe.get("duration_sec") or 0.0)
+    if lufs is None and probe.get("has_audio") and video_path.exists():
+        lufs = measure_integrated_lufs(video_path)
+    qa = evaluate_reel_qa(probe, lufs=lufs)
+
+    safe_stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", (item_id or video_path.stem))[:56]
+    size_tag = video_path.stat().st_size if video_path.exists() else 0
+    sheet_name = f"{safe_stem}_{size_tag}_3f.jpg"
+    audio_name = f"{safe_stem}_{size_tag}_5s.mp3"
+    sheet_path = pdir / sheet_name
+    audio_path = pdir / audio_name
+
+    sheet_ok = sheet_path.is_file() and sheet_path.stat().st_size > 1000
+    audio_ok = audio_path.is_file() and audio_path.stat().st_size > 1000
+
+    if not sheet_ok and video_path.exists() and FFMPEG and Path(FFMPEG).exists():
+        try:
+            t1 = round(min(0.6, max(0.05, dur * 0.12)), 2) if dur > 0 else 0.5
+            t2 = round(max(0.1, dur * 0.50), 2) if dur > 0 else 2.0
+            t3 = round(max(0.15, dur * 0.85), 2) if dur > 0 else 3.5
+            tmp_frames: list[Path] = []
+            for idx, ts_mark in enumerate((t1, t2, t3)):
+                fp = pdir / f".tmp_{safe_stem}_{idx}.jpg"
+                r = subprocess.run(
+                    [FFMPEG, "-y", "-ss", str(ts_mark), "-i", str(video_path), "-vframes", "1", "-vf", "scale=240:-2", "-q:v", "6", str(fp)],
+                    capture_output=True,
+                    timeout=12,
+                )
+                if r.returncode == 0 and fp.is_file() and fp.stat().st_size > 500:
+                    tmp_frames.append(fp)
+            if tmp_frames:
+                if len(tmp_frames) == 1:
+                    tmp_frames[0].replace(sheet_path)
+                else:
+                    try:
+                        from PIL import Image  # type: ignore
+
+                        imgs = [Image.open(fp).convert("RGB") for fp in tmp_frames]
+                        h = max(im.height for im in imgs)
+                        resized = [
+                            im.resize((max(1, int(im.width * (h / max(1, im.height)))), h))
+                            for im in imgs
+                        ]
+                        total_w = sum(im.width for im in resized)
+                        canvas = Image.new("RGB", (total_w, h), (12, 16, 22))
+                        x_off = 0
+                        for im in resized:
+                            canvas.paste(im, (x_off, 0))
+                            x_off += im.width
+                        canvas.save(sheet_path, format="JPEG", quality=80)
+                    except Exception:
+                        # Fallback to middle frame if Pillow is unavailable
+                        tmp_frames[len(tmp_frames) // 2].replace(sheet_path)
+            for fp in tmp_frames:
+                try:
+                    if fp.exists():
+                        fp.unlink()
+                except Exception:
+                    pass
+            sheet_ok = sheet_path.is_file() and sheet_path.stat().st_size > 1000
+        except Exception:
+            sheet_ok = False
+
+    if not audio_ok and probe.get("has_audio") and video_path.exists() and FFMPEG and Path(FFMPEG).exists():
+        try:
+            r = subprocess.run(
+                [FFMPEG, "-y", "-ss", "0", "-t", "5", "-i", str(video_path), "-vn", "-ac", "1", "-ar", "22050", "-b:a", "64k", str(audio_path)],
+                capture_output=True,
+                timeout=15,
+            )
+            audio_ok = r.returncode == 0 and audio_path.is_file() and audio_path.stat().st_size > 500
+        except Exception:
+            audio_ok = False
+
+    return {
+        "filename": video_path.name,
+        "duration_sec": round(dur, 1),
+        "width": int(probe.get("width") or 0),
+        "height": int(probe.get("height") or 0),
+        "has_audio": bool(probe.get("has_audio")),
+        "lufs": lufs,
+        "sentinel_passed": bool(qa.get("passed")),
+        "sentinel_label": str(qa.get("label") or ""),
+        "sentinel_checks": qa.get("checks") or [],
+        "contact_sheet_file": sheet_name if sheet_ok else "",
+        "contact_sheet_url": f"/api/v1/qa/packet/{sheet_name}" if sheet_ok else "",
+        "audio_preview_file": audio_name if audio_ok else "",
+        "audio_preview_url": f"/api/v1/qa/packet/{audio_name}" if audio_ok else "",
+        "generated_at": time.time(),
+    }
+
+
 def _is_hidden_or_appledouble(name: str) -> bool:
     return not name or name.startswith(".") or name.startswith("._")
 

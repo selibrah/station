@@ -490,6 +490,9 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
         _is_paused_fn = getattr(pages_registry, "is_page_block_paused", None)
         dm_paused = bool(_is_paused_fn(pk, "dm")) if callable(_is_paused_fn) else bool(pg.get("dm_paused", False))
         comments_paused = bool(_is_paused_fn(pk, "comments")) if callable(_is_paused_fn) else bool(pg.get("comments_paused", False))
+        publish_paused = bool(_is_paused_fn(pk, "publish")) if callable(_is_paused_fn) else bool(pg.get("publish_paused", False))
+        autopilot_paused = bool(_is_paused_fn(pk, "autopilot")) if callable(_is_paused_fn) else bool(pg.get("autopilot_paused", False))
+        qa_frozen = bool(pg.get("qa_frozen", False))
         per_page_quotas.append({
             "page_key": pk,
             "page_name": str(pg.get("page_name") or pk),
@@ -497,6 +500,10 @@ def collect_block10_status(runtime_snapshot: dict[str, Any] | None = None, *, st
             "mode": str(pg.get("mode") or "exploit"),
             "dm_paused": dm_paused,
             "comments_paused": comments_paused,
+            "publish_paused": publish_paused,
+            "autopilot_paused": autopilot_paused,
+            "qa_frozen": qa_frozen,
+            "qa_freeze_reason": str(pg.get("qa_freeze_reason") or ""),
             "daily_reel_cap": eff["daily_reel_cap"],
             "reels_24h": reels_24h,
             "scheduled_count": sched_cnt,

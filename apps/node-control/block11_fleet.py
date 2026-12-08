@@ -266,12 +266,18 @@ def probe_node_health(node: dict[str, Any], timeout: float = 3.5) -> dict[str, A
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
             ms = round((time.monotonic() - t0) * 1000, 1)
             if isinstance(data, dict) and data.get("ok"):
+                hw_gates = data.get("hw_gates") if isinstance(data.get("hw_gates"), dict) else {}
+                degraded_reasons = list(hw_gates.get("degraded_reasons") or [])
+                health_status = str(data.get("status") or "").strip().lower()
+                is_degraded = health_status == "degraded" or bool(degraded_reasons)
                 return {
                     **node,
-                    "status": "online",
+                    "status": "degraded" if is_degraded else "online",
                     "device_type": str(data.get("device_type") or node.get("device_type") or "android"),
                     "version": str(data.get("version") or "online"),
                     "blocks_count": len(data.get("blocks") or []),
+                    "hw_gates": hw_gates,
+                    "degraded_reasons": degraded_reasons,
                     "latency_ms": ms,
                     "last_checked": time.time(),
                 }
@@ -294,9 +300,17 @@ def probe_all_fleet_nodes(*, fleet_file: Path | None = None) -> dict[str, Any]:
         updated = []
     save_fleet(updated, fleet_file)
     online = sum(1 for n in updated if n.get("status") == "online")
+    degraded = sum(1 for n in updated if n.get("status") == "degraded")
     slots = sum(1 for n in updated if n.get("status") == "slot_ready")
     offline = sum(1 for n in updated if n.get("status") == "offline")
-    return {"ok": True, "online": online, "offline": offline, "slots": slots, "nodes": updated}
+    return {
+        "ok": True,
+        "online": online,
+        "degraded": degraded,
+        "offline": offline,
+        "slots": slots,
+        "nodes": updated,
+    }
 
 
 def build_provision_blueprint(

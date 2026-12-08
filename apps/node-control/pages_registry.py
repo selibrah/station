@@ -199,6 +199,27 @@ def _backfill_page_v28(pg: dict[str, Any]) -> bool:
     if "comments_paused" not in pg or pg["comments_paused"] is None:
         pg["comments_paused"] = bool((dp or {}).get("comments_paused", False))
         changed = True
+    if "publish_paused" not in pg or pg["publish_paused"] is None:
+        pg["publish_paused"] = bool((dp or {}).get("publish_paused", False))
+        changed = True
+    if "autopilot_paused" not in pg or pg["autopilot_paused"] is None:
+        pg["autopilot_paused"] = bool((dp or {}).get("autopilot_paused", False))
+        changed = True
+    if "qa_frozen" not in pg or pg["qa_frozen"] is None:
+        pg["qa_frozen"] = False
+        changed = True
+    if "qa_freeze_reason" not in pg or pg["qa_freeze_reason"] is None:
+        pg["qa_freeze_reason"] = ""
+        changed = True
+    if "qa_freeze_at" not in pg or pg["qa_freeze_at"] is None:
+        pg["qa_freeze_at"] = 0.0
+        changed = True
+    if "qa_freeze_by" not in pg or pg["qa_freeze_by"] is None:
+        pg["qa_freeze_by"] = ""
+        changed = True
+    if "require_pre_publish_qa" not in pg:
+        pg["require_pre_publish_qa"] = None
+        changed = True
     if "manychat_managed" not in pg or pg["manychat_managed"] is None:
         pg["manychat_managed"] = bool((dp or {}).get("manychat_managed", False))
         changed = True
@@ -615,12 +636,18 @@ def set_page_block_pause(
     block: str,
     paused: bool,
     pages_file: Path | None = None,
+    *,
+    reason: str = "",
+    actor: str = "operator",
 ) -> dict[str, Any]:
-    """Pause or resume DM and/or Comments automation for a single page."""
+    """Pause or resume automation loops ('dm', 'comments', 'both', 'publish', 'autopilot', or 'all') for a single page."""
     pk = re.sub(r"[^a-z0-9_-]+", "", (page_key or "").strip().lower())[:24]
     blk = (block or "").strip().lower()
-    if blk not in ("dm", "comments", "both"):
-        return {"ok": False, "error": f"Invalid block '{block}' (expected dm, comments, or both)"}
+    if blk not in ("dm", "comments", "both", "publish", "autopilot", "all"):
+        return {
+            "ok": False,
+            "error": f"Invalid block '{block}' (expected dm, comments, both, publish, autopilot, or all)",
+        }
     if not pk:
         return {"ok": False, "error": "page_key is required"}
     pages = load_pages(pages_file)
@@ -629,13 +656,59 @@ def set_page_block_pause(
         return {"ok": False, "error": f"Unknown page_key '{pk}'"}
 
     val = bool(paused)
-    if blk in ("dm", "both"):
+    now = time.time()
+    if blk in ("dm", "both", "all"):
         target["dm_paused"] = val
-    if blk in ("comments", "both"):
+    if blk in ("comments", "both", "all"):
         target["comments_paused"] = val
-    target["updated_at"] = time.time()
+    if blk in ("publish", "all"):
+        target["publish_paused"] = val
+    if blk in ("autopilot", "all"):
+        target["autopilot_paused"] = val
+    if blk == "all":
+        target["qa_frozen"] = val
+        target["qa_freeze_reason"] = str(reason or "").strip()[:240] if val else ""
+        target["qa_freeze_at"] = now if val else 0.0
+        target["qa_freeze_by"] = str(actor or "operator").strip()[:60] if val else ""
+    elif not val and target.get("qa_frozen"):
+        # Resuming any individual loop clears the atomic qa_frozen lock so that loop can run
+        target["qa_frozen"] = False
+        target["qa_freeze_reason"] = ""
+    target["updated_at"] = now
     save_pages(pages, pages_file)
     return {"ok": True, "page": copy.deepcopy(target), "pages": pages}
+
+
+def freeze_page_all_loops(
+    page_key: str,
+    *,
+    frozen: bool = True,
+    reason: str = "",
+    actor: str = "qa_operator",
+    pages_file: Path | None = None,
+) -> dict[str, Any]:
+    """Atomically freeze or unfreeze all 4 automation loops (dm, comments, publish, autopilot) for a single page."""
+    return set_page_block_pause(
+        page_key,
+        "all",
+        bool(frozen),
+        pages_file=pages_file,
+        reason=reason,
+        actor=actor,
+    )
+
+
+def is_page_frozen(
+    page_key: str,
+    pages_file: Path | None = None,
+) -> bool:
+    """Return True if the page is atomically frozen across all loops."""
+    pk = (page_key or "").strip().lower()
+    pages = load_pages(pages_file)
+    pg = next((p for p in pages if str(p.get("page_key") or "").strip().lower() == pk), None)
+    if pg is None:
+        return False
+    return bool(pg.get("qa_frozen", False))
 
 
 def is_page_block_paused(
@@ -643,19 +716,32 @@ def is_page_block_paused(
     block: str,
     pages_file: Path | None = None,
 ) -> bool:
-    """Return True if the specified automation block ('dm', 'comments', or 'both') is paused for page_key."""
+    """Return True if the specified automation block ('dm', 'comments', 'both', 'publish', 'autopilot', or 'all') is paused."""
     pk = (page_key or "").strip().lower()
     blk = (block or "").strip().lower()
     pages = load_pages(pages_file)
     pg = next((p for p in pages if str(p.get("page_key") or "").strip().lower() == pk), None)
     if pg is None:
         return False
+    if bool(pg.get("qa_frozen", False)):
+        return True
     if blk == "dm":
         return bool(pg.get("dm_paused", False))
     if blk in ("comments", "comment", "c2dm", "public_comment"):
         return bool(pg.get("comments_paused", False))
+    if blk in ("publish", "publisher", "reels"):
+        return bool(pg.get("publish_paused", False))
+    if blk in ("autopilot", "factory", "strategy"):
+        return bool(pg.get("autopilot_paused", False))
     if blk == "both":
         return bool(pg.get("dm_paused", False)) and bool(pg.get("comments_paused", False))
+    if blk == "all":
+        return (
+            bool(pg.get("dm_paused", False))
+            and bool(pg.get("comments_paused", False))
+            and bool(pg.get("publish_paused", False))
+            and bool(pg.get("autopilot_paused", False))
+        )
     return False
 
 

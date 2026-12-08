@@ -446,7 +446,7 @@ def preflight_reel_for_publish(
             for item in load_schedule(sched_file):
                 if not isinstance(item, dict):
                     continue
-                if item.get("status") not in ("scheduled", "publishing", "unconfirmed_locked"):
+                if item.get("status") not in ("scheduled", "pending_qa", "publishing", "unconfirmed_locked"):
                     continue
                 item_pk = (
                     str(item.get("page_key") or "").strip().lower()
@@ -471,11 +471,14 @@ def preflight_reel_for_publish(
                     break
 
     info: dict[str, Any] = {}
+    measured_lufs: float | None = None
     if not mp4:
         errors.append(f"Reel '{filename}' not found in ~/rootation/ready_to_post/")
     else:
         info = block6_factory.probe_media(mp4)
-        qa = block6_factory.evaluate_reel_qa(info)
+        if info.get("has_audio"):
+            measured_lufs = block6_factory.measure_integrated_lufs(mp4)
+        qa = block6_factory.evaluate_reel_qa(info, lufs=measured_lufs)
         if not qa["passed"]:
             bad = [f"{c['name']}: {c['detail']}" for c in qa["checks"] if not c["ok"]]
             errors.append("Sentinel MP4 QA failed: " + ", ".join(bad))
@@ -497,6 +500,7 @@ def preflight_reel_for_publish(
         "file_sha256": file_sha,
         "duplicate_blocked": duplicate_blocked,
         "media": info,
+        "lufs": measured_lufs,
         "rates_allowed": rates["allowed"],
         "rates_max_day": rates["max_day"],
     }
@@ -788,6 +792,29 @@ def next_staggered_prime_slot_for_page(
     return None
 
 
+def should_require_pre_publish_qa(
+    page_key: str,
+    *,
+    aqs_score: float | None = None,
+    pages_file: Path | None = None,
+) -> tuple[bool, str]:
+    """Tiered Pre-Publish Creative Gate: Warmup/Growth pages, AQS < 70, or demoted pages require 1-tap human QA."""
+    pk = (page_key or "").strip().lower()
+    pg = pages_registry.get_page(pk, pages_file=pages_file)
+    explicit = pg.get("require_pre_publish_qa")
+    if explicit is True:
+        return True, "Page policy requires human Pre-Publish QA"
+    if explicit is False:
+        return False, "Page explicitly configured for Auto-Publish + Spot Audit"
+    eff = pages_registry.get_effective_page_limits(pk, pages_file=pages_file)
+    stage = str(eff.get("ramp_stage") or "").strip().lower()
+    if stage in ("warmup", "growth"):
+        return True, f"{eff.get('ramp_label') or stage.title()} stage requires 1-tap human QA"
+    if aqs_score is not None and float(aqs_score) < 70.0:
+        return True, f"Account Quality Score ({float(aqs_score):.0f}/100) below 70 requires human QA"
+    return False, "Steady page eligible for Auto-Publish + 12% Spot Audit"
+
+
 def enqueue_scheduled_reel(
     filename: str,
     caption: str,
@@ -799,6 +826,11 @@ def enqueue_scheduled_reel(
     allow_duplicate: bool = False,
     pages_file: Path | None = None,
     now_ts: float | None = None,
+    auto_gate: bool = False,
+    require_qa: bool | None = None,
+    aqs_score: float | None = None,
+    hook_gene: str = "",
+    vision_qa_score: float | None = None,
 ) -> dict[str, Any]:
     pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
     pre = preflight_reel_for_publish(
@@ -822,11 +854,24 @@ def enqueue_scheduled_reel(
     file_sha = str(pre.get("file_sha256") or "")
     pg = pages_registry.get_page(pk, pages_file=pages_file)
     now_val = time.time() if now_ts is None else float(now_ts)
+
+    qa_needed = False
+    qa_gate_reason = ""
+    if require_qa is True:
+        qa_needed = True
+        qa_gate_reason = "Explicit human Pre-Publish QA gate requested"
+    elif require_qa is False:
+        qa_needed = False
+    elif auto_gate:
+        qa_needed, qa_gate_reason = should_require_pre_publish_qa(
+            pg["page_key"], aqs_score=aqs_score, pages_file=pages_file
+        )
+
     with _SCHED_LOCK:
         items = load_schedule(sched_file)
         if not allow_duplicate:
             for it in items:
-                if not isinstance(it, dict) or it.get("status") not in ("scheduled", "publishing", "unconfirmed_locked"):
+                if not isinstance(it, dict) or it.get("status") not in ("scheduled", "pending_qa", "publishing", "unconfirmed_locked"):
                     continue
                 it_pk = (
                     str(it.get("page_key") or "").strip().lower()
@@ -851,6 +896,20 @@ def enqueue_scheduled_reel(
         while item_id in existing_ids:
             seq += 1
             item_id = f"pub_{int(now_val)}_{seq}"
+
+        qa_packet: dict[str, Any] = {}
+        mp4 = block6_factory.resolve_safe_media_path(filename, "ready")
+        if qa_needed and mp4:
+            try:
+                qa_packet = block6_factory.build_reel_qa_packet(
+                    mp4,
+                    item_id=item_id,
+                    info=pre.get("media"),
+                    lufs=pre.get("lufs"),
+                )
+            except Exception:
+                qa_packet = {}
+
         rec = {
             "id": item_id,
             "filename": filename,
@@ -860,7 +919,7 @@ def enqueue_scheduled_reel(
             "caption": caption.strip(),
             "scheduled_ts": float(scheduled_ts),
             "scheduled_human": time.strftime("%m-%d %H:%M UTC", time.gmtime(float(scheduled_ts))),
-            "status": "scheduled",
+            "status": "pending_qa" if qa_needed else "scheduled",
             "created_at": now_val,
             "error": "",
             "last_error": "",
@@ -869,11 +928,96 @@ def enqueue_scheduled_reel(
             "next_retry_ts": 0.0,
             "file_sha256": file_sha,
             "error_stage": "",
+            "lufs": pre.get("lufs"),
+            "hook_gene": str(hook_gene or ""),
+            "vision_qa_score": vision_qa_score,
+            "qa_gate_reason": qa_gate_reason,
+            "qa_packet": qa_packet,
+            "approved_by": "",
+            "approved_at": 0.0,
         }
         items.append(rec)
-        items.sort(key=lambda x: (0 if x.get("status") == "scheduled" else 1, float(x.get("scheduled_ts") or 0)))
+        items.sort(key=lambda x: (0 if x.get("status") in ("pending_qa", "scheduled") else 1, float(x.get("scheduled_ts") or 0)))
         save_schedule(items, sched_file)
-    return {"ok": True, "item": rec}
+    return {"ok": True, "item": rec, "pending_qa": qa_needed}
+
+
+def approve_scheduled_reel(
+    item_id: str,
+    *,
+    approved_by: str = "qa_operator",
+    edited_caption: str | None = None,
+    sched_file: Path | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Human 1-tap approval: moves a `pending_qa` Reel to `scheduled` so the publisher daemon can ship it."""
+    now_val = time.time() if now_ts is None else float(now_ts)
+    with _SCHED_LOCK:
+        items = load_schedule(sched_file)
+        target = next((x for x in items if isinstance(x, dict) and x.get("id") == item_id), None)
+        if target is None:
+            return {"ok": False, "error": f"Schedule item '{item_id}' not found"}
+        if target.get("status") not in ("pending_qa", "scheduled"):
+            return {"ok": False, "error": f"Cannot approve item in status '{target.get('status')}'"}
+        if edited_caption is not None and str(edited_caption).strip():
+            new_cap = str(edited_caption).strip()
+            clean_name = Path(str(target.get("filename") or "")).name
+            is_pure_daily = "_dailylife" in clean_name.lower() and not _COMMERCIAL_MENTION_RE.search(new_cap)
+            cap_ok, cap_errs, _ = lint_reel_caption(new_cap, require_ad_disclosure=not is_pure_daily)
+            if not cap_ok:
+                return {"ok": False, "error": "Caption lint failed: " + "; ".join(cap_errs)}
+            target["caption"] = new_cap
+        target["status"] = "scheduled"
+        target["approved_by"] = str(approved_by or "qa_operator")[:60]
+        target["approved_at"] = now_val
+        target["error"] = ""
+        save_schedule(items, sched_file)
+        return {"ok": True, "item": dict(target)}
+
+
+def reject_scheduled_reel(
+    item_id: str,
+    *,
+    rejected_by: str = "qa_operator",
+    reason_code: str = "REEL_HOOK_OFFBRAND",
+    note: str = "",
+    demote_page: bool = True,
+    sched_file: Path | None = None,
+    pages_file: Path | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Human QA rejection: blocks the Reel from publishing and optionally demotes the page into strict `pending_qa`."""
+    now_val = time.time() if now_ts is None else float(now_ts)
+    pk_demoted = ""
+    with _SCHED_LOCK:
+        items = load_schedule(sched_file)
+        target = next((x for x in items if isinstance(x, dict) and x.get("id") == item_id), None)
+        if target is None:
+            return {"ok": False, "error": f"Schedule item '{item_id}' not found"}
+        target["status"] = "rejected"
+        target["rejected_by"] = str(rejected_by or "qa_operator")[:60]
+        target["rejected_at"] = now_val
+        target["reject_reason_code"] = str(reason_code or "REEL_HOOK_OFFBRAND")[:64]
+        target["reject_note"] = str(note or "")[:240]
+        target["error"] = f"QA Rejected ({target['reject_reason_code']}): {target['reject_note']}".strip(": ")
+        pk_demoted = str(target.get("page_key") or "").strip().lower()
+        save_schedule(items, sched_file)
+        out_item = dict(target)
+
+    if demote_page and pk_demoted:
+        try:
+            pages = pages_registry.load_pages(pages_file)
+            changed = False
+            for pg in pages:
+                if str(pg.get("page_key") or "").strip().lower() == pk_demoted:
+                    pg["require_pre_publish_qa"] = True
+                    pg["updated_at"] = now_val
+                    changed = True
+            if changed:
+                pages_registry.save_pages(pages, pages_file)
+        except Exception:
+            pass
+    return {"ok": True, "item": out_item, "page_demoted": bool(demote_page and pk_demoted)}
 
 
 def remove_scheduled_reel(item_id: str, *, sched_file: Path | None = None) -> dict[str, Any]:
@@ -1395,6 +1539,13 @@ def start_publish_job(
         return {"ok": False, "error": "mode must be 'draft_only' or 'publish_now'", "error_stage": "pre_publish"}
 
     pk = (page_key or pages_registry.infer_page_key_from_filename(filename)).strip().lower()
+    if pages_registry.is_page_block_paused(pk, "publish", pages_file=pages_file):
+        return {
+            "ok": False,
+            "page_frozen": True,
+            "error": f"Page '{pk}' publishing is frozen/paused by QA",
+            "error_stage": "pre_publish",
+        }
     pg = pages_registry.get_page(pk, pages_file=pages_file)
     target_aid = str(pg.get("asset_id") or "").strip() or DEFAULT_ASSET_ID
     target_page_id = str(pg.get("page_id") or "").strip()
@@ -1973,9 +2124,15 @@ def run_due_scheduled_reels(
             key=lambda it: max(_item_schedule_ts(it), float(it.get("next_retry_ts") or 0.0))
         )
         for cand in due_candidates:
+            cand_pk = (
+                str(cand.get("page_key") or "").strip().lower()
+                or pages_registry.infer_page_key_from_filename(str(cand.get("filename") or ""))
+            )
+            if pages_registry.is_page_block_paused(cand_pk, "publish", pages_file=pages_file):
+                continue
             rates = get_publish_rates(
                 db_path=db_path,
-                page_key=str(cand.get("page_key") or ""),
+                page_key=cand_pk,
                 asset_id=str(cand.get("asset_id") or ""),
                 pages_file=pages_file,
                 now_ts=now,

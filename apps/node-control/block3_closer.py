@@ -362,7 +362,54 @@ def is_us_sleep_window(now_ts: float | None = None) -> bool:
     dt = datetime.fromtimestamp(ts, tz=tz)
     return 1 <= dt.hour < 7
 
-_BRAVE_LOCK = threading.RLock()
+class _TrackedRLock:
+    """Re-entrant lock wrapper tracking acquisition timestamp for SRE stuck-lock detection."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._meta_lock = threading.Lock()
+        self._depth = 0
+        self._held_since = 0.0
+        self._owner_name = ""
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        ok = self._lock.acquire(blocking, timeout) if blocking and timeout >= 0 else self._lock.acquire(blocking)
+        if ok:
+            with self._meta_lock:
+                if self._depth == 0:
+                    self._held_since = time.time()
+                    self._owner_name = threading.current_thread().name
+                self._depth += 1
+        return ok
+
+    def release(self) -> None:
+        with self._meta_lock:
+            if self._depth > 0:
+                self._depth -= 1
+                if self._depth == 0:
+                    self._held_since = 0.0
+                    self._owner_name = ""
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire(True)
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.release()
+
+    def telemetry(self, now: float | None = None) -> dict[str, Any]:
+        ts = float(now if now is not None else time.time())
+        with self._meta_lock:
+            held = self._depth > 0
+            age = round(max(0.0, ts - self._held_since), 1) if held and self._held_since > 0 else 0.0
+            return {
+                "held": held,
+                "age_s": age,
+                "owner": self._owner_name if held else "",
+            }
+
+
+_BRAVE_LOCK = _TrackedRLock()
 _SWEEP_GUARD_LOCK = threading.Lock()
 
 
@@ -372,6 +419,11 @@ def is_brave_lock_held() -> bool:
         _BRAVE_LOCK.release()
         return False
     return True
+
+
+def get_brave_lock_telemetry(now: float | None = None) -> dict[str, Any]:
+    """Return lock-held status and hold age in seconds for hw_gates SRE telemetry."""
+    return _BRAVE_LOCK.telemetry(now=now)
 _DB_LOCK = threading.Lock()
 _DB_INIT_PATHS: set[str] = set()
 _AUTO_STATE: dict[str, Any] = {
@@ -841,7 +893,7 @@ def run_auto_closer_sweep(on_event: Any = None, *, force: bool = False, page: di
         return {"ok": True, "skipped": True, "reason": reason, "page_key": pk}
 
     if not force:
-        br_open, br_info = pipeline_guardrails.is_channel_open("direct_dm")
+        br_open, br_info = pipeline_guardrails.is_channel_open("direct_dm", page_key=pk)
         if br_open:
             msg = f"direct_dm circuit breaker open ({int(br_info.get('remaining_sec', 0))}s left): {br_info.get('last_reason', '')}"
             _AUTO_STATE["last_summary"] = f"Paused by circuit breaker: {msg[:120]}"
@@ -1060,7 +1112,7 @@ def _maybe_run_auto_nudge_slot(
     mc_fn = getattr(pages_registry, "is_manychat_managed", None)
     if callable(mc_fn) and mc_fn(pk):
         return {"ran": False, "sent": False, "reason": "manychat_managed"}
-    br_open, _ = pipeline_guardrails.is_channel_open("direct_dm_nudge")
+    br_open, _ = pipeline_guardrails.is_channel_open("direct_dm_nudge", page_key=pk)
     if br_open:
         return {"ran": False, "sent": False, "reason": "nudge_breaker_open"}
     n_rates = get_rate_stats("direct_dm_nudge")
@@ -3933,7 +3985,7 @@ def send_approved_dm(
                 _ledger_finalize_confirmed(
                     item_id, attempt_id, outbound_text=clean_text, steps=steps, total_ms=total_ms, db_path=db_path
                 )
-                pipeline_guardrails.record_channel_success("direct_dm")
+                pipeline_guardrails.record_channel_success("direct_dm", page_key=pk)
                 qa_rec = qa_screenshots.capture_qa_evidence(
                     channel="direct_dm",
                     page_key=pk,
@@ -3951,6 +4003,14 @@ def send_approved_dm(
                     extra={"like_restored": like_restored, "bubble_found": bubble_found, "latency_ms": total_ms},
                     db_path=db_path,
                 )
+                if engagement_ledger is not None and isinstance(qa_rec, dict) and qa_rec.get("capture_id"):
+                    engagement_ledger.attach_qa_proof(
+                        item_id,
+                        attempt_id,
+                        qa_capture_id=str(qa_rec.get("capture_id") or ""),
+                        qa_image_url=str(qa_rec.get("image_url") or ""),
+                        db_path=db_path,
+                    )
                 cache["active_draft"] = None
                 for ld in cache.get("leads") or []:
                     if _actor_names_match(ld.get("buyer", ""), locked_buyer):
@@ -3985,7 +4045,7 @@ def send_approved_dm(
                 page_key=pk,
                 snapshot=last_post_snap,
             )
-            qa_screenshots.capture_qa_evidence(
+            qa_fail = qa_screenshots.capture_qa_evidence(
                 channel="direct_dm",
                 page_key=pk,
                 asset_id=verified_aid,
@@ -4002,6 +4062,14 @@ def send_approved_dm(
                 captured_while_locked=True,
                 db_path=db_path,
             )
+            if engagement_ledger is not None and isinstance(qa_fail, dict) and qa_fail.get("capture_id"):
+                engagement_ledger.attach_qa_proof(
+                    item_id,
+                    attempt_id,
+                    qa_capture_id=str(qa_fail.get("capture_id") or ""),
+                    qa_image_url=str(qa_fail.get("image_url") or ""),
+                    db_path=db_path,
+                )
             cache["active_draft"] = None
             for ld in cache.get("leads") or []:
                 if _actor_names_match(ld.get("buyer", ""), locked_buyer):
@@ -4748,7 +4816,7 @@ def send_followup_nudge(
                 "reason": "ManyChat managed (auto-nudge yielded to prevent duplicates)",
             }
 
-        br_open, br_info = pipeline_guardrails.is_channel_open("direct_dm_nudge", now=now)
+        br_open, br_info = pipeline_guardrails.is_channel_open("direct_dm_nudge", page_key=pk, now=now)
         if br_open:
             rem = int(br_info.get("remaining_sec") or 0)
             return {
@@ -5086,7 +5154,7 @@ def send_followup_nudge(
                 _ledger_finalize_confirmed(
                     item_id, attempt_id, outbound_text=clean_text, steps=steps, total_ms=total_ms, db_path=db_path
                 )
-                pipeline_guardrails.record_channel_success("direct_dm_nudge", now=now)
+                pipeline_guardrails.record_channel_success("direct_dm_nudge", page_key=pk, now=now)
                 qa_rec = qa_screenshots.capture_qa_evidence(
                     channel="direct_dm_nudge",
                     page_key=pk,
@@ -5100,6 +5168,14 @@ def send_followup_nudge(
                     extra={"round": r_num, "latency_ms": total_ms},
                     db_path=db_path,
                 )
+                if engagement_ledger is not None and isinstance(qa_rec, dict) and qa_rec.get("capture_id"):
+                    engagement_ledger.attach_qa_proof(
+                        item_id,
+                        attempt_id,
+                        qa_capture_id=str(qa_rec.get("capture_id") or ""),
+                        qa_image_url=str(qa_rec.get("image_url") or ""),
+                        db_path=db_path,
+                    )
                 return {
                     "ok": True,
                     "sent": True,
@@ -5128,7 +5204,7 @@ def send_followup_nudge(
                 page_key=pk,
                 snapshot=last_post_snap,
             )
-            qa_screenshots.capture_qa_evidence(
+            qa_fail = qa_screenshots.capture_qa_evidence(
                 channel="direct_dm_nudge",
                 page_key=pk,
                 asset_id=verified_aid,
@@ -5142,6 +5218,14 @@ def send_followup_nudge(
                 captured_while_locked=True,
                 db_path=db_path,
             )
+            if engagement_ledger is not None and isinstance(qa_fail, dict) and qa_fail.get("capture_id"):
+                engagement_ledger.attach_qa_proof(
+                    item_id,
+                    attempt_id,
+                    qa_capture_id=str(qa_fail.get("capture_id") or ""),
+                    qa_image_url=str(qa_fail.get("image_url") or ""),
+                    db_path=db_path,
+                )
             return {
                 "ok": False,
                 "sent": False,

@@ -57,6 +57,7 @@ import block11_fleet
 import block12_chronicle
 import block13_profiles
 import block14_client_portal
+import block15_account_qa
 import buyer_memory
 import node_platform
 import pages_registry
@@ -210,6 +211,97 @@ def is_allowed_post_origin(origin: str | None, host_header: str | None = None) -
 def _hash_passphrase(passphrase: str, salt_hex: str) -> str:
     dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), bytes.fromhex(salt_hex), 120_000)
     return dk.hex()
+
+
+_HW_GATES_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_HW_GATES_LOCK = threading.Lock()
+
+
+def collect_hw_gates(*, force: bool = False) -> dict[str, Any]:
+    """Fast SRE hardware/OS canary snapshot for /api/v1/health and Block 15 Account QA."""
+    now = time.time()
+    with _HW_GATES_LOCK:
+        cached = _HW_GATES_CACHE.get("data")
+        if not force and isinstance(cached, dict) and (now - float(_HW_GATES_CACHE.get("ts") or 0.0)) < 10.0:
+            return dict(cached)
+
+    is_android = str(getattr(node_platform, "DEVICE_TYPE", "")).lower() == "android"
+    a11y_ok = True
+    a11y_latency_ms: float | None = None
+    if is_android:
+        t0 = time.monotonic()
+        a11y_ok = tcp_open("127.0.0.1", 19827, 0.8)
+        a11y_latency_ms = round((time.monotonic() - t0) * 1000, 1)
+    else:
+        a11y_ok = tcp_open("127.0.0.1", 19827, 0.3)
+
+    batt = read_battery() or {}
+    temp_c = batt.get("temperature_c")
+    batt_pct = batt.get("percentage")
+    batt_status = str(batt.get("status") or "").lower()
+    plugged = batt_status in ("charging", "full") or str(batt.get("plugged") or "").lower() not in ("", "unplugged", "none")
+
+    free_gb: float | None = None
+    try:
+        du = shutil.disk_usage(str(APP_DIR))
+        free_gb = round(du.free / (1024.0 ** 3), 2)
+    except Exception:
+        pass
+
+    lock_fn = getattr(block3_closer, "get_brave_lock_telemetry", None)
+    lock_info = lock_fn(now=now) if callable(lock_fn) else {"held": False, "age_s": 0.0, "owner": ""}
+    safety_st = block10_safety.load_safety_state()
+    emergency_halted = bool(safety_st.get("emergency_halted"))
+
+    degraded_reasons: list[str] = []
+    if is_android and not a11y_ok:
+        degraded_reasons.append(
+            "A11Y_DROPPED: Accessibility bridge :19827 unreachable -> Settings -> Accessibility -> Phone Station v2 -> ON"
+        )
+    if temp_c is not None:
+        try:
+            if float(temp_c) >= 41.0:
+                degraded_reasons.append(
+                    f"THERMAL_WARN: Battery temperature {float(temp_c):.1f}C (>=41C) -> pause charging / improve airflow"
+                )
+        except Exception:
+            pass
+    if is_android and batt_pct is not None and not plugged:
+        try:
+            if int(batt_pct) <= 25:
+                degraded_reasons.append(
+                    f"LOW_BATTERY: {int(batt_pct)}% unplugged -> connect power cable"
+                )
+        except Exception:
+            pass
+    if free_gb is not None and free_gb < 2.0 and is_android:
+        degraded_reasons.append(
+            f"LOW_DISK: Only {free_gb:.1f} GB free -> prune archived Reels in Block 6"
+        )
+    if float(lock_info.get("age_s") or 0.0) > 45.0:
+        degraded_reasons.append(
+            f"BRAVE_LOCK_STUCK: UI lock held {lock_info['age_s']}s by {lock_info.get('owner') or 'worker'}"
+        )
+    if emergency_halted:
+        degraded_reasons.append("EMERGENCY_HALTED: Global Kill-Switch is active in Block 10")
+
+    data = {
+        "a11y_ok": a11y_ok,
+        "a11y_latency_ms": a11y_latency_ms,
+        "temp_c": temp_c,
+        "battery_pct": batt_pct,
+        "plugged": plugged,
+        "free_gb": free_gb,
+        "brave_lock_held": bool(lock_info.get("held")),
+        "brave_lock_age_s": float(lock_info.get("age_s") or 0.0),
+        "emergency_halted": emergency_halted,
+        "degraded_reasons": degraded_reasons,
+        "checked_at": round(now, 3),
+    }
+    with _HW_GATES_LOCK:
+        _HW_GATES_CACHE["ts"] = now
+        _HW_GATES_CACHE["data"] = data
+    return dict(data)
 
 
 def invalidate_runtime_cache() -> None:
@@ -2068,6 +2160,9 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path in ("/client", "/client/") or re.fullmatch(r"/client/[a-z0-9_-]{2,40}/?", path):
             self._send_file(STATIC_DIR / "client" / "index.html")
             return
+        if path in ("/qa", "/qa/") or re.fullmatch(r"/qa/[a-z0-9_-]{2,40}/?", path):
+            self._send_file(STATIC_DIR / "qa" / "index.html")
+            return
         if path == "/favicon.ico":
             svg = (
                 b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -2098,15 +2193,18 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
         if path == "/api/v1/health":
+            hw = collect_hw_gates()
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "ok": True,
+                    "status": "degraded" if hw.get("degraded_reasons") else "ok",
                     "service": "station-node-control",
                     "version": APP_VERSION,
                     "device_type": node_platform.DEVICE_TYPE,
                     "os_label": node_platform.os_summary(),
-                    "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+                    "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+                    "hw_gates": hw,
                 },
             )
             return
@@ -2287,8 +2385,72 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 qa_screenshots.list_qa_evidence(limit=lim, channel=ch, page_key=pk, outcome=out_f, actor_query=act),
             )
             return
-        if path.startswith("/api/v1/qa/evidence/"):
+        if path == "/api/v1/qa/dashboard":
             if not self._require_auth():
+                return
+            inc_peers = _query_param(query, "peers", "1").lower() not in ("0", "false", "no")
+            ws_slug = _query_param(query, "slug", "rootation") or "rootation"
+            self._send_json(
+                HTTPStatus.OK,
+                block15_account_qa.collect_fleet_qa_dashboard(
+                    hw_gates=collect_hw_gates(),
+                    include_peers=inc_peers,
+                    workspace_slug=ws_slug,
+                ),
+            )
+            return
+        if path == "/api/v1/qa/peer-snapshot":
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not (peer_ok or self._is_authenticated()):
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "QA peer or operator auth required"})
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                block15_account_qa.collect_local_qa_snapshot(hw_gates=collect_hw_gates()),
+            )
+            return
+        if path == "/api/v1/qa/peer-media":
+            if not self._require_auth():
+                return
+            ep = _query_param(query, "endpoint", "")
+            mp = _query_param(query, "path", "")
+            fetched = block15_account_qa.fetch_peer_media_bytes(ep, mp)
+            if not fetched:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            raw_bytes, ctype = fetched
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.send_header("Cache-Control", "private, max-age=1800")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw_bytes)
+            return
+        if path.startswith("/api/v1/qa/packet/"):
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not (peer_ok or self._is_authenticated()):
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Sign in required"})
+                return
+            fname = path.split("/api/v1/qa/packet/", 1)[1]
+            asset_path = block6_factory.resolve_qa_packet_asset(fname)
+            if not asset_path:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            raw = asset_path.read_bytes()
+            ctype = "audio/mpeg" if asset_path.suffix.lower() == ".mp3" else "image/jpeg"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if path.startswith("/api/v1/qa/evidence/"):
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not (peer_ok or self._is_authenticated()):
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Sign in required"})
                 return
             fname = path.split("/api/v1/qa/evidence/", 1)[1]
             img_path = qa_screenshots.resolve_qa_image_path(fname)
@@ -2717,6 +2879,18 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             return
 
+        if path == "/api/v1/qa/peer-action":
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not (peer_ok or self._is_authenticated()):
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "QA peer or operator auth required"})
+                return
+            act = str(body.get("action") or "").strip().lower()
+            res = block15_account_qa.execute_local_qa_action(act, body)
+            if res.get("ok"):
+                append_event("ok", f"QA peer action '{act}' executed for page='{body.get('page_key', '')}'")
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+
         if not self._require_auth():
             return
         if path != "/api/v1/translate":
@@ -2766,8 +2940,9 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/guardrails/reset-breaker":
             ch = str(body.get("channel") or "all").strip().lower()
-            st = pipeline_guardrails.reset_channel_breaker(ch)
-            append_event("ok", f"Circuit breaker reset for channel='{ch}'")
+            pk = str(body.get("page_key") or "").strip().lower()
+            st = pipeline_guardrails.reset_channel_breaker(ch, page_key=pk)
+            append_event("ok", f"Circuit breaker reset for page='{pk or 'all'}' channel='{ch}'")
             self._send_json(HTTPStatus.OK, {"ok": True, "breakers": st})
             return
         if path == "/api/v1/block2/test-prompt":
@@ -2978,6 +3153,13 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             rep = qa_screenshots.run_visual_qa_audit(capture_live=capture_live)
             self._send_json(HTTPStatus.OK, {"ok": bool(rep.get("ok")), "audit": rep})
             return
+        if path == "/api/v1/qa/action":
+            act = str(body.get("action") or "").strip().lower()
+            res = block15_account_qa.dispatch_qa_action(act, body)
+            if res.get("ok"):
+                append_event("ok", f"QA Cockpit action '{act}' on page='{body.get('page_key', '')}'")
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
         if path == "/api/v1/block3/auto-sweep":
             pk = str(body.get("page_key") or "").strip()
             if block3_closer.get_auto_status()["running_sweep"]:
@@ -3119,12 +3301,16 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             pk = str(body.get("page_key") or "").strip().lower()
             blk = str(body.get("block") or "").strip().lower()
             paused = bool(body.get("paused", True))
-            if not pk or blk not in ("dm", "comments", "both"):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "page_key and block ('dm'|'comments'|'both') are required"})
+            reason = str(body.get("reason") or "")
+            if not pk or blk not in ("dm", "comments", "both", "publish", "autopilot", "all"):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "page_key and block ('dm'|'comments'|'both'|'publish'|'autopilot'|'all') are required"},
+                )
                 return
             fn = getattr(pages_registry, "set_page_block_pause", None)
             if callable(fn):
-                res = fn(pk, blk, paused)
+                res = fn(pk, blk, paused, reason=reason)
             else:
                 pages = pages_registry.load_pages()
                 updated = None

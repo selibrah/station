@@ -335,7 +335,10 @@ def init_ledger_db(db_path: Path | None = None) -> sqlite3.Connection:
                     first_seen_ts REAL NOT NULL,
                     last_attempt_ts REAL NOT NULL DEFAULT 0,
                     replied_ts REAL NOT NULL DEFAULT 0,
-                    updated_ts REAL NOT NULL
+                    updated_ts REAL NOT NULL,
+                    qa_capture_id TEXT NOT NULL DEFAULT '',
+                    qa_image_url TEXT NOT NULL DEFAULT '',
+                    qa_flags_json TEXT NOT NULL DEFAULT '{}'
                 );
                 CREATE INDEX IF NOT EXISTS idx_engagement_items_actor
                     ON engagement_items(asset_id, channel, actor_norm, post_key);
@@ -359,7 +362,8 @@ def init_ledger_db(db_path: Path | None = None) -> sqlite3.Connection:
                     error_code TEXT NOT NULL DEFAULT '',
                     total_ms REAL NOT NULL DEFAULT 0,
                     steps_json TEXT NOT NULL DEFAULT '[]',
-                    created_at REAL NOT NULL
+                    created_at REAL NOT NULL,
+                    qa_capture_id TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_engagement_attempts_page
                     ON engagement_attempts(page_key, channel, created_at DESC);
@@ -394,9 +398,86 @@ def init_ledger_db(db_path: Path | None = None) -> sqlite3.Connection:
                     "INSERT OR REPLACE INTO ledger_meta(key, value) VALUES ('brave_sends_seeded', ?)",
                     (str(time.time()),),
                 )
+            _ensure_qa_proof_columns(conn)
             conn.commit()
             _INIT_PATHS.add(resolved)
     return conn
+
+
+def _ensure_qa_proof_columns(conn: sqlite3.Connection) -> None:
+    """Idempotently migrate existing SQLite ledgers to store QA screenshot proof IDs & flags."""
+    try:
+        item_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(engagement_items)").fetchall()}
+        if "qa_capture_id" not in item_cols:
+            conn.execute("ALTER TABLE engagement_items ADD COLUMN qa_capture_id TEXT NOT NULL DEFAULT ''")
+        if "qa_image_url" not in item_cols:
+            conn.execute("ALTER TABLE engagement_items ADD COLUMN qa_image_url TEXT NOT NULL DEFAULT ''")
+        if "qa_flags_json" not in item_cols:
+            conn.execute("ALTER TABLE engagement_items ADD COLUMN qa_flags_json TEXT NOT NULL DEFAULT '{}'")
+        att_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(engagement_attempts)").fetchall()}
+        if "qa_capture_id" not in att_cols:
+            conn.execute("ALTER TABLE engagement_attempts ADD COLUMN qa_capture_id TEXT NOT NULL DEFAULT ''")
+    except Exception:
+        pass
+
+
+def attach_qa_proof(
+    item_id: int | None,
+    attempt_id: str = "",
+    *,
+    qa_capture_id: str = "",
+    qa_image_url: str = "",
+    qa_flags: dict[str, Any] | None = None,
+    db_path: Path | None = None,
+) -> bool:
+    """Persist screenshot capture_id, image_url, and structured QA flags onto ledger item & attempt."""
+    if not item_id and not attempt_id:
+        return False
+    cid = str(qa_capture_id or "").strip()[:120]
+    iurl = str(qa_image_url or "").strip()[:240]
+    flags_str = ""
+    if isinstance(qa_flags, dict):
+        try:
+            flags_str = json.dumps(qa_flags, ensure_ascii=False)
+        except Exception:
+            flags_str = "{}"
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                if item_id:
+                    if flags_str:
+                        conn.execute(
+                            """
+                            UPDATE engagement_items
+                            SET qa_capture_id = CASE WHEN ? != '' THEN ? ELSE qa_capture_id END,
+                                qa_image_url = CASE WHEN ? != '' THEN ? ELSE qa_image_url END,
+                                qa_flags_json = ?,
+                                updated_ts = ?
+                            WHERE id = ?
+                            """,
+                            (cid, cid, iurl, iurl, flags_str, time.time(), int(item_id)),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE engagement_items
+                            SET qa_capture_id = CASE WHEN ? != '' THEN ? ELSE qa_capture_id END,
+                                qa_image_url = CASE WHEN ? != '' THEN ? ELSE qa_image_url END
+                            WHERE id = ?
+                            """,
+                            (cid, cid, iurl, iurl, int(item_id)),
+                        )
+                if attempt_id and cid:
+                    conn.execute(
+                        "UPDATE engagement_attempts SET qa_capture_id = ? WHERE attempt_id = ?",
+                        (cid, str(attempt_id)),
+                    )
+            return True
+        except Exception:
+            return False
+        finally:
+            conn.close()
 
 
 def _prune_attempts_conn(
