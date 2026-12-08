@@ -567,15 +567,17 @@ def translate_text_local(
 
     if lang == "en":
         prompt = (
-            "Translate the following Spanish text into clear, natural English. "
-            "Output ONLY the English translation, with zero commentary or quotes:\n\n"
+            "Translate the following Spanish message into natural, concise English. "
+            "Rules: Output ONLY the translated English sentence(s) as plain text. "
+            "NO headings, NO explanations, NO bullet points, NO XML/HTML tags, NO quotes:\n\n"
             + clean_text
         )
     else:
         prompt = (
-            "Translate the following Spanish text into clear, natural Moroccan Darija "
+            "Translate the following Spanish message into natural, everyday Moroccan Darija "
             "(الدارجة المغربية in Arabic script). Keep brand names (Rootation, Amazon, Costco, Walmart) "
-            "and URLs intact. Output ONLY the Darija translation, with zero commentary or quotes:\n\n"
+            "and URLs intact. Rules: Output ONLY the translated Darija sentence(s) as plain text. "
+            "NO English commentary, NO transliteration, NO bullet points, NO XML/HTML tags, NO quotes:\n\n"
             + clean_text
         )
 
@@ -583,7 +585,7 @@ def translate_text_local(
         "POST",
         f"{POCKET_AI_URL}/generate",
         {"prompt": prompt, "max_tokens": 512},
-        timeout=20.0,
+        timeout=35.0,
     )
     if not ok or not isinstance(data, dict) or data.get("ok") is False:
         err_detail = data.get("error") if isinstance(data, dict) else str(data)
@@ -591,14 +593,21 @@ def translate_text_local(
         if code == 0 or any(tok in err_low for tok in ("refused", "offline", "timed out", "urlopen", "unreachable")):
             return {
                 "ok": False,
-                "error": "Pocket AI is offline on the phone — start Pocket AI in Block 2 or type a manual reply.",
+                "error": "Pocket AI timed out or is offline on the phone — tap again in a second or check Block 2.",
             }
         return {
             "ok": False,
-            "error": f"Pocket AI could not translate right now (HTTP {code}): {str(err_detail or 'error')[:120]}. You can still type a manual reply.",
+            "error": f"Pocket AI could not translate right now (HTTP {code}): {str(err_detail or 'error')[:120]}.",
         }
 
     out_text = str(data.get("text") or "").strip()
+    # Strip Gemini Web rich-card XML widgets if ever emitted (e.g. <Elicitations>, <TextBox>, <Section>)
+    out_text = re.sub(r"<Elicitations\b[\s\S]*?</Elicitations>", "", out_text, flags=re.IGNORECASE).strip()
+    tb_match = re.search(r'<TextBox\b[^>]*\btext="([^"]+)"[^>]*/>', out_text, flags=re.IGNORECASE)
+    if tb_match and "<Section" in out_text:
+        out_text = tb_match.group(1).strip()
+    else:
+        out_text = re.sub(r"</?(?:Section|TextBox|Elicitation|Card)\b[^>]*>", "", out_text, flags=re.IGNORECASE).strip()
     if len(out_text) >= 2 and out_text[0] == out_text[-1] and out_text[0] in ('"', "'") and out_text[1:-1].count(out_text[0]) == 0:
         out_text = out_text[1:-1].strip()
     if not out_text:
