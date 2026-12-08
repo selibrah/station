@@ -1789,70 +1789,93 @@ def draft_comment_and_c2dm_fallback(
     link = (dm_link or _cur_dm_link() or BIO_LINK).strip()
     fn = block3_closer._first_name(author)
     hi = f"Hola {fn}" if fn else "Hola"
+    hi_ex = f"¡Hola {fn}!" if fn else "¡Hola!"
+    gusto_ex = f"¡Con gusto {fn}!" if fn else "¡Con gusto!"
+    qt_ex = f"¡Qué tal {fn}!" if fn else "¡Qué tal!"
+    sal_ex = f"¡Saludos {fn}!" if fn else "¡Saludos!"
+    qgusto_ex = f"¡Qué gusto {fn}!" if fn else "¡Qué gusto!"
     is_latam = bool(block3_closer.detect_non_us_latam(comment_text))
+    city_known = bool(buyer_memory.extract_city_state(comment_text))
+    city_q = "¿Ya habías probado berberina antes?" if city_known else "¿De qué ciudad de EE. UU. me escribes?"
 
     public_variants: dict[str, list[str]] = {
         "sofia": [
-            "¡Hola! Se piden en Amazon EE. UU. (60 gomitas sin azúcar). Te mandé los detalles por Messenger.",
-            "¡Con gusto! Solo se venden en Amazon EE. UU. (sin azúcar). Ya te mandé los detalles por Messenger.",
-            "¡Hola! Son gomitas sin azúcar disponibles en Amazon EE. UU. Te mandé los detalles por Messenger.",
+            f"{hi_ex} Se piden en Amazon EE. UU. (60 gomitas sin azúcar). Te mandé los detalles por Messenger.",
+            f"{gusto_ex} Solo se venden en Amazon EE. UU. (60 gomitas sin azúcar). Ya te escribí por Messenger.",
+            f"{hi_ex} Son gomitas sin azúcar disponibles en Amazon EE. UU. Te dejé los detalles por Messenger.",
         ],
         "carlos": [
-            "¡Qué tal! Están disponibles en Amazon EE. UU. (60 gomitas sin azúcar). Te mandé los detalles por Messenger.",
-            "¡Con gusto! Se consiguen directo en Amazon EE. UU. (sin azúcar). Te mandé los detalles por Messenger.",
-            "¡Saludos! Son 60 gomitas sin azúcar solo en Amazon EE. UU. Ya te mandé los detalles por Messenger.",
+            f"{qt_ex} Están disponibles en Amazon EE. UU. (60 gomitas sin azúcar). Te escribí por Messenger.",
+            f"{gusto_ex} Se consiguen directo en Amazon EE. UU. (60 gomitas sin azúcar). Te mandé Messenger.",
+            f"{sal_ex} Son 60 gomitas sin azúcar solo en Amazon EE. UU. Ya te mandé la info por Messenger.",
         ],
         "lupita": [
-            "¡Hola, corazón! Están en Amazon EE. UU. (60 gomitas sin azúcar). Te mandé los detalles por Messenger.",
-            "¡Con mucho cariño! Solo se venden en Amazon EE. UU. (sin azúcar). Te mandé los detalles por Messenger.",
-            "¡Hola! Son 60 gomitas sin azúcar en Amazon EE. UU. Con gusto te mandé los detalles por Messenger.",
+            f"{hi_ex} Con gusto te cuento: están en Amazon EE. UU. (60 gomitas sin azúcar). Mira tu Messenger.",
+            f"{qgusto_ex} Solo se venden en Amazon EE. UU. (60 gomitas sin azúcar). Te mandé info por Messenger.",
+            f"{hi_ex} Son 60 gomitas sin azúcar en Amazon EE. UU. Ya te dejé los detalles por Messenger.",
         ],
     }
 
     if is_latam:
         c2dm_variants: dict[str, list[str]] = {
             "sofia": [
-                f"{hi}, gracias por tu comentario. Por ahora las 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida) solo se venden en Amazon EE. UU.; si tienes familia allá, con gusto te ayudamos.",
-                f"{hi}, qué alegría saludarte. Ahorita nuestras 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con la comida principal) solo están en Amazon EE. UU.; si alguien allá puede pedirlas, avísanos.",
-                f"{hi}, gracias por escribirnos. Por el momento este suplemento (60 gomitas sin azúcar de berberina con canela de Ceilán, 2 con la comida) solo sale por Amazon EE. UU.; si tienes familia allá, con gusto.",
+                f"{hi}, por ahora las Rootation Berberine Gummies solo se venden en Amazon EE. UU.; si tienes familia allá, con gusto te ayudo.",
+                f"{hi}, gracias por comentar. Ahorita solo están en Amazon dentro de EE. UU.; si tienes familia allá, con gusto te paso el link.",
+                f"{hi}, de momento este suplemento solo se vende en Amazon EE. UU. (sin envíos fuera); si tienes familia allá, con gusto te ayudo.",
             ],
             "carlos": [
-                f"{hi}, gracias por preguntar. Ahorita las 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida) solo están disponibles en Amazon EE. UU.; si tienes familia allá, con gusto.",
-                f"{hi}, te cuento claro: el frasco de 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con tu comida principal) solo se vende en Amazon EE. UU.; si tienes familia allá, te orientamos.",
-                f"{hi}, saludos. Por ahora nuestras 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida) se consiguen únicamente en Amazon EE. UU.; si tienes alguien allá, nos dices.",
+                f"{hi}, ahorita las Rootation Berberine Gummies solo salen en Amazon EE. UU.; si tienes familia allá, con gusto te paso el enlace.",
+                f"{hi}, gracias por preguntar. Por ahora solo están en Amazon EE. UU.; si alguien allá te apoya, con gusto te comparto el enlace.",
+                f"{hi}, te cuento claro: por ahora solo se venden en Amazon EE. UU. Si tienes familia allá, con gusto te paso el link directo.",
             ],
             "lupita": [
-                f"{hi}, corazón, gracias por escribirnos. Por ahora estas 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida) solo se consiguen en Amazon EE. UU.; si tienes familia allá, avísanos.",
-                f"{hi}, gracias por tu mensaje. Ahorita el frasco de 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con la comida principal) solo se vende en Amazon EE. UU.; si alguien allá te apoya, con gusto.",
-                f"{hi}, qué gusto saludarte. Por el momento las 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida) están solo en Amazon EE. UU.; si tienes familia allá, aquí seguimos.",
+                f"{hi}, corazón, ahorita estas gomitas solo se venden en Amazon EE. UU.; si tienes familia allá, con gusto te paso el enlace.",
+                f"{hi}, gracias por tu comentario. Por ahora solo están en Amazon EE. UU.; si tienes familia allá, con gusto te ayudo a pedirlas.",
+                f"{hi}, un abrazo. De momento Rootation Berberine Gummies solo está en Amazon EE. UU.; si tienes familia allá, aquí sigo.",
             ],
         }
     else:
         c2dm_variants = {
             "sofia": [
-                f"{hi}, qué alegría saludarte. Son 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con tu comida principal), solo en Amazon EE. UU.: {link}",
-                f"{hi}, te cuento con gusto: el frasco trae 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con la comida fuerte) en Amazon EE. UU.: {link}",
-                f"{hi}, gracias por escribirnos. Se piden únicamente en Amazon EE. UU.: 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con tu comida principal): {link}",
+                f"{hi}, salen ~$32-$40 por 60 gomitas sin azúcar (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
+                f"{hi}, el frasco de 60 gomitas sin azúcar (1 mes) cuesta ~$32-$40 solo en Amazon EE. UU. (Rootation Berberine Gummies). {city_q} {link}",
+                f"{hi}, son 60 gomitas sin azúcar con canela (1 mes) en ~$32-$40, solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
             ],
             "carlos": [
-                f"{hi}, directo al dato: frasco de 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con la comida principal), solo en Amazon EE. UU.: {link}",
-                f"{hi}, gracias por preguntar. Son 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con tu comida fuerte) disponibles en Amazon EE. UU.: {link}",
-                f"{hi}, te paso la info clara: 60 gomitas sin azúcar de berberina con canela de Ceilán, 2 al día con tu comida principal, únicamente en Amazon EE. UU.: {link}",
+                f"{hi}, el frasco de 60 gomitas sin azúcar (1 mes) sale en ~$32-$40 solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
+                f"{hi}, te paso el dato: ~$32-$40 por 60 gomitas sin azúcar (1 mes), solo en Amazon EE. UU. (Rootation Berberine Gummies). {city_q} {link}",
+                f"{hi}, salen ~$32-$40 las 60 gomitas sin azúcar con canela (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
             ],
             "lupita": [
-                f"{hi}, corazón, qué gusto saludarte. Son 60 gomitas sin azúcar de berberina con canela de Ceilán (2 al día con tu comida principal), solo en Amazon EE. UU.: {link}",
-                f"{hi}, te explico con cariño: trae 60 gomitas sin azúcar de berberina y canela de Ceilán (2 diarias con la comida fuerte), disponibles en Amazon EE. UU.: {link}",
-                f"{hi}, gracias por tu mensaje. El frasco trae 60 gomitas sin azúcar de berberina con canela de Ceilán, 2 al día con tu comida principal, en Amazon EE. UU.: {link}",
+                f"{hi}, corazón, salen ~$32-$40 por 60 gomitas sin azúcar (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
+                f"{hi}, el frasco trae 60 gomitas sin azúcar (1 mes) y sale en ~$32-$40 solo en Amazon EE. UU. (Rootation Berberine Gummies). {city_q} {link}",
+                f"{hi}, con gusto: ~$32-$40 por 60 gomitas sin azúcar con canela (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
             ],
         }
 
     idx = sum(ord(ch) for ch in f"{author}:{comment_text}:{pk}") % 3
-    pub_reply = _fit_public_comment(public_variants[pk][idx], max_chars=120)
+    pub_reply = _fit_public_comment(
+        block3_closer._strip_gendered_vocatives(public_variants[pk][idx]),
+        max_chars=120,
+    )
     raw_c2dm = c2dm_variants[pk][idx]
+    _, max_chars = block3_closer.classify_dm_copy_budget(comment_text, is_latam=is_latam, prior_outbound_count=0)
     if is_latam:
-        c2dm_reply = block3_closer.fit_reply_within_limit(raw_c2dm, "", max_chars=320)
+        c2dm_reply = block3_closer.enforce_concise_closer_copy(
+            raw_c2dm,
+            "",
+            max_chars=max_chars,
+            strip_unasked_phone=True,
+            gender_neutral=True,
+        )
     else:
-        c2dm_reply = _recover_c2dm_reply(raw_c2dm, link, max_chars=320)
+        c2dm_reply = _recover_c2dm_reply(
+            raw_c2dm,
+            link,
+            max_chars=max_chars,
+            buyer_text=comment_text,
+            is_latam=False,
+        )
     return pub_reply, c2dm_reply
 
 
@@ -1889,9 +1912,16 @@ def _fit_public_comment(text: str, max_chars: int = 160) -> str:
     return trimmed.rstrip(" ,;:-") + "!"
 
 
-def _recover_c2dm_reply(text: str, dm_link: str, max_chars: int = 410) -> str:
+def _recover_c2dm_reply(
+    text: str,
+    dm_link: str,
+    max_chars: int = block3_closer.DM_TURN1_MAX_CHARS,
+    *,
+    buyer_text: str = "",
+    is_latam: bool = False,
+) -> str:
     clean = re.sub(r"\s+", " ", (text or "").strip())
-    url = (dm_link or "").strip()
+    url = "" if is_latam else (dm_link or "").strip()
     if url:
         # Strip any wrong shortlinks from other pages before fitting exact dm_link
         url_slug = url.lower().split("://", 1)[-1].rstrip("/")
@@ -1901,7 +1931,14 @@ def _recover_c2dm_reply(text: str, dm_link: str, max_chars: int = 410) -> str:
             clean,
             flags=re.I,
         ).strip()
-    return block3_closer.fit_reply_within_limit(clean, url, max_chars=max_chars)
+    ask_phone = bool(block3_closer._PHONE_QUESTION_RE.search(block3_closer._fold_text(buyer_text)))
+    return block3_closer.enforce_concise_closer_copy(
+        clean,
+        url,
+        max_chars=max_chars,
+        strip_unasked_phone=not ask_phone,
+        gender_neutral=True,
+    )
 
 
 def draft_comment_and_c2dm(
@@ -1920,7 +1957,11 @@ def draft_comment_and_c2dm(
     with _PageContext(page_key=page_key):
         pk = _cur_page_key()
         dm_link = _cur_dm_link()
-        persona_cue = {"sofia": "Amiga", "carlos": "Compa", "lupita": "Mija/Hijo"}.get(pk, "Amiga")
+        persona_cue = {
+            "sofia": "Warm, empathetic US Hispanic friend (100% gender-neutral, NEVER use amiga/amigo)",
+            "carlos": "Direct, down-to-earth US Hispanic buddy (100% gender-neutral, NEVER use compa/amigo)",
+            "lupita": "Warm, cheerful US Hispanic abuelita (100% gender-neutral, NEVER use mija/mijo/hijo)",
+        }.get(pk, "Warm, friendly US Hispanic voice (100% gender-neutral)")
         prof = buyer_memory.ingest_buyer_touchpoint(
             author,
             inbound_messages=[comment_text],
@@ -1929,6 +1970,13 @@ def draft_comment_and_c2dm(
         )
         mem_block = buyer_memory.format_memory_and_persona_for_prompt(author, db_path=db_path)
         is_non_us = bool(block3_closer.detect_non_us_latam(comment_text))
+        _, c2dm_max_chars = block3_closer.classify_dm_copy_budget(
+            comment_text,
+            is_latam=is_non_us,
+            prior_outbound_count=0,
+        )
+        ask_phone = bool(block3_closer._PHONE_QUESTION_RE.search(block3_closer._fold_text(comment_text)))
+        city_known = bool(buyer_memory.extract_city_state(comment_text))
 
         draft_source = "pocket_ai"
         fallback_reason = ""
@@ -1941,14 +1989,16 @@ def draft_comment_and_c2dm(
             fallback_reason = "non_us_latam"
             pub_text, dm_text = draft_comment_and_c2dm_fallback(author, comment_text, pk, dm_link)
         else:
+            city_rule = "" if city_known else " Ask '¿De qué ciudad de EE. UU. me escribes?' if city is unknown."
+            phone_rule = " Clarify no phone sales." if ask_phone else " Do NOT mention 'sin venta por teléfono'."
             dual_prompt = (
-                f"You are {_cur_page()} ({_cur_voice()}; natural greeting cue '{persona_cue}').\n"
+                f"You are {_cur_page()} ({persona_cue}).\n"
                 f"{mem_block}\n"
                 f"Commenter: {author}\n"
                 f"Their Facebook Reel comment: \"{comment_text}\"\n\n"
                 "Generate TWO coordinated Spanish replies in this EXACT two-line plain-text format (NO markdown):\n"
-                "PUBLIC: <ONE warm short sentence <= 115 chars replying publicly on the Reel. ZERO URLs, ZERO links, ZERO domains, ZERO 'comenta precio/link'! Answer briefly (2 sugar-free berberine + Ceylon cinnamon gummies with dinner, Amazon EE. UU.) and invite them to check Messenger or bio link.>\n"
-                f"C2DM: <2-3 warm friendly US Spanish sentences <= 320 chars for private Messenger in your '{persona_cue}' voice. Mention daily sugar-free berberine + Ceylon cinnamon wellness supplement (2 gummies with dinner), sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, English listing 'Rootation Berberine Gummies', no phone sales). Include raw URL cleanly (no Markdown): {dm_link}>\n\n"
+                "PUBLIC: <ONE warm short sentence <= 125 chars replying publicly on the Reel. ZERO URLs, ZERO links, ZERO domains, ZERO 'comenta precio/link', ZERO gendered words ('amiga','amigo','compa','mija','hijo'). Mention 60 sugar-free gummies on Amazon EE. UU. and invite them to check Messenger.>\n"
+                f"C2DM: <2 crisp US Spanish sentences 185-230 chars MAX for Messenger (ZERO filler openers, ZERO nested parentheses, ZERO gendered words 'amiga'/'amigo'/'compa'/'mija'/'hijo'). Include: ~$32-$40 for 60 sugar-free gummies (1 month), sold ONLY on Amazon EE. UU. as 'Rootation Berberine Gummies'.{city_rule}{phone_rule} Include raw URL cleanly (no Markdown): {dm_link}>\n\n"
                 "STRICT SAFETY RULES FOR BOTH: NEVER use medical words (medicina, medicamento, cura, curan, sana, diabetes, prediabetes, diabético, diabética, insulina, metformina, ozempic, enfermedad, presión arterial, hipertensión, colesterol, glucosa, azúcar en la sangre, remedio, adelgazar). Output ONLY the PUBLIC: and C2DM: lines."
             )
 
@@ -1956,7 +2006,7 @@ def draft_comment_and_c2dm(
                 ok, code, ms, data = _http_json(
                     "POST",
                     f"{POCKET_AI_URL}/generate",
-                    {"prompt": dual_prompt, "max_tokens": 340},
+                    {"prompt": dual_prompt, "max_tokens": 260},
                     timeout=32.0,
                 )
                 ai_latency_ms = int((data.get("latency_ms") if isinstance(data, dict) else 0) or ms)
@@ -1967,8 +2017,21 @@ def draft_comment_and_c2dm(
                     if not pub_cand or not dm_cand:
                         fallback_reason = "Pocket AI did not return both PUBLIC: and C2DM: lines"
                     else:
-                        pub_cand = _fit_public_comment(pub_cand, max_chars=160)
-                        dm_cand = _recover_c2dm_reply(dm_cand, dm_link, max_chars=410)
+                        pub_cand = block3_closer.enforce_concise_closer_copy(
+                            pub_cand,
+                            "",
+                            max_chars=140,
+                            strip_unasked_phone=True,
+                            gender_neutral=True,
+                        )
+                        pub_cand = _fit_public_comment(pub_cand, max_chars=140)
+                        dm_cand = _recover_c2dm_reply(
+                            dm_cand,
+                            dm_link,
+                            max_chars=c2dm_max_chars,
+                            buyer_text=comment_text,
+                            is_latam=False,
+                        )
                         p_ok, p_iss = lint_public_comment_reply(pub_cand)
                         d_ok, d_iss = _lint_c2dm_with_bio(dm_cand, allow_no_link=False)
                         if p_ok and d_ok:

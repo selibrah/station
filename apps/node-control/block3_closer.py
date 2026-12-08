@@ -2300,6 +2300,182 @@ def _is_placeholder_input_label(lbl: str) -> bool:
     return any(h in low for h in _COMPOSER_PLACEHOLDER_HINTS)
 
 
+DM_TURN1_MAX_CHARS = 245
+DM_OBJECTION_MAX_CHARS = 280
+DM_MULTITURN_MAX_CHARS = 230
+DM_LATAM_MAX_CHARS = 180
+NUDGE_MAX_CHARS = 235
+
+_OBJECTION_BUDGET_RE = re.compile(
+    r"\b("
+    r"no\s+tengo\s+tarjeta|sin\s+tarjeta|tarjeta|efectivo|cash|gift\s*card|"
+    r"walmart|walgreens|cvs|7-eleven|oxxo|pago|pagar|"
+    r"telefono|llamar|llamada|whatsapp|numero\s+de\s+contacto|"
+    r"dosis|cuantas|como\s+se\s+toma|como\s+se\s+toman|"
+    r"envio|envian|envia|llega|tarda|seguro|segura|confiable"
+    r")\b",
+    re.I,
+)
+_PHONE_QUESTION_RE = re.compile(
+    r"\b(telefono|llamar|llamada|whatsapp|numero\s+(?:de\s+)?(?:telefono|contacto)|por\s+telefono)\b",
+    re.I,
+)
+
+
+def classify_dm_copy_budget(
+    buyer_text: str,
+    *,
+    is_latam: bool = False,
+    prior_outbound_count: int = 0,
+) -> tuple[str, int]:
+    """Select the sales-optimal character budget tier for a closer DM or C2DM reply."""
+    if is_latam:
+        return ("latam", DM_LATAM_MAX_CHARS)
+    norm = _fold_text(buyer_text)
+    if norm and _OBJECTION_BUDGET_RE.search(norm):
+        return ("objection", DM_OBJECTION_MAX_CHARS)
+    if int(prior_outbound_count or 0) >= 1:
+        return ("multiturn", DM_MULTITURN_MAX_CHARS)
+    return ("turn1_standard", DM_TURN1_MAX_CHARS)
+
+
+def _find_safe_sentence_cut(text: str, limit: int) -> int:
+    """Return index right after the last clean sentence boundary <= limit, ignoring 'EE. UU.' / 'U.S.' dots."""
+    best = -1
+    for m in re.finditer(r"[.!?](?=\s|$)", text[:limit]):
+        pos = m.start()
+        ch = m.group(0)
+        if ch == ".":
+            prefix = text[max(0, pos - 4) : pos + 1].upper()
+            if prefix.endswith(("EE.", "UU.", "U.", "S.", "SR.", "SRA.", "DR.")):
+                continue
+        best = pos + 1
+    return best
+
+
+def _strip_gendered_vocatives(text: str) -> str:
+    """Remove gendered filler vocatives (amiga/amigo/compa/mija/mijo/hijo) without touching buyer names."""
+    s = text
+    s = re.sub(
+        r"(?i)\b(hola|qu[eé]\s+tal|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches)\s+(?:amig[oa]|compa|mij[oa]|hijo)\b",
+        r"\1",
+        s,
+    )
+    s = re.sub(r"(?i)(?:,\s*|\s+)(?:amig[oa]|compa|mij[oa]|hijo)(?=\s*[,!.\?]|$)", "", s)
+    s = re.sub(r"(?i)\b(?:amig[oa]|compa|mij[oa]|hijo)\s*[,!]\s*", "", s)
+    return s
+
+
+def enforce_concise_closer_copy(
+    text: str,
+    bio_link: str,
+    *,
+    max_chars: int = DM_TURN1_MAX_CHARS,
+    strip_unasked_phone: bool = True,
+    gender_neutral: bool = True,
+) -> str:
+    """Strip AI filler, unasked phone clauses, and gendered vocatives while preserving exact URL within max_chars."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    url = (bio_link or "").strip()
+    body = clean
+    if url:
+        body = re.sub(re.escape(url), "", body, flags=re.I).strip(" :-–—\n\t")
+
+    # 1. Strip robotic filler openers (preserve any closing '!' from the preceding greeting!)
+    body = re.sub(
+        r"(?i)(?:¡\s*)?qu[eé]\s+(?:bueno|alegr[ií]a|gusto)\s+saludarte(?:\s+de\s+nuevo)?\s+por\s+aqu[ií]"
+        r"(?:\s*,\s*(?:amig[oa]|compa|mij[oa]|coraz[oó]n))?\s*[!.,:\s]*",
+        " ",
+        body,
+    )
+    body = re.sub(
+        r"(?i)(?:¡\s*)?(?:muchas\s+)?gracias\s+por\s+(?:escribirnos|saludarnos)\s+por\s+aqu[ií]\s*[!.,:\s]*",
+        " ",
+        body,
+    )
+
+    # 2. Gender-neutral vocative cleanup
+    if gender_neutral:
+        body = _strip_gendered_vocatives(body)
+
+    # 3. Strip unasked phone-sales disclaimer clauses
+    if strip_unasked_phone:
+        body = re.sub(
+            r"(?i)(?:,\s*|\s*\(\s*|\s+)(?:y\s+|ni\s+)?"
+            r"(?:sin\s+venta(?:\s+por)?\s+tel[eé]fon[oa]|sin\s+venta\s+telef[oó]nica|"
+            r"no\s+(?:vendemos|hay\s+venta)\s+por\s+tel[eé]fon[oa](?:\s+ni\s+en\s+farmacias(?:\s+locales)?)?)"
+            r"(?=\s*[,.)!]|$)",
+            "",
+            body,
+        )
+
+    # 4. Clean punctuation / empty parens / whitespace
+    def _tidy(s: str) -> str:
+        s = re.sub(r"\(\s*[,;:\s]*\)", "", s)
+        s = re.sub(r"\(\s*[,;:\s]+", "(", s)
+        s = re.sub(r"[,;:\s]+\)", ")", s)
+        s = re.sub(r"\s+([,.;:!?])", r"\1", s)
+        s = re.sub(r"([,.;:])\s*[,;]+\s*", r"\1 ", s)
+        s = re.sub(r"¡\s*!", "", s)
+        s = re.sub(r"^[,.;:\s]+", "", s)
+        s = re.sub(r"\s{2,}", " ", s).strip()
+        return s
+
+    body = _tidy(body)
+    budget = max(60, int(max_chars) - (len(url) + 1 if url else 0))
+
+    # 5. Progressive lossless compression if still over budget
+    if len(body) > budget:
+        compressions = [
+            (r"(?i)\bun\s+suplemento\s+diario\s+sin\s+az[uú]car\s+de\s+berberina\s+con\s+canela(?:\s+de\s+Ceil[aá]n)?\b", "gomitas sin azúcar de berberina y canela"),
+            (r"(?i)\bsuplemento\s+diario\s+sin\s+az[uú]car\s+de\s+berberina\s+con\s+canela(?:\s+de\s+Ceil[aá]n)?\b", "gomitas sin azúcar de berberina y canela"),
+            (r"(?i)\s*para\s+apoyar\s+tu\s+rutina(?:\s+diaria)?(?:\s+de\s+bienestar)?\b", ""),
+            (r"(?i)\s*para\s+que\s+la[s]?\s+(?:reconozcas|ubiques)\s+f[aá]cil\b", ""),
+            (r"(?i)\bcanela\s+de\s+Ceil[aá]n\b", "canela"),
+            (r"(?i)\bpuedes\s+verlas\s+y\s+pedirlas\s+en\b", "en"),
+            (r"(?i)\b(?:salen|aparece(?:n)?)\s+en\s+ingl[eé]s\s+como\b", "en inglés:"),
+            (r"(?i)\(\s*2\s+gomitas\s+(?:en\s+la\s+cena|al\s+d[ií]a\s+con\s+(?:la\s+)?comida(?:\s+fuerte|\s+principal)?)\s*\)", "(2 al día)"),
+            (r"(?i)\(\s*2\s+al\s+d[ií]a\s+con\s+(?:la\s+|tu\s+)?comida(?:\s+fuerte|\s+principal)?\b", "(2 al día"),
+            (r"(?i)\s+en\s+la\s+p[aá]gina\s+de\s+Amazon\b", " en Amazon"),
+            (r"(?i)\b[uú]nicamente\s+por\s+Amazon\b", "solo en Amazon"),
+            (r"(?i)\bde\s+venta\s+[uú]nicamente\s+en\b", "solo en"),
+        ]
+        for pat, rep in compressions:
+            if len(body) <= budget:
+                break
+            body = _tidy(re.sub(pat, rep, body))
+
+    # 6. Clean boundary trim if still over budget
+    if len(body) > budget:
+        had_amazon = "amazon" in body.lower()
+        sent_end = _find_safe_sentence_cut(body, budget)
+        cand = body[:sent_end].strip() if sent_end >= int(budget * 0.55) else ""
+        if cand and (not had_amazon or "amazon" in cand.lower()):
+            body = cand
+        else:
+            cut = body[:budget]
+            last_sp = cut.rfind(" ")
+            cand = (cut[:last_sp] if last_sp >= int(budget * 0.45) else cut).rstrip(" ,;:-–—(")
+            if cand.count("(") > cand.count(")"):
+                last_open = cand.rfind("(")
+                if last_open >= int(budget * 0.45):
+                    cand = cand[:last_open].rstrip(" ,;:-–—")
+                else:
+                    cand = cand.rstrip(" ,;:") + ")"
+            if had_amazon and "amazon" not in cand.lower():
+                suffix = " en Amazon EE. UU."
+                keep = max(30, budget - len(suffix) - 1)
+                sub = cand[:keep]
+                sp2 = sub.rfind(" ")
+                cand = (sub[:sp2] if sp2 > 20 else sub).rstrip(" ,;:-–—(") + suffix
+            if not url and cand and cand[-1] not in ".!?":
+                cand += "."
+            body = cand
+
+    body = body.rstrip(" :-–—\t") if url else body
+    return f"{body} {url}".strip() if url else body
+
+
 def fit_reply_within_limit(text: str, bio_link: str, max_chars: int = 410) -> str:
     """Deterministically fit an AI reply within Meta's 420-char cap while preserving the exact 150% Bio URL."""
     clean = re.sub(r"\s+", " ", (text or "").strip())
@@ -2758,7 +2934,7 @@ def draft_deterministic_fallback(
     prior_outbound_count: int = 0,
     omit_link: bool = False,
 ) -> dict[str, Any]:
-    """Build a compliant, persona-adapted Spanish DM when Pocket AI fails or buyer is outside US."""
+    """Build a compliant, concise, gender-neutral Spanish DM when Pocket AI fails or buyer is outside US."""
     pk = (page_key or "sofia").strip().lower()
     if pk not in ("sofia", "carlos", "lupita"):
         pk = "sofia"
@@ -2769,149 +2945,151 @@ def draft_deterministic_fallback(
     intent = _classify_dm_intent(inbound_text)
     is_latam = intent == "non_us_latam"
     is_followup = (int(prior_outbound_count or 0) >= 1) and (not is_latam)
+    city_known = bool(buyer_memory.extract_city_state(inbound_text))
+    city_q = "¿Ya habías probado berberina antes?" if city_known else "¿De qué ciudad de EE. UU. me escribes?"
 
     templates: dict[str, dict[str, list[str]]] = {
         "non_us_latam": {
             "sofia": [
-                f"{hi}, qué alegría saludarte. Por ahora las gomitas Rootation Berberine Gummies solo se consiguen en Amazon dentro de EE. UU.; si tienes familia en EE. UU., con gusto te paso el enlace.",
-                f"{hi}, gracias por escribirme. Ahorita mismo solo están disponibles en Amazon dentro de Estados Unidos, pero si tienes familia en EE. UU., con gusto te paso el enlace.",
-                f"{hi}, un abrazo. De momento este suplemento solo se vende en Amazon EE. UU. y no hacemos envíos directos fuera del país; si tienes familia en EE. UU., con gusto te paso el enlace.",
+                f"{hi}, por ahora Rootation Berberine Gummies solo se venden en Amazon EE. UU.; si tienes familia allá, con gusto te ayudo.",
+                f"{hi}, gracias por escribirme. Ahorita solo están en Amazon dentro de EE. UU.; si tienes familia allá, con gusto te paso el link.",
+                f"{hi}, de momento este suplemento solo se vende en Amazon EE. UU. (sin envíos fuera); si tienes familia allá, con gusto te ayudo.",
             ],
             "carlos": [
-                f"{hi}, qué tal compa. Ahorita las Rootation Berberine Gummies solo salen por Amazon en Estados Unidos; si tienes familia en EE. UU., con gusto te paso el enlace.",
-                f"{hi}, gracias por preguntar. Por ahora solo están en Amazon dentro de EE. UU., pero si tienes familia en EE. UU., con gusto te paso el enlace para que las pidan allá.",
-                f"{hi}, saludos. Te cuento claro: por el momento solo se venden en Amazon EE. UU. Si tienes familia en EE. UU., con gusto te paso el enlace.",
+                f"{hi}, ahorita las Rootation Berberine Gummies solo salen en Amazon EE. UU.; si tienes familia allá, con gusto te paso el enlace.",
+                f"{hi}, gracias por preguntar. Por ahora solo están en Amazon EE. UU.; si alguien allá te apoya, con gusto te comparto el enlace.",
+                f"{hi}, te cuento claro: por ahora solo se venden en Amazon EE. UU. Si tienes familia allá, con gusto te paso el link directo.",
             ],
             "lupita": [
-                f"{hi}, mi vida, gracias por escribirme. Ahorita estas gomitas solo se venden en Amazon dentro de Estados Unidos; si tienes familia en EE. UU., con gusto te paso el enlace.",
-                f"{hi}, corazón, te cuento con cariño: por ahora solo están en Amazon EE. UU. Si tienes familia en EE. UU., con gusto te paso el enlace para que te las pidan.",
-                f"{hi}, un abrazo grande. Por ahora Rootation Berberine Gummies solo se consigue en Amazon de EE. UU.; si tienes familia en EE. UU., con gusto te paso el enlace.",
+                f"{hi}, corazón, ahorita estas gomitas solo se venden en Amazon EE. UU.; si tienes familia allá, con gusto te paso el enlace.",
+                f"{hi}, gracias por tu mensaje. Por ahora solo están en Amazon EE. UU.; si tienes familia allá, con gusto te ayudo a pedirlas.",
+                f"{hi}, un abrazo. De momento Rootation Berberine Gummies solo está en Amazon EE. UU.; si tienes familia allá, aquí sigo.",
             ],
         },
         "no_card_cash": {
             "sofia": [
-                f"{hi}, solo se venden en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte). Si no usas tarjeta, puedes pagar en efectivo comprando una Amazon Gift Card en Walmart, CVS o Walgreens: {link}",
-                f"{hi}, qué gusto ayudarte. Se piden únicamente en Amazon EE. UU. (frasco de 60 gomitas sin azúcar, 2 al día con tu comida principal). Con efectivo basta comprar una tarjeta regalo de Amazon en Walmart o 7-Eleven: {link}",
-                f"{hi}, claro que sí se puede sin tarjeta: compra una Amazon Gift Card en efectivo en Walmart, Walgreens o CVS, cárgala a tu cuenta de Amazon y pide tu frasco de 60 gomitas (2 al día con la comida fuerte): {link}",
+                f"{hi}, sin tarjeta compra una Amazon Gift Card en efectivo en Walmart o CVS y pide en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
+                f"{hi}, puedes pagar en cash con una Amazon Gift Card de Walmart o Walgreens y pedir en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
+                f"{hi}, con efectivo cargas una tarjeta regalo de Amazon (Walmart/7-Eleven) y pides Rootation Berberine Gummies en Amazon EE. UU. (60 gomitas/1 mes, ~$32-$40): {link}",
             ],
             "carlos": [
-                f"{hi}, compa, no necesitas tarjeta. Compra una Amazon Gift Card en efectivo en Walmart, CVS, Walgreens o 7-Eleven y con eso pides las 60 gomitas sin azúcar en Amazon EE. UU. (2 al día con la comida fuerte): {link}",
-                f"{hi}, fácil: solo se venden en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con tu comida principal). En cualquier Walmart o Walgreens agarras una tarjeta de regalo de Amazon en cash y listo: {link}",
-                f"{hi}, te paso el tip directo: con efectivo compras una Amazon Gift Card en Walmart o CVS y ordenas en Amazon EE. UU. el frasco de 60 gomitas (2 al día con la comida fuerte): {link}",
+                f"{hi}, no ocupas tarjeta: compra una Amazon Gift Card en cash en Walmart o CVS y pide en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
+                f"{hi}, fácil: agarra una Amazon Gift Card en efectivo en Walmart o Walgreens y ordena en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
+                f"{hi}, con efectivo compras una tarjeta regalo de Amazon en 7-Eleven o CVS y pides en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
             ],
             "lupita": [
-                f"{hi}, corazón, sin tarjeta también se puede. Ve a Walmart, CVS o Walgreens, compras una tarjeta de regalo de Amazon en efectivo y ahí pides tu frasco de 60 gomitas sin azúcar (2 al día con la comida fuerte): {link}",
-                f"{hi}, corazón, en Amazon EE. UU. es donde se consiguen (60 gomitas sin azúcar de berberina y canela, 2 al día con la comida fuerte). Si manejas efectivo, agarras una Amazon Gift Card en Walmart o 7-Eleven y listo: {link}",
-                f"{hi}, claro que sí: solo están en Amazon EE. UU., pero con una Amazon Gift Card comprada en efectivo en Walmart o Walgreens las pides facilito (2 gomitas al día con la comida): {link}",
+                f"{hi}, corazón, sin tarjeta compra una Amazon Gift Card en cash en Walmart o Walgreens y pide en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
+                f"{hi}, claro que sí: con una tarjeta regalo de Amazon en efectivo (Walmart/CVS) pides en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
+                f"{hi}, facilito: en Walmart o 7-Eleven compras una Amazon Gift Card en cash y pides en Amazon EE. UU. Rootation Berberine Gummies (60 gomitas/1 mes, ~$32-$40): {link}",
             ],
         },
         "dosage_how": {
             "sofia": [
-                f"{hi}, qué gusto ayudarte. Son 2 gomitas al día con tu comida principal; cada frasco trae 60 gomitas sin azúcar de berberina con canela (1 mes) para apoyar tu rutina diaria. Solo están en Amazon EE. UU.: {link}",
-                f"{hi}, se toman 2 gomitas al día junto con la comida fuerte. El frasco trae 60 gomitas sin azúcar de berberina con canela y se pide únicamente en Amazon EE. UU.: {link}",
-                f"{hi}, es súper práctico: 2 gomitas diarias con tu comida principal (frasco de 60 gomitas sin azúcar con berberina y canela, rinde 1 mes). Se venden solo en Amazon EE. UU.: {link}",
+                f"{hi}, son 2 gomitas al día con la cena (60 gomitas sin azúcar/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
+                f"{hi}, toma 2 gomitas diarias con tu comida fuerte; frasco de 60 gomitas sin azúcar (1 mes, ~$32-$40) en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
+                f"{hi}, es súper práctico: 2 gomitas al día con la cena (60 gomitas/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
             ],
             "carlos": [
-                f"{hi}, compa, son 2 gomitas al día con la comida fuerte. El frasco trae 60 gomitas sin azúcar de berberina con canela (para todo el mes) y se consigue solo en Amazon EE. UU.: {link}",
-                f"{hi}, directo al grano: 2 gomitas diarias con tu comida principal. Trae 60 gomitas sin azúcar de berberina con canela y solo se vende en Amazon EE. UU.: {link}",
-                f"{hi}, bien sencillo: 2 gomitas al día con la comida más fuerte, frasco de 60 gomitas sin azúcar de berberina y canela para 30 días. Aquí está en Amazon EE. UU.: {link}",
+                f"{hi}, son 2 gomitas al día con la comida fuerte; frasco de 60 gomitas sin azúcar (1 mes, ~$32-$40) en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
+                f"{hi}, directo: 2 gomitas diarias con la cena (60 gomitas sin azúcar/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
+                f"{hi}, bien sencillo: 2 gomitas al día con la cena; 60 gomitas sin azúcar (1 mes, ~$32-$40) en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
             ],
             "lupita": [
-                f"{hi}, mi vida, te tomas 2 gomitas al día con tu comida fuerte y listo, nada de pastillas amargas. El frasco trae 60 gomitas sin azúcar de berberina y canela, solo en Amazon EE. UU.: {link}",
-                f"{hi}, corazón, son 2 gomitas diarias con la comida principal; rinde un mes completo (60 gomitas sin azúcar con berberina y canela). Se pide solo en Amazon EE. UU.: {link}",
-                f"{hi}, facilito: 2 gomitas al día con la comida fuerte, 60 gomitas sin azúcar de berberina con canela para tu rutina diaria. Solo en Amazon EE. UU.: {link}",
+                f"{hi}, corazón, son 2 gomitas al día con la cena (60 gomitas sin azúcar/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
+                f"{hi}, facilito: 2 gomitas diarias con tu comida fuerte (60 gomitas sin azúcar/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
+                f"{hi}, te tomas 2 gomitas al día con la cena y listo (60 gomitas/1 mes, ~$32-$40), solo en Amazon EE. UU. como Rootation Berberine Gummies: {link}",
             ],
         },
         "usa_hot": {
             "sofia": [
-                f"{hi}, qué bueno que estás acá. Se piden directo en Amazon EE. UU. como Rootation Berberine Gummies (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte): {link}",
-                f"{hi}, aquí tienes el enlace oficial de Amazon EE. UU. para las 60 gomitas sin azúcar de berberina con canela (2 al día con tu comida principal): {link}",
-                f"{hi}, claro que sí, están disponibles solo en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte). Aquí puedes verlas: {link}",
+                f"{hi}, el frasco de 60 gomitas sin azúcar (1 mes, ~$32-$40) se pide en Amazon EE. UU. como Rootation Berberine Gummies. ¿Las buscas para ti? {link}",
+                f"{hi}, aquí tienes las 60 gomitas sin azúcar (1 mes, ~$32-$40) en Amazon EE. UU., salen como Rootation Berberine Gummies. ¿Alguna duda? {link}",
+                f"{hi}, solo en Amazon EE. UU. como Rootation Berberine Gummies: 60 gomitas sin azúcar (1 mes, ~$32-$40), 2 diarias con la cena. {link}",
             ],
             "carlos": [
-                f"{hi}, compa, aquí tienes el enlace directo de Amazon EE. UU. (salen como Rootation Berberine Gummies: 60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte): {link}",
-                f"{hi}, súper bien, solo se venden en Amazon EE. UU. y llegan rápido. Son 60 gomitas sin azúcar de berberina y canela (2 diarias con tu comida principal): {link}",
-                f"{hi}, te paso el link de Amazon EE. UU. para el frasco de 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte): {link}",
+                f"{hi}, se piden directo en Amazon EE. UU. como Rootation Berberine Gummies: 60 gomitas sin azúcar (1 mes, ~$32-$40). ¿Alguna duda? {link}",
+                f"{hi}, directo al grano: 60 gomitas sin azúcar (1 mes, ~$32-$40) solo en Amazon EE. UU. como Rootation Berberine Gummies. ¿Las buscas para ti? {link}",
+                f"{hi}, aquí tienes el link oficial de Amazon EE. UU. (Rootation Berberine Gummies, 60 gomitas sin azúcar/1 mes, ~$32-$40). ¿Ya las probaste? {link}",
             ],
             "lupita": [
-                f"{hi}, corazón, qué gusto. Solo se consiguen en Amazon EE. UU. (60 gomitas sin azúcar de berberina con canela, 2 al día con la comida fuerte). Aquí tienes el enlace directo: {link}",
-                f"{hi}, mi vida, aquí te dejo el enlace oficial en Amazon EE. UU. para pedir las 60 gomitas sin azúcar de berberina con canela (2 al día con la comida principal): {link}",
-                f"{hi}, claro que sí, llegan directo por Amazon EE. UU. (60 gomitas sin azúcar con berberina y canela, 2 diarias con tu comida fuerte): {link}",
+                f"{hi}, corazón, en Amazon EE. UU. salen como Rootation Berberine Gummies: 60 gomitas sin azúcar (1 mes, ~$32-$40). ¿Para ti? {link}",
+                f"{hi}, aquí tienes el enlace en Amazon EE. UU. para 60 gomitas sin azúcar (1 mes, ~$32-$40, Rootation Berberine Gummies). ¿Te ayudo con algo más? {link}",
+                f"{hi}, directo de Amazon EE. UU. como Rootation Berberine Gummies: 60 gomitas sin azúcar (1 mes, ~$32-$40). ¿Las buscas para ti? {link}",
             ],
         },
         "price_info": {
             "sofia": [
-                f"{hi}, el frasco de 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte, rinde 1 mes) ronda entre $32 y $40 en Amazon EE. UU., según oferta del día. Aquí lo ves: {link}",
-                f"{hi}, con gusto te cuento: son 60 gomitas sin azúcar de berberina con canela (2 diarias con la comida principal) y se venden solo en Amazon EE. UU. (~$32-$40): {link}",
-                f"{hi}, gracias por preguntar. Vienen 60 gomitas sin azúcar de berberina y canela (2 al día con la comida fuerte) y solo se consiguen en Amazon EE. UU. Aquí puedes ver el precio actual: {link}",
+                f"{hi}, salen ~$32-$40 por 60 gomitas sin azúcar (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
+                f"{hi}, el frasco de 60 gomitas sin azúcar (1 mes) cuesta ~$32-$40 solo en Amazon EE. UU. (Rootation Berberine Gummies). {city_q} {link}",
+                f"{hi}, son 60 gomitas sin azúcar con canela (1 mes) en ~$32-$40, solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
             ],
             "carlos": [
-                f"{hi}, compa, el frasco trae 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte, 1 mes) y sale alrededor de $32-$40 solo en Amazon EE. UU.: {link}",
-                f"{hi}, te paso el dato claro: solo se venden en Amazon EE. UU. (60 gomitas sin azúcar de berberina y canela, 2 diarias con tu comida principal). Ahí ves el precio exacto del día: {link}",
-                f"{hi}, son 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte), disponibles únicamente en Amazon EE. UU. (~$32-$40): {link}",
+                f"{hi}, el frasco de 60 gomitas sin azúcar (1 mes) sale en ~$32-$40 solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
+                f"{hi}, te paso el dato: ~$32-$40 por 60 gomitas sin azúcar (1 mes), solo en Amazon EE. UU. (Rootation Berberine Gummies). {city_q} {link}",
+                f"{hi}, salen ~$32-$40 las 60 gomitas sin azúcar con canela (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
             ],
             "lupita": [
-                f"{hi}, mi vida, el frasco trae 60 gomitas sin azúcar de berberina y canela (2 al día con la comida fuerte, para un mes) y en Amazon EE. UU. anda por $32-$40. Aquí ves el precio de hoy: {link}",
-                f"{hi}, corazón, solo se venden en Amazon EE. UU. y salen alrededor de $32-$40 por 60 gomitas sin azúcar de berberina con canela (2 al día con la comida fuerte): {link}",
-                f"{hi}, gracias por escribirme. Trae 60 gomitas sin azúcar de berberina con canela para tu rutina diaria (2 con la comida principal) y se piden solo en Amazon EE. UU.: {link}",
+                f"{hi}, corazón, salen ~$32-$40 por 60 gomitas sin azúcar (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
+                f"{hi}, el frasco trae 60 gomitas sin azúcar (1 mes) y sale en ~$32-$40 solo en Amazon EE. UU. (Rootation Berberine Gummies). {city_q} {link}",
+                f"{hi}, con gusto: ~$32-$40 por 60 gomitas sin azúcar con canela (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
             ],
         },
     }
     followup_templates: dict[str, dict[str, list[str]]] = {
         "no_card_cash": {
             "sofia": [
-                f"¡Qué bueno saber de ti otra vez{fn_comma}! Con gusto te aclaro ese punto: puedes pagar en efectivo comprando una Amazon Gift Card en Walmart, Walgreens o CVS y pedirlas en Amazon EE. UU.: {link}",
-                f"Con gusto te ayudo con el pago{fn_comma}: sin tarjeta basta cargar una Amazon Gift Card en efectivo (Walmart o 7-Eleven) en tu cuenta de Amazon EE. UU.: {link}",
+                f"Con gusto te aclaro{fn_comma}: compra una Amazon Gift Card en efectivo en Walmart, CVS o Walgreens y la usas en Amazon EE. UU. para tu pedido: {link}",
+                f"Claro que sí{fn_comma}: sin tarjeta basta cargar una Amazon Gift Card en cash de Walmart o 7-Eleven en tu cuenta de Amazon EE. UU.: {link}",
             ],
             "carlos": [
-                f"Qué gusto seguir en contacto{fn_comma}. Para pagar en efectivo, agarras una Amazon Gift Card en Walmart o CVS y con eso las ordenas directo en Amazon EE. UU.: {link}",
-                f"Con gusto te aclaro ese punto{fn_comma}: no ocupas tarjeta, con una tarjeta regalo de Amazon comprada en cash en Walgreens la armas en Amazon EE. UU.: {link}",
+                f"Para pagar en efectivo{fn_comma}: compra una Amazon Gift Card en Walmart o CVS y con eso pides en Amazon EE. UU. sin ocupar tarjeta: {link}",
+                f"Con gusto te confirmo{fn_comma}: en Walgreens o 7-Eleven agarras una Amazon Gift Card en cash y ordenas directo en Amazon EE. UU.: {link}",
             ],
             "lupita": [
-                f"Qué alegría leerte de nuevo{fn_comma}. Con gusto te guío: compras una Amazon Gift Card en efectivo en Walmart o Walgreens y listo en Amazon EE. UU.: {link}",
-                f"Con gusto te aclaro ese punto, corazón: en Walmart o CVS consigues una Amazon Gift Card en efectivo para pedirlas en Amazon EE. UU.: {link}",
+                f"Con gusto te guío{fn_comma}: en Walmart o Walgreens compras una Amazon Gift Card en efectivo y pides facilito en Amazon EE. UU.: {link}",
+                f"Claro que sí, corazón: con una Amazon Gift Card comprada en efectivo en CVS o Walmart lo pides directo en Amazon EE. UU.: {link}",
             ],
         },
         "dosage_how": {
             "sofia": [
-                f"Con gusto te aclaro ese punto{fn_comma}: son 2 gomitas al día con tu comida principal para llevar un hábito constante (disponibles solo en Amazon EE. UU.): {link}",
-                f"¡Qué bueno saber de ti otra vez{fn_comma}! Se toman 2 gomitas diarias junto con la comida fuerte y cada pedido se hace en Amazon EE. UU.: {link}",
+                f"Con gusto{fn_comma}: son 2 gomitas al día con tu comida principal; el frasco de 60 gomitas rinde 1 mes y se pide en Amazon EE. UU.: {link}",
+                f"Para tu rutina{fn_comma}: toma 2 gomitas diarias junto con la cena (frasco para 30 días sin azúcar), disponible solo en Amazon EE. UU.: {link}",
             ],
             "carlos": [
-                f"Con gusto te aclaro ese punto{fn_comma}: son 2 gomitas diarias con tu comida fuerte, disponibles únicamente en Amazon EE. UU.: {link}",
-                f"Qué gusto seguir en contacto{fn_comma}. La rutina es de 2 gomitas al día junto con la comida principal, directo en Amazon EE. UU.: {link}",
+                f"Con gusto te aclaro{fn_comma}: son 2 gomitas al día con la comida fuerte; cada frasco trae 60 para 1 mes en Amazon EE. UU.: {link}",
+                f"Directo al punto{fn_comma}: la rutina es de 2 gomitas diarias con la cena (60 sin azúcar para 30 días), directo en Amazon EE. UU.: {link}",
             ],
             "lupita": [
-                f"Con gusto te aclaro ese punto, corazón: son 2 gomitas diarias con tu comida fuerte (disponibles únicamente en Amazon EE. UU.): {link}",
-                f"Qué alegría leerte de nuevo{fn_comma}. Te tomas 2 gomitas al día con la comida principal, directo en Amazon EE. UU.: {link}",
+                f"Con gusto, corazón: son 2 gomitas al día con la comida fuerte; rinde un mes completo (60 sin azúcar) en Amazon EE. UU.: {link}",
+                f"Facilito{fn_comma}: te tomas 2 gomitas diarias junto con tu cena (60 sin azúcar/1 mes), directo en Amazon EE. UU.: {link}",
             ],
         },
         "usa_hot": {
             "sofia": [
-                f"¡Qué bueno saber de ti otra vez{fn_comma}! Aquí te dejo a la mano el enlace directo en Amazon EE. UU. (aparecen como Rootation Berberine Gummies): {link}",
-                f"Con gusto te comparto de nuevo el acceso directo en Amazon EE. UU.{fn_comma} para que las ubiques al instante: {link}",
+                f"Con gusto te dejo de nuevo el enlace directo de Amazon EE. UU.{fn_comma}; salen en inglés como Rootation Berberine Gummies: {link}",
+                f"Aquí tienes a la mano el enlace oficial en Amazon EE. UU.{fn_comma} para pedir tus Rootation Berberine Gummies (60 gomitas): {link}",
             ],
             "carlos": [
-                f"Qué bueno saber de ti otra vez{fn_comma}. Aquí tienes a la mano el enlace directo en Amazon EE. UU. para hacer tu pedido hoy: {link}",
-                f"Con gusto te paso el acceso directo en Amazon EE. UU.{fn_comma} (sale como Rootation Berberine Gummies): {link}",
+                f"Aquí tienes el enlace directo de Amazon EE. UU.{fn_comma}; aparecen en inglés como Rootation Berberine Gummies (60 gomitas/1 mes): {link}",
+                f"Con gusto te paso de nuevo el acceso de Amazon EE. UU.{fn_comma} para pedir Rootation Berberine Gummies (60 gomitas) hoy mismo: {link}",
             ],
             "lupita": [
-                f"Qué bueno saber de ti otra vez{fn_comma}. Aquí tienes a la mano el enlace directo de Amazon EE. UU. para tu pedido: {link}",
-                f"Con gusto te dejo de nuevo el acceso directo en Amazon EE. UU., corazón, para que las pidas facilito: {link}",
+                f"Aquí tienes a la mano el enlace de Amazon EE. UU., corazón; salen como Rootation Berberine Gummies (60 gomitas) para tu pedido: {link}",
+                f"Con gusto te dejo de nuevo el enlace oficial de Amazon EE. UU.{fn_comma} para pedir Rootation Berberine Gummies (60 gomitas): {link}",
             ],
         },
         "price_info": {
             "sofia": [
-                f"Con gusto te confirmo ese detalle{fn_comma}: en Amazon EE. UU. rondan entre $32 y $40 según la promo del día (solo en línea, sin venta por teléfono): {link}",
-                f"¡Qué bueno saber de ti otra vez{fn_comma}! El costo en Amazon EE. UU. anda por $32-$40 según oferta del día y se pide directo ahí: {link}",
+                f"Con gusto te confirmo{fn_comma}: en Amazon EE. UU. salen entre $32 y $40 por 60 gomitas (1 mes) como Rootation Berberine Gummies: {link}",
+                f"El costo en Amazon EE. UU.{fn_comma} ronda ~$32-$40 por 60 gomitas sin azúcar (1 mes, Rootation Berberine Gummies): {link}",
             ],
             "carlos": [
-                f"Con gusto te confirmo ese dato{fn_comma}: en Amazon EE. UU. sale alrededor de $32-$40 según la oferta de hoy, directo en línea: {link}",
-                f"Qué gusto seguir en contacto{fn_comma}. En Amazon EE. UU. ves el precio exacto del día (~$32-$40), sin venta telefónica: {link}",
+                f"Con gusto te confirmo{fn_comma}: en Amazon EE. UU. salen en ~$32-$40 las 60 gomitas (1 mes) como Rootation Berberine Gummies: {link}",
+                f"En Amazon EE. UU.{fn_comma} rondan ~$32-$40 por 60 gomitas sin azúcar (1 mes, Rootation Berberine Gummies); ahí ves la oferta: {link}",
             ],
             "lupita": [
-                f"Con gusto te confirmo{fn_comma}: en Amazon EE. UU. rondan entre $32 y $40 según la oferta de hoy, directo en línea: {link}",
-                f"Qué alegría leerte de nuevo, corazón. En Amazon EE. UU. puedes ver el precio exacto del día (~$32-$40): {link}",
+                f"Con gusto te confirmo, corazón: en Amazon EE. UU. salen ~$32-$40 por 60 gomitas (1 mes) como Rootation Berberine Gummies: {link}",
+                f"En Amazon EE. UU.{fn_comma} andan por ~$32-$40 las 60 gomitas sin azúcar (1 mes, Rootation Berberine Gummies). Aquí ves el precio: {link}",
             ],
         },
     }
@@ -2919,10 +3097,21 @@ def draft_deterministic_fallback(
     idx = sum(ord(ch) for ch in f"{buyer_name}:{inbound_text}:{prior_outbound_count}") % len(variants)
     text = variants[idx]
     no_link = bool(is_latam or omit_link)
+    budget_tier, max_chars = classify_dm_copy_budget(
+        inbound_text,
+        is_latam=is_latam,
+        prior_outbound_count=prior_outbound_count,
+    )
     if no_link and not is_latam:
         text = _strip_urls_clean(text)
-    elif not no_link:
-        text = fit_reply_within_limit(text, link, max_chars=410)
+    ask_phone = bool(_PHONE_QUESTION_RE.search(_fold_text(inbound_text)))
+    text = enforce_concise_closer_copy(
+        text,
+        "" if no_link else link,
+        max_chars=max_chars,
+        strip_unasked_phone=not ask_phone,
+        gender_neutral=True,
+    )
     lint_ok, issues = _lint_dm_with_bio(text, allow_no_link=no_link, required_link=link)
     return {
         "ok": lint_ok,
@@ -2933,6 +3122,8 @@ def draft_deterministic_fallback(
         "is_non_us_latam": is_latam,
         "allow_no_link": no_link,
         "multi_turn_followup": is_followup,
+        "copy_tier": budget_tier,
+        "max_chars": max_chars,
         "draft_source": "deterministic_fallback",
     }
 
@@ -3000,18 +3191,32 @@ def _generate_dm_draft(
     # 3. Anti-spam link dedupe: if we already sent the link in this chat and buyer did NOT ask for it again, don't re-spam the link card!
     buyer_asked_for_link = bool(_EXPLICIT_LINK_REQUEST_RE.search(_fold_text(latest_inbound)))
     suppress_dup_link = bool(link_already_sent and not buyer_asked_for_link)
+    budget_tier, max_chars = classify_dm_copy_budget(
+        latest_inbound,
+        is_latam=False,
+        prior_outbound_count=prior_outbound_count,
+    )
+    ask_phone = bool(_PHONE_QUESTION_RE.search(_fold_text(latest_inbound)))
+    city_known = bool(buyer_memory.extract_city_state(latest_inbound))
+    prompt_target = max(165, min(230, max_chars - 15))
 
     buyer_block = "\n".join(f"- Buyer: {m}" for m in msgs[-5:]) or "- (new inquiry)"
     page_block = "\n".join(f"- {page_name} already sent: {m}" for m in (page_messages or [])[-2:]) or "- (none)"
     if suppress_dup_link:
         rule_3_4 = (
-            "3. Answer ONLY their exact follow-up question naturally and concisely (1-2 short sentences). Do NOT repeat the full price/phone sales pitch unless they specifically asked for it.\n"
-            "4. CRITICAL: Do NOT include ANY URL or link (the buyer ALREADY has our Amazon link card right above in this chat; repeating it looks like spam).\n"
+            f"3. Answer ONLY their exact follow-up question in 1-2 crisp sentences (STRICTLY <= {prompt_target} chars). Do NOT repeat the intro or full price pitch.\n"
+            "4. CRITICAL: Do NOT include ANY URL or link (the buyer ALREADY has our Amazon link card right above).\n"
         )
     else:
+        city_rule = "" if city_known else " Ask '¿De qué ciudad de EE. UU. me escribes?' only if city is unknown."
+        phone_rule = " Clarify no phone sales since they asked." if ask_phone else " Do NOT mention 'sin venta por teléfono' unless the buyer asked for a phone number."
         rule_3_4 = (
-            "3. Clarify it is sold ONLY on Amazon EE. UU. (~$32-$40 for 60 gummies / 1 month, listed in English as 'Rootation Berberine Gummies'; if they mention no credit card, clearly explain Amazon Gift Cards bought with cash at Walmart/Walgreens/CVS/7-Eleven) and we do NOT sell by phone.\n"
-            f"4. Include the official raw URL cleanly (NO Markdown, NO brackets, NO bold asterisks): {dm_link}\n"
+            "3. Keep it crisp (185-230 chars MAX, 2 short sentences, ZERO filler openers, ZERO nested parentheses). Include: ~$32-$40 for 60 sugar-free gummies (1 month), sold ONLY on Amazon EE. UU. as 'Rootation Berberine Gummies'."
+            + (" If they mention no credit card, explain Amazon Gift Cards in cash at Walmart/CVS/Walgreens." if budget_tier == "objection" else "")
+            + city_rule
+            + phone_rule
+            + "\n"
+            f"4. Include the exact raw URL cleanly (NO Markdown, NO brackets): {dm_link}\n"
         )
     prompt = (
         f"You are {page_name} ({voice}) answering a Messenger DM.\n"
@@ -3019,8 +3224,8 @@ def _generate_dm_draft(
         f"What {page_name} already sent earlier (DO NOT repeat verbatim):\n{page_block}\n"
         f"Latest burst of messages from the buyer (reply to ALL points in ONE unified warm message):\n{buyer_block}\n\n"
         "STRICT RULES:\n"
-        "1. Reply in natural, friendly US Spanish (2-3 short sentences max, <= 340 chars). Follow the PERSONA PLAYBOOK and OWNER HANDLING PLAYBOOK above.\n"
-        "2. NEVER make medical claims AND NEVER write the words 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', 'insulina', 'metformina', 'ozempic', 'enfermedad', 'presión arterial', 'glucosa', 'prediabetes', or 'colesterol' (not even in negation). Frame positively as 'un suplemento diario sin azúcar de berberina con canela de Ceilán (2 gomitas con la cena) para apoyar tu rutina de bienestar'.\n"
+        f"1. Reply in natural, friendly US Spanish (STRICTLY <= {prompt_target} chars, 2 short sentences max, ZERO filler openers like 'Qué bueno saludarte por aquí', ZERO nested parentheses). NEVER assume buyer gender — NEVER write 'amiga', 'amigo', 'compa', 'mija', 'mijo', or 'hijo'.\n"
+        "2. NEVER make medical claims AND NEVER write the words 'medicina', 'medicamento', 'cura', 'curan', 'sana', 'tratamiento médico', 'diabetes', 'insulina', 'metformina', 'ozempic', 'enfermedad', 'presión arterial', 'glucosa', 'prediabetes', or 'colesterol' (not even in negation).\n"
         f"{rule_3_4}"
         "5. Output ONLY the exact plain-text message to send."
     )
@@ -3029,7 +3234,7 @@ def _generate_dm_draft(
     ai_provider = "pocket-station"
     ai_latency_ms: float = 0.0
     try:
-        ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 180}, timeout=32.0)
+        ai_ok, code, ms, ai_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 160}, timeout=32.0)
         ai_latency_ms = float(ms or 0.0)
         if not ai_ok or not isinstance(ai_data, dict) or not ai_data.get("ok"):
             fallback_reason = f"Pocket AI failed (HTTP {code}): {ai_data}"
@@ -3044,44 +3249,46 @@ def _generate_dm_draft(
                 fallback_reason = "Pocket AI returned empty draft"
                 steps.append({"step": "pocket_ai_draft", "status": "warn", "detail": fallback_reason, "ts": time.time()})
             else:
-                lint_ok, lint_issues = _lint_dm_with_bio(draft, allow_no_link=suppress_dup_link, required_link=dm_link)
-                steps.append({"step": "pocket_ai_draft", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok} no_dup_link={suppress_dup_link}", "ts": time.time()})
-                needs_fit = any(
-                    ("too long" in str(i).lower())
-                    or ("missing required bio link" in str(i).lower())
-                    or ("url" in str(i).lower())
-                    or ("amazon" in str(i).lower())
-                    for i in lint_issues
+                if not suppress_dup_link and "amazon" not in draft.lower():
+                    draft = f"{draft.rstrip(' .!')} — solo en Amazon EE. UU.".strip()
+                draft = enforce_concise_closer_copy(
+                    draft,
+                    "" if suppress_dup_link else dm_link,
+                    max_chars=max_chars,
+                    strip_unasked_phone=not ask_phone,
+                    gender_neutral=True,
                 )
-                if not lint_ok and needs_fit:
-                    if any("too long" in str(i).lower() for i in lint_issues):
-                        short_prompt = (
-                            f"Shorten this Spanish Messenger reply to STRICTLY <= 320 characters total (2 short sentences). "
-                            + (
-                                "Do NOT include any URL or link. Keep it warm and compliant (NO medical claims/words). "
-                                if suppress_dup_link
-                                else f"Mention Amazon EE. UU. and keep the exact URL {dm_link} at the end, warm and compliant (NO medical claims/words). "
-                            )
-                            + f"Output ONLY the shortened plain-text message:\n\n{draft}"
+                lint_ok, lint_issues = _lint_dm_with_bio(draft, allow_no_link=suppress_dup_link, required_link=dm_link)
+                steps.append({
+                    "step": "pocket_ai_draft",
+                    "status": "ok" if lint_ok else "warn",
+                    "detail": f"tier={budget_tier} len={len(draft)}/{max_chars} lint_ok={lint_ok} no_dup_link={suppress_dup_link}",
+                    "ts": time.time(),
+                })
+                if not lint_ok:
+                    needs_fit = any(
+                        ("too long" in str(i).lower())
+                        or ("missing required bio link" in str(i).lower())
+                        or ("url" in str(i).lower())
+                        or ("amazon" in str(i).lower())
+                        for i in lint_issues
+                    )
+                    if needs_fit:
+                        if suppress_dup_link:
+                            draft = _strip_urls_clean(draft)
+                        elif "amazon" not in draft.lower():
+                            draft = f"{draft.rstrip(' .!')} — solo en Amazon EE. UU.".strip()
+                        draft = enforce_concise_closer_copy(
+                            draft,
+                            "" if suppress_dup_link else dm_link,
+                            max_chars=max_chars,
+                            strip_unasked_phone=not ask_phone,
+                            gender_neutral=True,
                         )
-                        try:
-                            r_ok, _, _, r_data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": short_prompt, "max_tokens": 130}, timeout=20.0)
-                            if r_ok and isinstance(r_data, dict) and r_data.get("ok"):
-                                cand_short = block2_ai.sanitize_plain_text(str(r_data.get("text") or ""))
-                                if cand_short:
-                                    draft = _strip_urls_clean(cand_short) if suppress_dup_link else cand_short
-                        except Exception:
-                            pass
-                    if suppress_dup_link:
-                        draft = _strip_urls_clean(draft)[:380].strip()
-                    else:
-                        if "amazon" not in draft.lower():
-                            draft = f"{draft.rstrip(' .!')} — disponible solo en Amazon EE. UU.".strip()
-                        draft = fit_reply_within_limit(draft, dm_link, max_chars=410)
-                    lint_ok, lint_issues = _lint_dm_with_bio(draft, allow_no_link=suppress_dup_link, required_link=dm_link)
-                    steps.append({"step": "auto_fit_lint", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
+                        lint_ok, lint_issues = _lint_dm_with_bio(draft, allow_no_link=suppress_dup_link, required_link=dm_link)
+                        steps.append({"step": "auto_fit_lint", "status": "ok" if lint_ok else "warn", "detail": f"len={len(draft)} lint_ok={lint_ok}", "ts": time.time()})
 
-                if lint_ok:
+                if lint_ok and len(draft) <= max_chars:
                     return {
                         "draft_text": draft,
                         "lint_ok": True,
@@ -3093,6 +3300,8 @@ def _generate_dm_draft(
                         "is_non_us_latam": False,
                         "non_us_location": "",
                         "allow_no_link": suppress_dup_link,
+                        "copy_tier": budget_tier,
+                        "max_chars": max_chars,
                     }
                 fallback_reason = f"Pocket AI lint failed: {'; '.join(lint_issues)}"
     except Exception as e:
@@ -3111,7 +3320,7 @@ def _generate_dm_draft(
     steps.append({
         "step": "deterministic_fallback",
         "status": "ok" if fb["lint_ok"] else "fault",
-        "detail": f"intent={fb['intent']} len={len(fb['draft_text'])} reason={fallback_reason[:120]}",
+        "detail": f"intent={fb['intent']} tier={fb.get('copy_tier')} len={len(fb['draft_text'])} reason={fallback_reason[:120]}",
         "ts": time.time(),
     })
     return {
@@ -3125,7 +3334,61 @@ def _generate_dm_draft(
         "is_non_us_latam": False,
         "non_us_location": "",
         "allow_no_link": suppress_dup_link,
+        "copy_tier": fb.get("copy_tier", budget_tier),
+        "max_chars": fb.get("max_chars", max_chars),
     }
+
+
+def draft_closer_reply(
+    buyer_name: str,
+    inbound_text: str | list[str] = "",
+    *,
+    msgs: list[str] | None = None,
+    page_messages: list[str] | None = None,
+    page_name: str = "",
+    page_key: str = "sofia",
+    dm_link: str = "",
+    voice: str = "",
+    memory_block: str = "",
+    steps: list[dict[str, Any]] | None = None,
+    prior_outbound_count: int = 0,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Public Brick #11 entry point for concise, budget-enforced DM drafting (AI + fallback)."""
+    pk = (page_key or _cur_page_key() or "sofia").strip().lower()
+    if pk not in ("sofia", "carlos", "lupita"):
+        pk = "sofia"
+    pg = pages_registry.get_page(pk)
+    resolved_page_name = (page_name or str(pg.get("page_name") or _cur_page())).strip()
+    resolved_link = (dm_link or str(pg.get("dm_link") or pg.get("bio_link") or _cur_dm_link() or BIO_LINK)).strip()
+    resolved_voice = (voice or str(pg.get("voice_style") or _cur_voice())).strip()
+    if msgs is not None:
+        msg_list = [str(m).strip() for m in msgs if str(m).strip()]
+    elif isinstance(inbound_text, list):
+        msg_list = [str(m).strip() for m in inbound_text if str(m).strip()]
+    else:
+        txt = str(inbound_text or "").strip()
+        msg_list = [txt] if txt else []
+    if not memory_block and buyer_name.strip():
+        try:
+            memory_block = buyer_memory.format_memory_and_persona_for_prompt(buyer_name, db_path=db_path)
+        except Exception:
+            memory_block = ""
+    local_steps = steps if steps is not None else []
+    res = _generate_dm_draft(
+        buyer_name=buyer_name,
+        msgs=msg_list,
+        page_messages=list(page_messages or []),
+        page_name=resolved_page_name,
+        page_key=pk,
+        dm_link=resolved_link,
+        voice=resolved_voice,
+        memory_block=memory_block,
+        steps=local_steps,
+        prior_outbound_count=prior_outbound_count,
+    )
+    res.setdefault("ok", bool(res.get("lint_ok", True)))
+    return res
 
 
 def open_and_draft_buyer(buyer: str, preview: str = "", page_key: str = "") -> dict[str, Any]:
@@ -3997,38 +4260,38 @@ def collect_block3_status(page_key: str = "") -> dict[str, Any]:
 NUDGE_TEMPLATES: dict[str, dict[int, tuple[str, ...]]] = {
     "sofia": {
         1: (
-            "Hola{g_name}, solo paso a confirmar si pudiste abrir el enlace de Amazon EE. UU. para ver las gomitas sin azucar de Rootation. Si no usas tarjeta, tambien se puede con tarjeta de regalo de Amazon en efectivo en Walmart o Walgreens. Aqui lo tienes a la mano: {dm_link}",
-            "Hola{g_name}, te saludo rapido para saber si te abrio bien la pagina de Amazon EE. UU. (sale en ingles como Rootation Berberine Gummies). Cualquier duda con el envio o si prefieres pagar en efectivo con gift card de Amazon, me dices: {dm_link}",
-            "Hola{g_name}, pasaba a ver si lograste revisar el frasco en Amazon EE. UU. Recuerda que si prefieres pagar en efectivo, en CVS, Walgreens o Walmart venden tarjetas de regalo de Amazon muy facil. Te dejo el enlace directo: {dm_link}",
+            "Hola{g_name}, ¿pudiste abrir Amazon EE. UU. para ver Rootation Berberine Gummies? Si no usas tarjeta, con una Amazon Gift Card en cash de Walmart o CVS se piden fácil: {dm_link}",
+            "Hola{g_name}, ¿te abrió bien Amazon EE. UU. (salen en inglés como Rootation Berberine Gummies)? Si prefieres pagar en cash con Gift Card de Walmart o Walgreens, te guío: {dm_link}",
+            "Hola{g_name}, paso a ver si revisaste las 60 gomitas sin azúcar en Amazon EE. UU. (Rootation Berberine Gummies). Con efectivo en CVS o Walmart compras Gift Card y listo: {dm_link}",
         ),
         2: (
-            "Hola{g_name}, solo paso a dejarte el enlace de Amazon EE. UU. a mano por si luego te animas, sin compromiso. Que tengas excelente dia y aqui quedo a la orden: {dm_link}",
-            "Hola{g_name}, ultimo mensajito para no molestarte: te dejo aqui el enlace directo de Amazon EE. UU. por si mas adelante quieres revisar las gomitas Rootation con calma, cero presion: {dm_link}",
-            "Hola{g_name}, cierro por aqui para no quitarte tiempo. Solo te dejo el enlace oficial de Amazon EE. UU. guardado en el chat por si luego te animas, sin ningun compromiso: {dm_link}",
+            "Hola{g_name}, te dejo el enlace de Amazon EE. UU. para Rootation Berberine Gummies a la mano por si luego te animas, sin compromiso. ¡Excelente día! {dm_link}",
+            "Hola{g_name}, último mensaje sin presión: aquí queda el link oficial de Amazon EE. UU. para las gomitas Rootation Berberine Gummies por si luego te decides: {dm_link}",
+            "Hola{g_name}, ya no te quito tiempo. Dejo guardado el enlace de Amazon EE. UU. (Rootation Berberine Gummies) por si más adelante te animas, cero compromiso: {dm_link}",
         ),
     },
     "carlos": {
         1: (
-            "Que tal{g_name}, solo checando si te abrio bien el enlace de Amazon EE. UU. para las gomitas Rootation. Si prefieres no usar tarjeta, con una tarjeta de regalo de Amazon en efectivo de Walmart o 7-Eleven queda listo en minutos: {dm_link}",
-            "Hola{g_name}, paso rapido a confirmar si pudiste ver la publicacion en Amazon EE. UU. (aparece en ingles como Rootation Berberine Gummies). Si ocupas ayuda para pedir con efectivo via gift card, avisame por aqui: {dm_link}",
-            "Que tal{g_name}, te escribo breve para ver si pudiste abrir el enlace de Amazon EE. UU. Cualquier duda con el pedido o si quieres usar tarjeta de regalo de Amazon comprada en efectivo en tienda, aqui te lo dejo: {dm_link}",
+            "Qué tal{g_name}, ¿te abrió el link de Amazon EE. UU. para Rootation Berberine Gummies? Si no usas tarjeta, con una Amazon Gift Card en cash de Walmart o 7-Eleven queda listo: {dm_link}",
+            "Hola{g_name}, ¿pudiste ver Rootation Berberine Gummies en Amazon EE. UU.? Si ocupas ayuda para pedir en efectivo con Gift Card en CVS o Walmart, me avisas por aquí: {dm_link}",
+            "Qué tal{g_name}, paso breve a ver si abriste Amazon EE. UU. (Rootation Berberine Gummies). Recuerda que en Walmart o Walgreens agarras Gift Card en cash sin tarjeta: {dm_link}",
         ),
         2: (
-            "Que tal{g_name}, solo paso a dejarte el enlace de Amazon EE. UU. a mano por si luego te animas, sin compromiso. Saludos y cualquier duda aqui andamos: {dm_link}",
-            "Hola{g_name}, ultimo aviso sin presion: te dejo guardado el enlace oficial de Amazon EE. UU. para las gomitas Rootation por si mas adelante te decides a pedirlas con calma: {dm_link}",
-            "Que tal{g_name}, ya no te quito mas tiempo. Nomas dejo aqui a mano el enlace de Amazon EE. UU. por si despues te animas, cero compromiso y excelente semana: {dm_link}",
+            "Qué tal{g_name}, te dejo el enlace de Amazon EE. UU. (Rootation Berberine Gummies) a mano por si luego te animas, sin compromiso. ¡Saludos y buen día! {dm_link}",
+            "Hola{g_name}, último aviso sin presión: aquí queda el link oficial de Amazon EE. UU. para Rootation Berberine Gummies por si después decides pedirlas: {dm_link}",
+            "Qué tal{g_name}, no te quito más tiempo. Te dejo el enlace de Amazon EE. UU. para Rootation Berberine Gummies por si luego te animas, cero compromiso: {dm_link}",
         ),
     },
     "lupita": {
         1: (
-            "Hola{g_name}, nomas paso a ver si si pudiste abrir el enlace de Amazon EE. UU. para ver las gomitas sin azucar de Rootation. Y si no tienes tarjeta, en Walmart o Walgreens compras una gift card de Amazon en efectivo y listo: {dm_link}",
-            "Hola{g_name}, te saludo rapido para confirmar si te cargo bien la pagina de Amazon EE. UU. (sale en ingles como Rootation Berberine Gummies). Cualquier duda con el pedido en efectivo con gift card, aqui ando: {dm_link}",
-            "Hola{g_name}, pasaba a checar si pudiste ver el frasco en Amazon EE. UU. Si se te complica la tarjeta, con tarjeta de regalo de Amazon en efectivo en CVS o Walmart se pide facilito. Te dejo el enlace: {dm_link}",
+            "Hola{g_name}, ¿pudiste ver Rootation Berberine Gummies en Amazon EE. UU.? Si no tienes tarjeta, en Walmart o Walgreens agarras una Amazon Gift Card en efectivo y listo: {dm_link}",
+            "Hola{g_name}, ¿te cargó bien la página de Amazon EE. UU. (Rootation Berberine Gummies)? Cualquier duda para pedir en efectivo con Gift Card de CVS o Walmart, aquí ando: {dm_link}",
+            "Hola{g_name}, pasaba a ver si revisaste las 60 gomitas en Amazon EE. UU. (Rootation Berberine Gummies). Con Gift Card en cash de Walmart o 7-Eleven se piden facilito: {dm_link}",
         ),
         2: (
-            "Hola{g_name}, solo paso a dejarte el enlace de Amazon EE. UU. a mano por si luego te animas, sin compromiso. Te mando un abrazo y aqui sigo a la orden: {dm_link}",
-            "Hola{g_name}, ultimo mensajito con todo carino y cero presion: aqui queda el enlace directo de Amazon EE. UU. para las gomitas Rootation por si mas adelante te decides: {dm_link}",
-            "Hola{g_name}, ya no te doy lata. Nomas te dejo el enlace oficial de Amazon EE. UU. guardado aqui por si despues te animas a pedirlas con calma, sin compromiso: {dm_link}",
+            "Hola{g_name}, te dejo el enlace de Amazon EE. UU. (Rootation Berberine Gummies) a mano por si luego te animas, sin compromiso. ¡Un abrazo y aquí sigo! {dm_link}",
+            "Hola{g_name}, último mensajito con cariño y cero presión: aquí queda el link de Amazon EE. UU. para Rootation Berberine Gummies por si luego te decides: {dm_link}",
+            "Hola{g_name}, ya no te doy lata. Dejo el enlace de Amazon EE. UU. (Rootation Berberine Gummies) guardado por si después te animas con calma, sin compromiso: {dm_link}",
         ),
     },
 }
@@ -4101,6 +4364,13 @@ def draft_followup_nudge(
 
     raw_text = pool[idx].format(g_name=g_name, dm_link=dm_link)
     clean_text = block2_ai.sanitize_plain_text(raw_text)
+    clean_text = enforce_concise_closer_copy(
+        clean_text,
+        dm_link,
+        max_chars=NUDGE_MAX_CHARS,
+        strip_unasked_phone=True,
+        gender_neutral=True,
+    )
     lint_ok, lint_issues = _lint_dm_with_bio(clean_text, required_link=dm_link)
     if not lint_ok:
         return {
