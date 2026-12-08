@@ -40,6 +40,9 @@ PERSONA_FLOW_ASSETS = {
     "carlos": "03_Persona_Carlos_ES.jpg",
     "maya": "04_Persona_Maya_EN.jpg",
     "lupita": "05_Persona_Lupita_ES.jpg",
+    "elena": "06_Persona_Elena_ES.jpg",
+    "hector": "07_Persona_Hector_ES.jpg",
+    "marisol": "08_Persona_Marisol_ES.jpg",
 }
 PERSONA_VISUAL_VOICES = {
     "sofia": (
@@ -57,6 +60,18 @@ PERSONA_VISUAL_VOICES = {
     "maya": (
         "the exact woman from the attached persona ingredient",
         "Immediate warm natural American English female voice right on frame one, zero pause",
+    ),
+    "elena": (
+        "the exact warm 52-year-old Colombian-American woman with tortoiseshell glasses and dark curly low bun from the attached persona ingredient",
+        "Immediate warm melodic Colombian-Miami US Spanish female voice right on frame one, zero pause",
+    ),
+    "hector": (
+        "the exact grounded 44-year-old Salvadoran-American working man with short trimmed beard and navy cap from the attached persona ingredient",
+        "Immediate friendly grounded Texas US Spanish male voice right on frame one, zero pause",
+    ),
+    "marisol": (
+        "the exact lively 41-year-old Puerto Rican-American woman with voluminous chestnut-auburn curls from the attached persona ingredient",
+        "Immediate upbeat witty Puerto Rican Orlando US Spanish female voice right on frame one, zero pause",
     ),
 }
 FLOW_PERSONA_ASSET = os.environ.get(
@@ -926,19 +941,33 @@ def _ensure_flow_ingredients_attached(required_assets: list[str]) -> int:
     return sum(1 for e in els if e.get("label") == "Ingredient")
 
 
-def build_product_locked_prompt(visual_prompt: str, spoken_line: str, page_key: str = "") -> str:
-    """Ensure every Flow prompt explicitly grounds the attached matte-burgundy Rootation jar & target persona."""
+def build_product_locked_prompt(
+    visual_prompt: str,
+    spoken_line: str,
+    page_key: str = "",
+    *,
+    include_jar: bool = True,
+) -> str:
+    """Ensure every Flow prompt explicitly grounds the target persona (and Rootation jar when include_jar=True)."""
     pk = (page_key or PAGE_KEY or "sofia").strip().lower()
     subject_desc, voice_desc = PERSONA_VISUAL_VOICES.get(pk, PERSONA_VISUAL_VOICES["sofia"])
     vis = visual_prompt.strip()
     low = vis.lower()
-    if "attached" not in low or "rootation" not in low:
-        vis = (
-            f"Using {subject_desc} holding the exact matte burgundy "
-            "Rootation Berberine Gummies jar from the attached jar ingredient upright at chest-high upper-frame "
-            "level so the white 'rootation' and 'berberine gummies' label stays sharp and readable: "
-            + vis
-        )
+    if include_jar:
+        if "attached" not in low or "rootation" not in low:
+            vis = (
+                f"Using {subject_desc} holding the exact matte burgundy "
+                "Rootation Berberine Gummies jar from the attached jar ingredient upright at chest-high upper-frame "
+                "level so the white 'rootation' and 'berberine gummies' label stays sharp and readable: "
+                + vis
+            )
+    else:
+        if "attached persona ingredient" not in low:
+            vis = (
+                f"Using {subject_desc} in authentic candid handheld 9:16 smartphone footage "
+                "(real-life creator sitcom moment, zero product pitch, natural everyday lighting): "
+                + vis
+            )
     return f'{vis} {voice_desc}: "{spoken_line.strip()}"'
 
 
@@ -1102,7 +1131,7 @@ def _ensure_flow_editor_ready(
         ),
         "",
     )
-    if "flow.google.com/project/" in live_url.lower():
+    if "flow.google.com" in live_url.lower() and "/project/" in live_url.lower():
         if not live_url.lower().startswith(("http://", "https://")):
             live_url = "https://" + live_url.lstrip("/")
         if lp.is_file():
@@ -1345,6 +1374,7 @@ def start_flow_generate_job(
     on_event: Any = None,
     page_key: str = "",
     source: str = "manual",
+    include_jar: bool = True,
 ) -> dict[str, Any]:
     lint = lint_flow_prompt(spoken_line=spoken_line, visual_prompt=visual_prompt, role=role)
     if not lint["ok"]:
@@ -1352,16 +1382,17 @@ def start_flow_generate_job(
 
     pk = (page_key or PAGE_KEY or "sofia").strip().lower()
     persona_asset = PERSONA_FLOW_ASSETS.get(pk, FLOW_PERSONA_ASSET)
-    req_assets = [FLOW_JAR_ASSET, persona_asset]
+    req_assets = [FLOW_JAR_ASSET, persona_asset] if include_jar else [persona_asset]
 
     with _FLOW_JOB_LOCK:
         if _FLOW_JOB["running"]:
             return {"ok": False, "error": "A Flow generation job is already running", "job": dict(_FLOW_JOB)}
-        full_prompt = build_product_locked_prompt(visual_prompt, spoken_line, page_key=pk)
+        full_prompt = build_product_locked_prompt(visual_prompt, spoken_line, page_key=pk, include_jar=include_jar)
+        stage_tag = f"{persona_asset} + jar" if include_jar else f"{persona_asset} (Daily Life)"
         _FLOW_JOB.update({
             "running": True,
             "state": "running",
-            "stage": f"Starting Ingredients-locked Google Flow job ({pk}: {persona_asset} + jar)...",
+            "stage": f"Starting Ingredients-locked Google Flow job ({pk}: {stage_tag})...",
             "started_at": time.time(),
             "finished_at": 0.0,
             "prompt": full_prompt,

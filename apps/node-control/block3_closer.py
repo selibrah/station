@@ -1622,8 +1622,17 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
         "send", "enviar", "send message", "enviar un me gusta", "adjuntar un archivo",
     }
 
+    max_x_seen = max(
+        (int(b[2]) for el in els for b in [el.get("bounds") or []] if len(b) >= 4),
+        default=1080,
+    )
+    compact_720 = 0 < max_x_seen <= 800
+    left_pane_x = 345 if compact_720 else 440
+    right_sidebar_x = 580 if compact_720 else 800
+    max_pane_x = max(700, max_x_seen - 15) if compact_720 else 1050
+
     has_right_sidebar = any(
-        (el.get("bounds") or [0])[0] >= 800
+        (el.get("bounds") or [0])[0] >= right_sidebar_x
         and (el.get("label") or "").replace("\u200b", "").strip() in sidebar_markers
         for el in els
         if el.get("bounds")
@@ -1646,20 +1655,20 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
         bounds = el.get("bounds") or []
         if low_lbl in excluded_input_labels or any(k in low_lbl for k in ("add label", "agregar etiqueta", "add note", "agregar nota")):
             continue
-        if bounds and len(bounds) >= 2 and bounds[0] >= 800 and bounds[1] < 1400:
+        if bounds and len(bounds) >= 2 and bounds[0] >= right_sidebar_x and bounds[1] < 1400:
             continue
-        if bounds and len(bounds) >= 4 and bounds[2] <= 440 and bounds[1] < 1400:
+        if bounds and len(bounds) >= 4 and bounds[2] <= left_pane_x and bounds[1] < 1400:
             continue
 
         score = 0
         y_pos = 0
         if bounds and len(bounds) >= 2:
             y_pos = int(bounds[1])
-            if 420 <= bounds[0] < 800:
+            if (left_pane_x - 20) <= bounds[0] < right_sidebar_x:
                 score += 50
-            if bounds[1] >= 1200:
+            if bounds[1] >= (950 if compact_720 else 1200):
                 score += 40
-            if bounds[1] >= 1800:
+            if bounds[1] >= (1200 if compact_720 else 1800):
                 score += 10
             if any(0 <= (ay - bounds[1]) <= 120 or abs(ay - bounds[1]) <= 120 for ay in composer_anchor_ys):
                 score += 60
@@ -1675,10 +1684,11 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             best_input_bounds = list(bounds) if bounds else []
 
     composer_y = int(best_input_bounds[1]) if len(best_input_bounds) >= 2 and best_input_bounds[1] >= 400 else 2500
+    default_hdr_x = 320 if compact_720 else 410
     header_min_x = (
-        max(250, min(410, int(best_input_bounds[0]) - 30))
-        if (best_input_bounds and len(best_input_bounds) >= 1 and 280 <= int(best_input_bounds[0]) < 440)
-        else 410
+        max(220 if compact_720 else 250, min(default_hdr_x, int(best_input_bounds[0]) - 30))
+        if (best_input_bounds and len(best_input_bounds) >= 1 and (230 if compact_720 else 280) <= int(best_input_bounds[0]) < left_pane_x)
+        else default_hdr_x
     )
 
     for el in els:
@@ -1716,35 +1726,35 @@ def parse_active_thread(snap: dict[str, Any], page_name: str = DEFAULT_PAGE_NAME
             and (
                 (
                     bounds[0] >= header_min_x
-                    and bounds[0] < 1050
-                    and (150 <= bounds[1] < 250 or (role == "heading" and 150 <= bounds[1] < 440))
+                    and bounds[0] < max_pane_x
+                    and (150 <= bounds[1] < 250 or (role == "heading" and 150 <= bounds[1] < left_pane_x))
                 )
                 or (
                     has_right_sidebar
-                    and bounds[0] >= 800
+                    and bounds[0] >= right_sidebar_x
                     and bounds[1] <= 265
                     and lbl not in sidebar_markers
                 )
                 or (
                     role == "button"
-                    and 440 <= bounds[0] <= 475
+                    and left_pane_x <= bounds[0] <= (left_pane_x + 35)
                     and 150 <= bounds[1] < composer_y
                     and len(lbl) <= 60
-                    and (len(bounds) < 4 or bounds[2] <= 520 or bounds[1] < 440)
+                    and (len(bounds) < 4 or bounds[2] <= (left_pane_x + 80) or bounds[1] < left_pane_x)
                 )
             )
         ):
             if lbl not in header_candidates:
                 header_candidates.append(lbl)
-        elif has_right_sidebar and bounds and len(bounds) >= 1 and bounds[0] >= 800:
+        elif has_right_sidebar and bounds and len(bounds) >= 1 and bounds[0] >= right_sidebar_x:
             continue
-        elif (role == "button" or (role == "text" and bounds and bounds[0] >= 170)) and lbl and len(lbl) >= 3:
-            if role == "button" and bounds and len(bounds) >= 1 and (bounds[0] < 440 or bounds[0] >= 1050):
+        elif (role == "button" or (role == "text" and bounds and bounds[0] >= (120 if compact_720 else 170))) and lbl and len(lbl) >= 3:
+            if role == "button" and bounds and len(bounds) >= 1 and (bounds[0] < left_pane_x or bounds[0] >= max_pane_x):
                 continue
             if role == "text" and bounds:
-                if bounds[0] >= 1050:
+                if bounds[0] >= max_pane_x:
                     continue
-                if len(bounds) >= 4 and bounds[2] <= 440:
+                if len(bounds) >= 4 and bounds[2] <= left_pane_x:
                     continue
             if bounds and len(bounds) >= 2 and bounds[1] >= composer_y:
                 continue

@@ -110,6 +110,9 @@ HOOK_GENE_CATALOG: list[dict[str, Any]] = [
             "sofia": "Oye amiga, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar.",
             "carlos": "Oye compa, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar.",
             "lupita": "Oye mija, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar.",
+            "elena": "Después de doce horas paradas no quiero cuatro frascos, dos gomitas ricas y listo. ¿Las conocías?",
+            "hector": "En la calle no cargo polvos ni seis botes, dos gomitas en mi lonchera y sigo firme.",
+            "marisol": "Antes tenía seis frascos gigantes ocupando la cocina, ahora dejo uno chiquito que sí termino.",
         },
     },
     {
@@ -120,6 +123,9 @@ HOOK_GENE_CATALOG: list[dict[str, Any]] = [
             "sofia": "Si a las nueve te da antojo dulce amiga, prueba dos gomitas con la cena.",
             "carlos": "Si a las nueve te da antojo dulce compa, prueba dos gomitas con la cena.",
             "lupita": "Si a las nueve te da antojo dulce mija, prueba dos gomitas con la cena.",
+            "elena": "Si sales del turno a las siete con antojo dulce, prueba estas dos gomitas sin azúcar.",
+            "hector": "Si a las tres en la ruta te pegan las ganas de donas, prueba estas dos gomitas.",
+            "marisol": "Si entre clientas y cena te da antojo dulce, mira estas dos gomitas sabor mora en Amazon.",
         },
     },
     {
@@ -130,6 +136,9 @@ HOOK_GENE_CATALOG: list[dict[str, Any]] = [
             "sofia": "Dejé las gotas amargas amiga, ahora tomo dos gomitas de berberina en Amazon USA.",
             "carlos": "Dejé las gotas amargas compa, ahora tomo dos gomitas de berberina en Amazon USA.",
             "lupita": "Dejé las gotas amargas mija, ahora tomo dos gomitas de berberina en Amazon USA.",
+            "elena": "Cansada de polvos amargos en el break, ahora llevo dos gomitas de berberina de Amazon USA.",
+            "hector": "Nada de mezclar polvos en la camioneta, mejor dos gomitas de berberina que pedí en Amazon.",
+            "marisol": "Mi clienta vio este frasquito en mi estación y me pidió el enlace de Amazon USA.",
         },
     },
     {
@@ -185,6 +194,202 @@ HOOK_GENE_CATALOG: list[dict[str, Any]] = [
 ]
 
 _GENE_CATALOG_BY_ID: dict[str, dict[str, Any]] = {g["gene_id"]: g for g in HOOK_GENE_CATALOG}
+
+# Hollywood Daily-Life Sitcom & Soft-Bridge Episode Bank (0% medical claims, 14-18w, Andromeda Set-tagged)
+DAILY_LIFE_EPISODES: dict[str, list[dict[str, Any]]] = {
+    "elena": [
+        {
+            "episode_id": "elena_ep1_car_silence",
+            "episode_type": "daily_life",
+            "set_id": "set_c_car_dusk",
+            "title": "10 Minutos de Silencio Post-Turno",
+            "spoken_line": "Salir de un turno de doce horas y quedarte muda diez minutos en el carro. ¿Terapia gratis?",
+            "visual_prompt": "Handheld 9:16 vertical eye-level selfie video inside a parked compact sedan in a dimly lit Miami parking garage at dusk, taking off tortoiseshell eyeglasses and leaning her head back with a relieved half-laugh at the camera, matte teal scrubs, authentic smartphone lighting.",
+            "caption": "Salir de un turno de 12 horas y quedarte en silencio 10 minutos en el carro antes de entrar a casa… ¿terapia gratis o solo me pasa a mí? 🩺🚗😅 #TurnosDe12Horas #VidaReal #Miami",
+        },
+        {
+            "episode_id": "elena_ep2_pastelitos_3pm",
+            "episode_type": "daily_life",
+            "set_id": "set_a_breakroom",
+            "title": "Pastelitos a las 3 PM",
+            "spoken_line": "Camila trajo pastelitos de guayaba a las tres de la tarde… díganme cómo sobrevivo este turno.",
+            "visual_prompt": "Handheld 9:16 vertical eye-level smartphone video sitting in a bright plain clinic breakroom holding a big stainless insulated tumbler, leaning slightly closer to camera with wide amused eyes and a playful whisper grin, matte teal scrubs, natural overhead and window light.",
+            "caption": "Siempre hay una compañera que trae pastelitos calientitos a las 3 de la tarde y nos destruye la disciplina 😂🥐 ¿En su trabajo pasa igual? #EnElBreak #LatinaEnUSA #VidaDeTurno",
+        },
+        {
+            "episode_id": "elena_ep3_mama_llamadas",
+            "episode_type": "daily_life",
+            "set_id": "set_b_morning_cafecito",
+            "title": "Mi Mamá y el Almuerzo",
+            "spoken_line": "Mi mamá me llama cuatro veces por turno solo para preguntar si ya almorcé. ¿Las suyas igual?",
+            "visual_prompt": "Handheld 9:16 vertical eye-level morning video in a sunlit Miami kitchen wearing a soft coral linen blouse, pouring dark espresso from a silver aluminum stovetop greca moka pot into a tiny white ceramic cup, shaking her head laughing affectionately at the camera.",
+            "caption": "Tengo 52 años y mi mamá todavía me llama cuatro veces al día para revisar si ya almorcé ☕❤️ ¿Las mamás latinas jamás cambian verdad? #Cafecito #MamaLatina #Miami",
+        },
+        {
+            "episode_id": "elena_ep4_ritual_break",
+            "episode_type": "soft_bridge",
+            "set_id": "set_a_breakroom",
+            "title": "Adiós Máquina de Dulces",
+            "spoken_line": "Antes a las tres de la tarde arrasaba con la máquina de dulces… hoy ya tengo mi ritual.",
+            "visual_prompt": "Handheld 9:16 vertical eye-level candid video in matte teal scrubs unzipping a canvas work tote on a plain breakroom table, setting down an insulated water bottle calmly and smiling knowingly at the camera, authentic natural daylight.",
+            "caption": "Antes a las 3 PM caía directo en la máquina de dulces del trabajo 😅 Ahora cargo mi ritual sencillo en el bolso y llego entera a casa. ¿Qué llevan ustedes en su lonchera? 👇",
+        },
+    ],
+    "hector": [
+        {
+            "episode_id": "hector_ep1_nota_gps",
+            "episode_type": "daily_life",
+            "set_id": "set_a_van_cab",
+            "title": "La Nota de Mi Esposa en la Lonchera",
+            "spoken_line": "Mi esposa me empacó lonche sano con una nota: no pases por tacos, veo tu GPS. ¿Es legal?",
+            "visual_prompt": "Handheld 9:16 vertical eye-level smartphone selfie video sitting inside the cab of a parked white delivery van in bright Texas daylight, holding up a yellow folded sticky note from a blue insulated lunch cooler on the passenger seat and laughing in disbelief at the camera.",
+            "caption": "Mi esposa me manda lonche sano con advertencia de GPS incluida 😂🚚 Etiqueta a la persona que también te vigila los tacos 👇 #EnLaRuta #Dallas #VidaDeChofer",
+        },
+        {
+            "episode_id": "hector_ep2_cafe_5am",
+            "episode_type": "daily_life",
+            "set_id": "set_b_garage_dawn",
+            "title": "5:30 AM en Texas",
+            "spoken_line": "A las cinco en Texas o tomas café negro o no arrancas. ¿Quién ya salió?",
+            "visual_prompt": "Handheld 9:16 vertical eye-level early-morning video in a home garage with cool dawn blue sky through the open garage door behind him, screwing the lid onto a rugged stainless coffee thermos and giving an energetic nod to the camera.",
+            "caption": "5:30 AM en Dallas y ya arrancando ruta ☕🚚 ¿A qué hora salen a trabajar ustedes hoy mi gente? Reportense abajo 👇 #Madrugadores #Texas #TrabajoReal",
+        },
+        {
+            "episode_id": "hector_ep3_recibo_gasolinera",
+            "episode_type": "daily_life",
+            "set_id": "set_a_van_cab",
+            "title": "Solo Entré por Gasolina",
+            "spoken_line": "Solo entré a echar gasolina y salí con café, galletas y agua por veintidós dólares. ¿Pasa igual?",
+            "visual_prompt": "Handheld 9:16 vertical eye-level smartphone video inside a parked delivery van seat shaking a crinkled paper receipt in one hand while grinning wryly at the camera, bright windshield daylight, authentic candid footage.",
+            "caption": "Entras a la gasolinera solo a echar combustible y sales con recibo de 22 dólares 😭⛽ ¿A quién más le pasa en la carretera? #Gasolinera #EnLaRuta #VidaReal",
+        },
+        {
+            "episode_id": "hector_ep4_patio_atardecer",
+            "episode_type": "soft_bridge",
+            "set_id": "set_c_backyard_sunset",
+            "title": "Dejé las Latas de Energía",
+            "spoken_line": "Antes a las tres me bajaba dos latas de energía… ahora guardo algo más práctico en el carro.",
+            "visual_prompt": "Handheld 9:16 vertical eye-level golden-hour video with cap off in a heather-gray cotton tee sitting on a Texas backyard patio chair after work, leaning forward talking honestly to the camera like a buddy, warm amber sunset light.",
+            "caption": "Antes vivía a pura lata de energía en la tarde y llegaba fundido a la casa 😅 Cambié por un hábito de 10 segundos que cabe en la guantera. ¿Qué hacen ustedes para aguantar el día? 👇",
+        },
+    ],
+    "marisol": [
+        {
+            "episode_id": "marisol_ep1_cafe_galletas",
+            "episode_type": "daily_life",
+            "set_id": "set_a_salon_mirror",
+            "title": "Café Helado y Tres Galletas",
+            "spoken_line": "Entre clienta y clienta me di cuenta que solo tomé café helado y tres galletas. ¿Quién más vive así?",
+            "visual_prompt": "Handheld 9:16 vertical eye-level selfie video standing by a bright warm Orlando hair salon mirror in her matte black stylist apron over a warm terracotta knit top, holding a hairbrush in one hand and an iced cafe con leche in the other, laughing dramatically at herself into camera.",
+            "caption": "9 horas parada en el salón y a las 4 PM me acuerdo que solo tomé café helado 😂💇‍♀️ ¿Quién más trabaja sin parar y se olvida de comer? 👇 #Estilista #Orlando #VidaReal",
+        },
+        {
+            "episode_id": "marisol_ep2_cartulina_domingo",
+            "episode_type": "daily_life",
+            "set_id": "set_b_carpool_line",
+            "title": "Cartulina Verde el Domingo",
+            "spoken_line": "Domingo a las nueve de la noche y mi hijo dice: mami necesito cartulina verde mañana. ¿Les pasa?",
+            "visual_prompt": "Handheld 9:16 vertical eye-level selfie video in a casual denim jacket sitting in her parked SUV in the sunny afternoon school pickup line holding an iced coffee, wide eyes of hilarious mom disbelief into camera, bright Florida daylight.",
+            "caption": "El clásico infarto de domingo a las 9:15 PM: 'mami necesito cartulina verde para mañana' 😭🚗 Mamás, digan presente abajo 👇 #VidaDeMama #Carpool #Florida",
+        },
+        {
+            "episode_id": "marisol_ep3_tjmaxx_velas",
+            "episode_type": "daily_life",
+            "set_id": "set_d_store_lot",
+            "title": "Solo Fui por una Toalla",
+            "spoken_line": "Entré a TJ Maxx solo por una toalla… y salí con tres velas que ni necesitaba. ¿Me entienden?",
+            "visual_prompt": "Handheld 9:16 vertical eye-level candid video walking across a sunny Orlando store parking lot holding a reusable shopping tote bag, covering her mouth laughing guiltily at camera, natural bright daylight movement.",
+            "caption": "Prometí que solo iba por una toalla y terminé adoptando tres velas y una taza 😂🛍️ ¿Qué tienda tiene ese efecto mágico en ustedes? 👇 #TJMaxx #Compras #LatinaEnUSA",
+        },
+        {
+            "episode_id": "marisol_ep4_alacena_frascos",
+            "episode_type": "soft_bridge",
+            "set_id": "set_c_kitchen_island",
+            "title": "Un Solo Frasco que Sí Termino",
+            "spoken_line": "Antes tenía seis frascos gigantes ocupando media cocina… ahora dejé uno chiquito que sí termino. ¿Y tú?",
+            "visual_prompt": "Handheld 9:16 vertical eye-level video at a bright clean kitchen island sliding three plain oversized white bottles aside with an amused grimace, leaving a tidy counter space with a warm smile to camera, natural kitchen daylight.",
+            "caption": "Si una rutina toma más de 30 segundos entre el salón y los niños, no la voy a hacer 😅 Por fin dejé solo lo práctico. ¿Cuántos frascos olvidados tienen en la cocina? 👇",
+        },
+    ],
+    "sofia": [
+        {
+            "episode_id": "sofia_ep1_unas_9pm",
+            "episode_type": "daily_life",
+            "set_id": "set_b_evening_couch",
+            "title": "El Truco de las Uñas a las 9 PM",
+            "spoken_line": "Pintarme las uñas a las nueve es mi truco secreto… con uñas frescas no puedo abrir galletas. ¿Funciona?",
+            "visual_prompt": "Handheld 9:16 vertical eye-level selfie video in a cozy olive cardigan on her living room couch at night, carefully brushing rose-red nail polish onto her fingernails, looking up at the camera with a mischievous laugh, warm home lamp lighting.",
+            "caption": "Mi truco secreto de las 9 PM: pintarme las uñas para no poder abrir el paquete de galletas 💅😂 ¿Genio o locura? Cuéntenme abajo 👇 #VidaReal #RutinaNocturna #Houston",
+        },
+        {
+            "episode_id": "sofia_ep2_pollo_costco",
+            "episode_type": "daily_life",
+            "set_id": "set_c_suv_parking",
+            "title": "El Pollo de 5 Dólares en Costco",
+            "spoken_line": "Entré a Costco solo por el pollo de cinco dólares… y salí con ciento ochenta. ¿A quién más?",
+            "visual_prompt": "Handheld 9:16 eye-level smartphone video inside a parked SUV in daylight holding a long white store receipt and shaking her head laughing in disbelief, gold hoop earrings, natural windshield daylight.",
+            "caption": "Entré a Costco 'solo por el pollo de 5 dólares' y salí con el recibo más largo que una novela 😂🛒 ¿Cuál fue su último total en Costco? 👇 #Costco #LatinaEnUSA",
+        },
+    ],
+}
+
+
+def pick_daily_life_episode(
+    page_key: str,
+    *,
+    recent_episode_ids: list[str] | None = None,
+    recent_set_ids: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Pick the next Andromeda-diverse Daily-Life or Soft-Bridge episode (never repeating the last set back-to-back)."""
+    pk = (page_key or "sofia").strip().lower()
+    bank = DAILY_LIFE_EPISODES.get(pk) or []
+    if not bank:
+        return None
+    recent_eps = set(recent_episode_ids or [])
+    last_set = (recent_set_ids or [""])[-1] if recent_set_ids else ""
+    # Prefer unseen episodes in a DIFFERENT visual set from the last clip (Andromeda Entity-ID rule)
+    fresh_diff_set = [ep for ep in bank if ep["episode_id"] not in recent_eps and ep["set_id"] != last_set]
+    if fresh_diff_set:
+        return dict(fresh_diff_set[0])
+    diff_set = [ep for ep in bank if ep["set_id"] != last_set]
+    if diff_set:
+        return dict(diff_set[len(recent_eps) % len(diff_set)])
+    return dict(bank[len(recent_eps) % len(bank)])
+
+
+def _recent_autopilot_history(page_key: str, limit: int = 12) -> tuple[list[str], list[str], list[str]]:
+    """Return (recent_episode_ids, recent_set_ids, recent_episode_types) for a page from tournament log."""
+    pk = (page_key or "").strip().lower()
+    tlog = _read_json(TOURNAMENT_LOG_FILE, [])
+    if not isinstance(tlog, list):
+        return [], [], []
+    eps: list[str] = []
+    sets: list[str] = []
+    types: list[str] = []
+    for entry in tlog[-60:]:
+        if not isinstance(entry, dict) or str(entry.get("page_key") or "").lower() != pk:
+            continue
+        if entry.get("episode_id"):
+            eps.append(str(entry["episode_id"]))
+        if entry.get("set_id"):
+            sets.append(str(entry["set_id"]))
+        types.append(str(entry.get("episode_type") or "direct_closer"))
+    return eps[-limit:], sets[-limit:], types[-limit:]
+
+
+def should_pick_daily_life_slot(page_key: str, daily_life_ratio: float) -> bool:
+    """Deterministic Trojan-Horse slot mixer: maintains target daily_life_ratio without random drift."""
+    ratio = max(0.0, min(1.0, float(daily_life_ratio or 0.0)))
+    if ratio <= 0.0:
+        return False
+    if ratio >= 1.0:
+        return True
+    _, _, recent_types = _recent_autopilot_history(page_key, limit=6)
+    if not recent_types:
+        return True  # Always open fresh/warmup pages with a pure Daily Life creator clip first!
+    dl_count = sum(1 for t in recent_types if t in ("daily_life", "soft_bridge"))
+    actual_ratio = dl_count / float(len(recent_types))
+    return actual_ratio < ratio
 _GRADE_SELECTION_WEIGHTS: dict[str, float] = {
     "WINNER": 2.2,
     "SCALE": 1.4,
@@ -551,6 +756,24 @@ def _default_visual_for_page(page_key: str) -> str:
             "Handheld smartphone selfie in home kitchen, lively 67yo Mexican-American grandmother "
             "holding the matte-burgundy Rootation Berberine Gummies jar upright at chest-high eye-level, "
             "natural window light, slight handheld sway."
+        )
+    if pk == "elena":
+        return (
+            "Handheld smartphone selfie in sunlit Miami kitchen, warm 52yo Colombian-American woman with tortoiseshell glasses "
+            "and dark curly low bun in soft coral blouse holding the matte-burgundy Rootation Berberine Gummies jar upright at chest level, "
+            "natural Florida morning window light, slight handheld sway."
+        )
+    if pk == "hector":
+        return (
+            "Handheld smartphone video inside a parked white Texas delivery van cab in daylight, 44yo Salvadoran-American man "
+            "in plain navy cap and charcoal polo holding the matte-burgundy Rootation Berberine Gummies jar next to his blue lunch cooler, "
+            "bright windshield daylight, slight handheld sway."
+        )
+    if pk == "marisol":
+        return (
+            "Handheld smartphone selfie at a bright Orlando hair-stylist station, lively 41yo Puerto Rican-American woman "
+            "with voluminous chestnut-auburn curls in matte black stylist apron over terracotta top holding the matte-burgundy Rootation Berberine Gummies jar upright at chest level, "
+            "warm natural daylight, slight handheld sway."
         )
     return (
         "Handheld smartphone selfie in bright US home kitchen, 48yo US Hispanic woman "
@@ -1341,19 +1564,49 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
                 _AP_STATE["stage_detail"] = cap_reason
                 return {"ok": True, "skipped": True, "reason": cap_reason}
 
-        # Stage 1: $0 AI Strategist Brief (up to 2 tries, then deterministic winning-gene fallback)
-        emit("ok", "strategizing", f"Stage 1/5 ({pg_name}): Designing next winning A/B Reel hook from live objections & winning genes ($0)...", page_key=pk)
+        # Stage 1: Check Trojan-Horse Daily-Life ratio first; otherwise $0 AI Strategist Brief + winning-gene fallback
+        pg_dl_ratio = float(pg.get("daily_life_ratio") or 0.0)
         brief = None
-        for _ in range(2):
-            cand = generate_ai_growth_brief(page_key=pk)
-            if cand.get("ok") and (cand.get("lint_a") or {}).get("ok"):
-                brief = cand
-                break
-            time.sleep(1.0)
+        if pg_dl_ratio > 0.0 and should_pick_daily_life_slot(pk, pg_dl_ratio):
+            rec_eps, rec_sets, _ = _recent_autopilot_history(pk, limit=12)
+            ep = pick_daily_life_episode(pk, recent_episode_ids=rec_eps, recent_set_ids=rec_sets)
+            if ep:
+                ep_lint = block2_ai.lint_flow_prompt(spoken_line=ep["spoken_line"], visual_prompt=ep["visual_prompt"], role="hook")
+                if ep_lint.get("ok"):
+                    brief = {
+                        "ok": True,
+                        "title": ep["title"],
+                        "arm_a_hook": ep["spoken_line"],
+                        "arm_b_hook": "",
+                        "visual_prompt": ep["visual_prompt"],
+                        "caption": ep.get("caption") or "",
+                        "episode_id": ep["episode_id"],
+                        "episode_type": ep["episode_type"],
+                        "set_id": ep["set_id"],
+                        "gene_id": f"daily::{ep['episode_id']}",
+                        "hook_label": f"Daily Life: {ep['title']}",
+                        "attribution_grade": "CREATOR",
+                        "draft_source": "daily_life_bible",
+                        "lint_a": ep_lint,
+                    }
+                    emit("ok", "strategizing", f"Stage 1/5 ({pg_name}): Selected Trojan-Horse {ep['episode_type']} episode '{ep['title']}' ({ep['set_id']})...", page_key=pk)
+
         if not brief:
-            brief = build_deterministic_stage1_brief_fallback(pk)
-            if not brief.get("ok") or not (brief.get("lint_a") or {}).get("ok"):
-                raise RuntimeError("Strategist could not produce a Flow Pre-Flight PASS hook — 0 credits spent")
+            emit("ok", "strategizing", f"Stage 1/5 ({pg_name}): Designing next winning A/B Reel hook from live objections & winning genes ($0)...", page_key=pk)
+            for _ in range(2):
+                cand = generate_ai_growth_brief(page_key=pk)
+                if cand.get("ok") and (cand.get("lint_a") or {}).get("ok"):
+                    brief = cand
+                    break
+                time.sleep(1.0)
+            if not brief:
+                brief = build_deterministic_stage1_brief_fallback(pk)
+                if not brief.get("ok") or not (brief.get("lint_a") or {}).get("ok"):
+                    raise RuntimeError("Strategist could not produce a Flow Pre-Flight PASS hook — 0 credits spent")
+
+        is_daily_life = str(brief.get("episode_type") or "") == "daily_life"
+        is_soft_bridge = str(brief.get("episode_type") or "") == "soft_bridge"
+        include_jar_in_flow = not (is_daily_life or is_soft_bridge)
 
         title = brief["title"]
         arm_a = brief["arm_a_hook"]
@@ -1396,10 +1649,29 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             if max_cr > 0 and (int(usage.get("credits_24h") or 0) + credits_spent_cycle + FLOW_CLIP_COST) > max_cr:
                 break
             takes_attempted += 1
-            cue = TOURNAMENT_CAMERA_CUES[(take_idx - 1) % len(TOURNAMENT_CAMERA_CUES)]
-            take_visual = f"{visual.rstrip('. ')}. {cue}"
+            if include_jar_in_flow:
+                cue = TOURNAMENT_CAMERA_CUES[(take_idx - 1) % len(TOURNAMENT_CAMERA_CUES)]
+                take_visual = f"{visual.rstrip('. ')}. {cue}"
+            else:
+                take_visual = visual.rstrip(". ") + ". Authentic candid handheld smartphone selfie framing, natural real-life lighting, zero product pitch."
             emit("ok", "generating_flow", f"Stage 2/5 ({pg_name} Take {take_idx}/{n_takes}): Generating 8s 9:16 video in Google Flow ({FLOW_CLIP_COST} cr)...", page_key=pk)
-            fl_start = block2_ai.start_flow_generate_job(spoken_line=arm_a, visual_prompt=take_visual, role="hook", on_event=on_event, page_key=pk)
+            if include_jar_in_flow:
+                fl_start = block2_ai.start_flow_generate_job(
+                    spoken_line=arm_a,
+                    visual_prompt=take_visual,
+                    role="hook",
+                    on_event=on_event,
+                    page_key=pk,
+                )
+            else:
+                fl_start = block2_ai.start_flow_generate_job(
+                    spoken_line=arm_a,
+                    visual_prompt=take_visual,
+                    role="hook",
+                    on_event=on_event,
+                    page_key=pk,
+                    include_jar=False,
+                )
             if not fl_start.get("ok"):
                 err_msg = str(fl_start.get("error") or "Flow start blocked")
                 failed_takes.append({"take_idx": take_idx, "reason": err_msg})
@@ -1470,6 +1742,9 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             "page_key": pk,
             "page_name": pg_name,
             "title": title,
+            "episode_id": str(brief.get("episode_id") or ""),
+            "episode_type": str(brief.get("episode_type") or "direct_closer"),
+            "set_id": str(brief.get("set_id") or ""),
             "gene_id": str(brief.get("gene_id") or ""),
             "hook_label": str(brief.get("hook_label") or title),
             "attribution_grade": str(brief.get("attribution_grade") or "TEST"),
@@ -1487,14 +1762,25 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         })
         emit("ok", "tournament_winner", f"Tournament Winner ({pg_name}): Take #{winner['take_idx']} ({winner['score']}/100) beat {len(discarded_files)} take(s)", page_key=pk)
 
-        # Stage 3: Block 6 Broadcast Studio 9:16 Reels Factory + Karaoke Captions + 4K Jar B-roll + -14 LUFS
-        out_stem = f"{pk.upper()}_Auto_{time.strftime('%m%d_%H%M')}_Bio150"
-        c_author, c_question = _pick_broadcast_comment_bubble(pk)
-        emit("ok", "assembling_reel", f"Stage 3/5 ({pg_name}): Assembling Broadcast Studio 1080x1920 Reel + Karaoke + 4K Jar ({broll_pick['name'] if broll_pick else 'none'})...", page_key=pk)
+        # Stage 3: Block 6 Broadcast Studio 9:16 Reels Factory (pure creator polish for Daily Life; 4K Jar B-roll + badge for Direct Closers)
+        out_tag = "DailyLife" if (is_daily_life or is_soft_bridge) else "Bio150"
+        out_stem = f"{pk.upper()}_Auto_{time.strftime('%m%d_%H%M')}_{out_tag}"
+        if is_daily_life or is_soft_bridge:
+            c_author, c_question = "", ""
+            use_broll_path = ""
+            use_broll_sec = 0.0
+            use_badge = ""
+            emit("ok", "assembling_reel", f"Stage 3/5 ({pg_name}): Polishing pure {brief.get('episode_type')} 1080x1920 Reel (Karaoke + -14 LUFS, zero product B-roll)...", page_key=pk)
+        else:
+            c_author, c_question = _pick_broadcast_comment_bubble(pk)
+            use_broll_path = broll_pick["path"] if broll_pick else ""
+            use_broll_sec = cfg["broll_sec"]
+            use_badge = _pick_callout_badge(brief, pk)
+            emit("ok", "assembling_reel", f"Stage 3/5 ({pg_name}): Assembling Broadcast Studio 1080x1920 Reel + Karaoke + 4K Jar ({broll_pick['name'] if broll_pick else 'none'})...", page_key=pk)
         bld = block6_factory.start_build_reel_job(
             hook_path=winner["file_path"],
-            broll_path=broll_pick["path"] if broll_pick else "",
-            broll_sec=cfg["broll_sec"],
+            broll_path=use_broll_path,
+            broll_sec=use_broll_sec,
             script_text=arm_a,
             output_name=out_stem,
             page_key=pk,
@@ -1502,7 +1788,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             broadcast_mode=True,
             comment_author=c_author,
             comment_question=c_question,
-            callout_badge=_pick_callout_badge(brief, pk),
+            callout_badge=use_badge,
             enable_karaoke=True,
             enable_face_safe=True,
             enable_dynamic_zoom=True,
@@ -1539,10 +1825,14 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
             prediction=brief.get("hypothesis") or "",
         )
 
-        # Stage 4: Draft compliant #ad 0-link Spanish caption ($0)
-        emit("ok", "drafting_caption", f"Stage 4/5 ({pg_name}): Drafting compliant #ad caption for {final_file} ($0)...", page_key=pk)
-        cap_res = block7_publisher.draft_reel_caption_ai(final_file, angle=title, page_key=pk)
-        caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else f"{arm_a} Mira el enlace en mi bio #ad #Bienestar #Berberina"
+        # Stage 4: Pure creator engagement caption for Daily Life; compliant #ad 0-link caption for Direct Closers
+        if is_daily_life or is_soft_bridge:
+            caption = str(brief.get("caption") or "").strip() or f"{arm_a} ¿A quién más le pasa? Cuéntame abajo 👇"
+            emit("ok", "drafting_caption", f"Stage 4/5 ({pg_name}): Using organic creator engagement caption for {final_file} (0% pitch)...", page_key=pk)
+        else:
+            emit("ok", "drafting_caption", f"Stage 4/5 ({pg_name}): Drafting compliant #ad caption for {final_file} ($0)...", page_key=pk)
+            cap_res = block7_publisher.draft_reel_caption_ai(final_file, angle=title, page_key=pk)
+            caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else f"{arm_a} Mira el enlace en mi bio #ad #Bienestar #Berberina"
 
         # Stage 5: Schedule for next staggered US Prime Time (or leave ready_only)
         sched_label = "ready_to_post/ (Ready Only)"

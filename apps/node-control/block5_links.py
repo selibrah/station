@@ -53,11 +53,17 @@ CANONICAL_PAGE_BIO_SLUGS: dict[str, str] = {
     "sofia": "lpsneg",
     "carlos": "slgfhg",
     "lupita": "zrpgtq",
+    "elena": "npgjdi",
+    "hector": "cmgowu",
+    "marisol": "eluxqf",
 }
 CANONICAL_PAGE_BIO_URLS: dict[str, str] = {
     "sofia": "https://linktw.in/lpsneg",
     "carlos": "https://linktwin.co/slgfhg",
     "lupita": "https://linktwin.co/zrpgtq",
+    "elena": "https://linktwin.co/npgjdi",
+    "hector": "https://linktwin.co/cmgowu",
+    "marisol": "https://linktwin.co/eluxqf",
 }
 
 # Commission multiplier metadata (Rootation Amazon Lens creator program)

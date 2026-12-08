@@ -224,13 +224,15 @@ def load_pages(pages_file: Path | None = None) -> list[dict[str, Any]]:
         items = [copy.deepcopy(x) for x in DEFAULT_PAGES]
         _write_json(p, items)
         return items
-    # Ensure all default pages exist if upgrading from an older list
+    # Ensure all default pages exist if upgrading from an older list (skipped on isolated custom-roster nodes like Phone #2)
+    custom_roster = os.environ.get("NODE_CONTROL_CUSTOM_ROSTER", "").strip().lower() in ("1", "true", "yes")
     existing_keys = {x.get("page_key") for x in items if isinstance(x, dict)}
     changed = False
-    for dp in DEFAULT_PAGES:
-        if dp["page_key"] not in existing_keys:
-            items.append(copy.deepcopy(dp))
-            changed = True
+    if not custom_roster:
+        for dp in DEFAULT_PAGES:
+            if dp["page_key"] not in existing_keys:
+                items.append(copy.deepcopy(dp))
+                changed = True
     for pg in items:
         if isinstance(pg, dict) and _backfill_page_v28(pg):
             changed = True
@@ -495,8 +497,19 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
             return {"ok": False, "error": f"Set Facebook Business Suite asset_id for '{target['page_name']}' before enabling live automation"}
         target["enabled"] = want_on
 
+    if "experiment_arm" in updates:
+        arm_val = str(updates.get("experiment_arm") or "").strip().lower()[:24]
+        if arm_val in ("", "control", "moderate", "aggressive", "protected"):
+            target["experiment_arm"] = arm_val
+    if "daily_life_ratio" in updates and updates["daily_life_ratio"] is not None:
+        try:
+            target["daily_life_ratio"] = round(max(0.0, min(1.0, float(updates["daily_life_ratio"]))), 2)
+        except Exception:
+            pass
+
+    max_reel_hi = 12 if str(target.get("experiment_arm") or "").lower() == "aggressive" else 6
     clamp_fields: dict[str, tuple[int, int]] = {
-        "daily_reel_cap": (1, 6),
+        "daily_reel_cap": (1, max_reel_hi),
         "daily_credit_cap": (0, 5000),
         "takes_per_reel": (1, 4),
         "dm_hr_cap": (2, 25),
@@ -561,8 +574,10 @@ def create_page(payload: dict[str, Any], pages_file: Path | None = None) -> dict
     mode = str(payload.get("mode") or "exploit").strip()
     if mode not in ("exploit", "crazy_lab"):
         mode = "exploit"
+    exp_arm = str(payload.get("experiment_arm") or "").strip().lower()[:24]
+    max_reel_hi = 12 if exp_arm == "aggressive" else 6
     try:
-        daily_reel_cap = max(1, min(6, int(payload.get("daily_reel_cap") or 2)))
+        daily_reel_cap = max(1, min(max_reel_hi, int(payload.get("daily_reel_cap") or 2)))
     except Exception:
         daily_reel_cap = 2
     enabled = bool(payload.get("enabled", True))
