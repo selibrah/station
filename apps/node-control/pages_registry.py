@@ -238,6 +238,26 @@ def _backfill_page_v28(pg: dict[str, Any]) -> bool:
     return changed
 
 
+def _is_custom_roster_node(pages_file: Path) -> bool:
+    """Return True if NODE_CONTROL_CUSTOM_ROSTER is enabled in env or sibling data/node.env."""
+    if os.environ.get("NODE_CONTROL_CUSTOM_ROSTER", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    env_file = pages_file.parent / "node.env"
+    if env_file.is_file():
+        try:
+            for raw_line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = raw_line.strip()
+                if s.startswith("export "):
+                    s = s[7:].strip()
+                if s.startswith("NODE_CONTROL_CUSTOM_ROSTER="):
+                    val = s.split("=", 1)[1].strip().strip('"').strip("'").lower()
+                    if val in ("1", "true", "yes"):
+                        return True
+        except Exception:
+            pass
+    return False
+
+
 def load_pages(pages_file: Path | None = None) -> list[dict[str, Any]]:
     p = pages_file or PAGES_FILE
     items = _read_json(p, None)
@@ -246,7 +266,7 @@ def load_pages(pages_file: Path | None = None) -> list[dict[str, Any]]:
         _write_json(p, items)
         return items
     # Ensure all default pages exist if upgrading from an older list (skipped on isolated custom-roster nodes like Phone #2)
-    custom_roster = os.environ.get("NODE_CONTROL_CUSTOM_ROSTER", "").strip().lower() in ("1", "true", "yes")
+    custom_roster = _is_custom_roster_node(p)
     existing_keys = {x.get("page_key") for x in items if isinstance(x, dict)}
     changed = False
     if not custom_roster:

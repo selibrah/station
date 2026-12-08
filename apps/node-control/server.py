@@ -44,6 +44,35 @@ try:
 except ImportError:  # pragma: no cover
     ZoneInfo = None  # type: ignore[assignment]
 
+
+def _bootstrap_node_env() -> None:
+    """Load data/node.env into os.environ BEFORE importing block modules (guards custom-roster nodes like Phone #2)."""
+    data_dir = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
+    env_file = data_dir / "node.env"
+    if not env_file.is_file():
+        return
+    try:
+        for raw_line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = raw_line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith("export "):
+                s = s[7:].strip()
+            if "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                v = v[1:-1]
+            if k:
+                os.environ.setdefault(k, v)
+    except Exception:
+        pass
+
+
+_bootstrap_node_env()
+
 import block2_ai
 import block3_closer
 import block4_comments
