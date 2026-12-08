@@ -110,7 +110,6 @@ def _default_peer_nodes_for_host() -> list[dict[str, str]]:
                 "node_id": "phone2",
                 "label": "Wave 2",
                 "urls": [
-                    "http://100.110.43.26:19840",
                     "https://jazolino-phone2.taile2f93c.ts.net/node-control",
                 ],
             }
@@ -654,7 +653,7 @@ def collect_client_session(ws: dict[str, Any], *, data_dir: Path | None = None) 
             futs = [ex.submit(_fetch_peer_snapshot, p, slug, tok) for p in peers]
             for f in futs:
                 try:
-                    res = f.result(timeout=5.0)
+                    res = f.result(timeout=8.0)
                     if isinstance(res, dict) and res.get("ok"):
                         snapshots.append(res)
                 except Exception:
