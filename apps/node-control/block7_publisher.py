@@ -1134,9 +1134,21 @@ def stage_reel_for_brave(filename: str) -> Path:
     shutil.copy2(src, dst)
     now = time.time()
     os.utime(dst, (now, now))
-    # Notify Android MediaStore so native file/media picker sees the MP4 immediately
+    # Notify Android MediaStore so native file/media picker sees the MP4 immediately (never crash on Termux:API timeout)
     if shutil.which("termux-media-scan"):
-        subprocess.run(["termux-media-scan", str(dst)], capture_output=True, timeout=15, check=False)
+        try:
+            subprocess.run(["termux-media-scan", str(dst)], capture_output=True, timeout=6, check=False)
+        except Exception:
+            pass
+    try:
+        subprocess.run(
+            ["am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", f"file://{dst}"],
+            capture_output=True,
+            timeout=4,
+            check=False,
+        )
+    except Exception:
+        pass
     return dst
 
 
