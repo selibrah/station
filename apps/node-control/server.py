@@ -56,6 +56,7 @@ import block10_safety
 import block11_fleet
 import block12_chronicle
 import block13_profiles
+import block14_client_portal
 import buyer_memory
 import node_platform
 import pages_registry
@@ -2041,11 +2042,31 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "auth_required": True, "error": "Sign in required"})
         return False
 
+    def _require_client_workspace(self, query: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        b = body if isinstance(body, dict) else {}
+        slug = _query_param(query, "slug", "") or str(b.get("slug") or "rootation")
+        token = (
+            (self.headers.get("X-Client-Token") or "").strip()
+            or _query_param(query, "token", "")
+            or str(b.get("token") or "")
+        )
+        ws = block14_client_portal.verify_client_token(slug, token)
+        if ws is None:
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"ok": False, "client_auth_required": True, "error": "Invalid or missing client access token"},
+            )
+            return None
+        return ws
+
     def do_GET(self) -> None:
         path, query = self._norm_path()
 
         if path in ("/", "/index.html"):
             self._send_file(STATIC_DIR / "index.html")
+            return
+        if path in ("/client", "/client/") or re.fullmatch(r"/client/[a-z0-9_-]{2,40}/?", path):
+            self._send_file(STATIC_DIR / "client" / "index.html")
             return
         if path == "/favicon.ico":
             svg = (
@@ -2085,9 +2106,51 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                     "version": APP_VERSION,
                     "device_type": node_platform.DEVICE_TYPE,
                     "os_label": node_platform.os_summary(),
-                    "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+                    "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
                 },
             )
+            return
+        if path == "/api/v1/client/bootstrap":
+            ws = self._require_client_workspace(query)
+            if ws is None:
+                return
+            self._send_json(HTTPStatus.OK, block14_client_portal.collect_client_bootstrap(ws))
+            return
+        if path == "/api/v1/client/inspiration":
+            ws = self._require_client_workspace(query)
+            if ws is None:
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                block14_client_portal.load_inspiration_feed(
+                    ws,
+                    category=_query_param(query, "category", "all"),
+                    lang=_query_param(query, "lang", "all"),
+                    query=_query_param(query, "q", ""),
+                    saved_only=_query_param(query, "saved_only", "").lower() in ("1", "true", "yes"),
+                ),
+            )
+            return
+        if path == "/api/v1/client/notes":
+            ws = self._require_client_workspace(query)
+            if ws is None:
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "notes": block14_client_portal.load_notes(ws["slug"])})
+            return
+        if path == "/api/v1/client/peer-snapshot":
+            ws = self._require_client_workspace(query)
+            if ws is None:
+                return
+            self._send_json(HTTPStatus.OK, block14_client_portal.collect_local_client_snapshot())
+            return
+        if path == "/api/v1/block14/status":
+            if not self._require_auth():
+                return
+            host = (self.headers.get("Host") or "").strip()
+            proto = (self.headers.get("X-Forwarded-Proto") or "http").strip()
+            prefix = "/node-control" if self.path.startswith("/node-control") else ""
+            base_url = f"{proto}://{host}{prefix}" if host else ""
+            self._send_json(HTTPStatus.OK, block14_client_portal.collect_operator_portal_summary(base_url=base_url))
             return
         if path == "/api/v1/auth/status":
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": self._is_authenticated()})
@@ -2534,7 +2597,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if not is_allowed_post_origin(self.headers.get("Origin"), self.headers.get("Host")):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Cross-origin POST rejected"})
             return
-        path, _ = self._norm_path()
+        path, query = self._norm_path()
         if path == "/api/v1/block6/upload":
             if not self._require_auth():
                 return
@@ -2598,6 +2661,60 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/auth/logout":
             cookie = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
             self._send_json(HTTPStatus.OK, {"ok": True, "authenticated": False}, extra_headers=[("Set-Cookie", cookie)])
+            return
+
+        # Isolated Client Portal write routes (strictly scoped to workspace token — ZERO operator access)
+        if path == "/api/v1/client/notes":
+            ws = self._require_client_workspace(query, body)
+            if ws is None:
+                return
+            res = block14_client_portal.create_note(
+                slug=ws["slug"],
+                body=str(body.get("body") or ""),
+                author_name=str(body.get("author_name") or "Client Team"),
+                category=str(body.get("category") or "revision"),
+                target_type=str(body.get("target_type") or "general"),
+                target_id=str(body.get("target_id") or ""),
+                target_label=str(body.get("target_label") or ""),
+                target_url=str(body.get("target_url") or ""),
+            )
+            if res.get("ok"):
+                append_event("info", f"Client note [{ws['slug']}] ({res['note']['category']}): {res['note']['body'][:80]}")
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+        if path == "/api/v1/client/notes/reply":
+            ws = self._require_client_workspace(query, body)
+            if ws is None:
+                return
+            res = block14_client_portal.add_note_reply(
+                slug=ws["slug"],
+                note_id=str(body.get("note_id") or ""),
+                body=str(body.get("body") or ""),
+                author_name=str(body.get("author_name") or "Client Team"),
+                role="client",
+            )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+        if path == "/api/v1/client/notes/status":
+            ws = self._require_client_workspace(query, body)
+            if ws is None:
+                return
+            res = block14_client_portal.update_note_status(
+                slug=ws["slug"],
+                note_id=str(body.get("note_id") or ""),
+                status=str(body.get("status") or ""),
+            )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+        if path == "/api/v1/client/inspiration/bookmark":
+            ws = self._require_client_workspace(query, body)
+            if ws is None:
+                return
+            res = block14_client_portal.toggle_bookmark(
+                slug=ws["slug"],
+                video_id=str(body.get("video_id") or ""),
+            )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             return
 
         if not self._require_auth():
@@ -3602,6 +3719,36 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if path == "/api/v1/block14/workspace":
+            res = block14_client_portal.upsert_workspace(
+                slug=str(body.get("slug") or ""),
+                brand_name=str(body.get("brand_name") or ""),
+                subtitle=str(body.get("subtitle") or ""),
+                niche=str(body.get("niche") or ""),
+                token=str(body.get("token") or ""),
+                peer_nodes=body.get("peer_nodes") if isinstance(body.get("peer_nodes"), list) else None,
+                include_local=bool(body.get("include_local", True)),
+            )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+        if path == "/api/v1/block14/notes/reply":
+            res = block14_client_portal.add_note_reply(
+                slug=str(body.get("slug") or "rootation"),
+                note_id=str(body.get("note_id") or ""),
+                body=str(body.get("body") or ""),
+                author_name=str(body.get("author_name") or "Studio Team"),
+                role="studio",
+            )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+        if path == "/api/v1/block14/notes/status":
+            res = block14_client_portal.update_note_status(
+                slug=str(body.get("slug") or "rootation"),
+                note_id=str(body.get("note_id") or ""),
+                status=str(body.get("status") or ""),
+            )
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
         if path == "/api/v1/block12/note":
             title = str(body.get("title") or "").strip()
             summary = str(body.get("summary") or "").strip()
@@ -3681,7 +3828,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown action: {path}"})
 
     def do_PUT(self) -> None:
-        path, _ = self._norm_path()
+        path, query = self._norm_path()
         if not self._require_auth():
             return
         invalidate_runtime_cache()
@@ -3745,7 +3892,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown PUT path: {path}"})
 
     def do_DELETE(self) -> None:
-        path, _ = self._norm_path()
+        path, query = self._norm_path()
         if not self._require_auth():
             return
         invalidate_runtime_cache()

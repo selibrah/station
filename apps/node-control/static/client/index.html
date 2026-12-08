@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Client Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap">
+  <script>
+    (function () {
+      var p = location.pathname;
+      var base = (p.indexOf('/node-control/') === 0 || p === '/node-control') ? '/node-control' : '';
+      var css = document.createElement('link');
+      css.rel = 'stylesheet';
+      css.href = base + '/static/client/portal.css';
+      document.head.appendChild(css);
+      var js = document.createElement('script');
+      js.defer = true;
+      js.src = base + '/static/client/portal.js';
+      document.head.appendChild(js);
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#mainContent">Skip to content</a>
+
+  <section id="accessGate" class="access-gate" hidden aria-labelledby="gateTitle">
+    <div class="gate-panel">
+      <div class="gate-brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span id="gateSlugBadge" class="gate-slug">rootation</span>
+      </div>
+      <h1 id="gateTitle" class="gate-title">Private workspace access</h1>
+      <p class="gate-copy">Paste your private access key to review live campaign performance, leave creative notes, and explore niche inspiration.</p>
+      <form id="gateForm" class="gate-form" novalidate>
+        <label class="field-label" for="gateTokenInput">Access key</label>
+        <input
+          id="gateTokenInput"
+          class="text-input"
+          type="password"
+          name="token"
+          autocomplete="current-password"
+          placeholder="Paste workspace key"
+          required
+        >
+        <p id="gateStatus" class="gate-status" role="status" aria-live="polite" hidden></p>
+        <button id="gateSubmitBtn" class="btn btn-primary gate-submit" type="submit">Open workspace</button>
+      </form>
+    </div>
+  </section>
+
+  <div id="portalApp" class="portal-shell" hidden>
+    <header id="topBar" class="top-bar">
+      <div class="top-bar-inner">
+        <div class="brand-group">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div class="brand-text">
+            <span id="brandName" class="brand-name">Client Portal</span>
+            <span id="brandSubtitle" class="brand-subtitle">Loading workspace</span>
+          </div>
+        </div>
+
+        <nav class="top-nav" aria-label="Portal sections">
+          <button type="button" class="nav-tab" data-view="overview" aria-current="page">
+            <span>Overview</span>
+          </button>
+          <button type="button" class="nav-tab" data-view="notes">
+            <span>Notes</span>
+            <span id="navNotesBadge" class="nav-count" hidden>0</span>
+          </button>
+          <button type="button" class="nav-tab" data-view="inspiration">
+            <span>Visual Feed</span>
+            <span id="navInspBadge" class="nav-count">100</span>
+          </button>
+        </nav>
+
+        <div class="top-actions">
+          <button id="refreshBtn" type="button" class="btn btn-quiet" aria-label="Refresh telemetry">
+            <svg class="icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67" />
+              <path d="M13.5 2.5v2.75h-2.75" />
+            </svg>
+            <span class="btn-label">Refresh</span>
+          </button>
+          <button id="openAddNoteBtn" type="button" class="btn btn-primary">
+            <span aria-hidden="true">+</span>
+            <span>Add Note</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="mainContent" class="main-wrap" tabindex="-1">
+      <!-- View 1: Overview -->
+      <section id="view-overview" class="portal-view" aria-labelledby="overviewHeading">
+        <div class="page-head">
+          <div>
+            <h1 id="overviewHeading" class="page-title">Session overview</h1>
+          </div>
+          <div class="page-meta">
+            <span id="metaDateRange" class="meta-item">Last 30 days</span>
+            <span id="metaSyncedAt" class="meta-item">Synced recently</span>
+          </div>
+        </div>
+
+        <section class="kpi-section" aria-label="Key performance metrics">
+          <div id="kpiStrip" class="kpi-strip"></div>
+          <div id="kpiSubtleRow" class="kpi-subtle-row"></div>
+        </section>
+
+        <section id="trendSection" class="section-block" aria-labelledby="trendHeading" hidden>
+          <div class="section-head">
+            <div class="section-head-left">
+              <h2 id="trendHeading" class="section-title">Performance trend</h2>
+              <span id="trendReadout" class="trend-readout" aria-live="polite"></span>
+            </div>
+            <div class="segmented" role="group" aria-label="Trend metric">
+              <button type="button" class="seg-btn is-active" data-trend-metric="views" aria-pressed="true">Views</button>
+              <button type="button" class="seg-btn" data-trend-metric="clicks" aria-pressed="false">Clicks</button>
+              <button type="button" class="seg-btn" data-trend-metric="sales_usd" aria-pressed="false">Sales</button>
+            </div>
+          </div>
+          <div id="trendChartHost" class="trend-chart-host"></div>
+        </section>
+
+        <section class="section-block" aria-labelledby="accountsHeading">
+          <div class="section-head">
+            <div class="section-head-left">
+              <h2 id="accountsHeading" class="section-title">Accounts</h2>
+              <span id="accountsCountLabel" class="section-count">0 active</span>
+            </div>
+            <button id="clearAccountFilterBtn" type="button" class="btn-link" hidden>Show all reels</button>
+          </div>
+          <div id="accountsList" class="accounts-list"></div>
+        </section>
+
+        <section class="section-block" aria-labelledby="reelsHeading">
+          <div class="section-head section-head-wrap">
+            <div class="section-head-left">
+              <h2 id="reelsHeading" class="section-title">Published Reels</h2>
+              <span id="reelsCountLabel" class="section-count">0</span>
+            </div>
+            <div class="reels-controls">
+              <div class="control-field">
+                <label class="sr-only" for="reelsSearchInput">Search reels</label>
+                <input id="reelsSearchInput" class="control-input" type="search" placeholder="Search captions or accounts">
+              </div>
+              <div class="control-field">
+                <label class="sr-only" for="reelsSortSelect">Sort reels</label>
+                <select id="reelsSortSelect" class="control-select">
+                  <option value="views">Most viewed</option>
+                  <option value="hold">Highest 3s hold</option>
+                  <option value="engagement">Most engaging</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div id="reelsAccountPills" class="pill-row" role="group" aria-label="Filter reels by account"></div>
+
+          <div id="reelsTableRegion" tabindex="0" role="region" aria-labelledby="reelsHeading" class="table-wrapper">
+            <table id="reelsTable" class="reels-table">
+              <thead>
+                <tr>
+                  <th scope="col">Reel</th>
+                  <th scope="col">Account</th>
+                  <th scope="col" class="num">Views</th>
+                  <th scope="col" class="num">3s Hold</th>
+                  <th scope="col">Engagement</th>
+                  <th scope="col" class="action-col">Action</th>
+                </tr>
+              </thead>
+              <tbody id="reelsTbody"></tbody>
+            </table>
+          </div>
+          <p id="reelsEmpty" class="empty-note" hidden>No reels match the current filter.</p>
+        </section>
+      </section>
+
+      <!-- View 2: Notes & Requests -->
+      <section id="view-notes" class="portal-view" aria-labelledby="notesHeading" hidden>
+        <div class="page-head">
+          <div>
+            <h1 id="notesHeading" class="page-title">Notes &amp; requests</h1>
+          </div>
+          <div class="page-meta">
+            <span id="notesSummaryMeta" class="meta-item">0 open</span>
+          </div>
+        </div>
+
+        <div class="notes-workspace">
+          <aside class="notes-composer-panel" aria-labelledby="composerTitle">
+            <h2 id="composerTitle" class="panel-title">New note</h2>
+            <form id="pageNoteForm" class="note-form" novalidate>
+              <div class="form-row">
+                <label class="field-label" for="pageAuthorInput">Your name</label>
+                <input id="pageAuthorInput" class="text-input" type="text" maxlength="60" placeholder="Client Team">
+              </div>
+              <div class="form-row">
+                <label class="field-label" for="pageCategorySelect">Category</label>
+                <select id="pageCategorySelect" class="control-select full-width">
+                  <option value="revision">Edit / Revision</option>
+                  <option value="direction">Creative Direction</option>
+                  <option value="concept">New Concept</option>
+                  <option value="priority">Priority</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="field-label" for="pageTargetSelect">Linked item</label>
+                <select id="pageTargetSelect" class="control-select full-width">
+                  <option value="general||">General workspace direction</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="field-label" for="pageNoteBody">Note</label>
+                <textarea id="pageNoteBody" class="textarea-input" rows="4" maxlength="2000" placeholder="Share feedback on pacing, hook, offer framing, or next concepts..." required></textarea>
+              </div>
+              <p id="pageNoteFeedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
+              <button id="pageNoteSubmit" class="btn btn-primary full-width" type="submit">Save note</button>
+            </form>
+          </aside>
+
+          <div class="notes-thread-panel">
+            <div class="notes-filter-bar">
+              <div id="notesStatusFilter" class="pill-row" role="group" aria-label="Filter notes by status">
+                <button type="button" class="filter-pill is-active" data-note-status="all" aria-pressed="true">All</button>
+                <button type="button" class="filter-pill" data-note-status="open" aria-pressed="false">Open</button>
+                <button type="button" class="filter-pill" data-note-status="in_progress" aria-pressed="false">In Progress</button>
+                <button type="button" class="filter-pill" data-note-status="resolved" aria-pressed="false">Resolved</button>
+              </div>
+            </div>
+            <div id="notesList" class="notes-list"></div>
+            <p id="notesEmpty" class="empty-note" hidden>No notes in this view yet.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 3: Visual Feed -->
+      <section id="view-inspiration" class="portal-view" aria-labelledby="inspHeading" hidden>
+        <div class="page-head">
+          <div>
+            <h1 id="inspHeading" class="page-title">Visual inspiration</h1>
+            <p id="inspNicheSubtitle" class="page-subtitle">Curated short-form hooks and visual formats</p>
+          </div>
+          <div class="page-head-actions">
+            <button id="scrollModeBtn" type="button" class="btn btn-secondary">Scroll Mode</button>
+          </div>
+        </div>
+
+        <div class="insp-toolbar">
+          <div id="inspCategoryPills" class="pill-row" role="group" aria-label="Filter by format"></div>
+          <div class="insp-controls-row">
+            <div id="inspLangPills" class="segmented" role="group" aria-label="Filter by language">
+              <button type="button" class="seg-btn is-active" data-lang="all" aria-pressed="true">All</button>
+              <button type="button" class="seg-btn" data-lang="ES" aria-pressed="false">ES</button>
+              <button type="button" class="seg-btn" data-lang="EN" aria-pressed="false">EN</button>
+            </div>
+            <button id="inspSavedToggle" type="button" class="filter-pill" aria-pressed="false">
+              <span>Saved</span>
+              <span id="inspSavedCount" class="pill-count">0</span>
+            </button>
+            <div class="control-field insp-search-field">
+              <label class="sr-only" for="inspSearchInput">Search inspiration</label>
+              <input id="inspSearchInput" class="control-input" type="search" placeholder="Search hooks, creators, angles">
+            </div>
+          </div>
+        </div>
+
+        <div id="inspMetaRow" class="insp-meta-row">
+          <span id="inspShowingLabel" class="meta-item">Showing 0 videos</span>
+        </div>
+
+        <div id="inspGrid" class="insp-grid"></div>
+        <p id="inspEmpty" class="empty-note" hidden>No videos match these filters.</p>
+      </section>
+    </main>
+  </div>
+
+  <!-- Video Focus Player Dialog -->
+  <dialog id="videoDialog" class="portal-dialog video-dialog" closedby="any" aria-labelledby="videoDialogTitle">
+    <div class="video-dialog-shell">
+      <div class="video-dialog-stage">
+        <div class="video-frame-box">
+          <iframe
+            id="videoDialogIframe"
+            title="Video player"
+            src="about:blank"
+            allow="autoplay; encrypted-media; picture-in-picture"
+            allowfullscreen
+          ></iframe>
+        </div>
+      </div>
+      <div class="video-dialog-side">
+        <div class="video-dialog-topbar">
+          <span id="videoDialogPosition" class="meta-item">1 of 100</span>
+          <button id="videoDialogClose" type="button" class="icon-close-btn" aria-label="Close video player">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="video-dialog-meta">
+          <span id="videoDialogCategory" class="tag-pill">Format</span>
+          <span id="videoDialogLang" class="tag-pill tag-muted">EN</span>
+          <span id="videoDialogTier" class="tag-pill tag-accent">Viral 1M+</span>
+        </div>
+
+        <h2 id="videoDialogTitle" class="video-dialog-title">Video title</h2>
+        <p id="videoDialogCreator" class="video-dialog-creator"></p>
+
+        <div class="video-dialog-why">
+          <span class="why-label">Why it works</span>
+          <p id="videoDialogWhy" class="why-text"></p>
+        </div>
+
+        <div class="video-dialog-actions">
+          <button id="videoDialogSaveBtn" type="button" class="btn btn-secondary">Save</button>
+          <button id="videoDialogRequestBtn" type="button" class="btn btn-primary">Request similar</button>
+          <a id="videoDialogExternal" class="btn btn-quiet" href="#" target="_blank" rel="noopener noreferrer">Open on YouTube</a>
+        </div>
+
+        <div class="video-dialog-nav">
+          <button id="videoPrevBtn" type="button" class="btn btn-quiet">Previous</button>
+          <button id="videoNextBtn" type="button" class="btn btn-quiet">Next</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Add Note Modal Dialog -->
+  <dialog id="noteDialog" class="portal-dialog note-dialog" closedby="any" aria-labelledby="noteDialogTitle">
+    <div class="note-dialog-shell">
+      <div class="dialog-header">
+        <h2 id="noteDialogTitle" class="dialog-title">Add note</h2>
+        <button id="noteDialogClose" type="button" class="icon-close-btn" aria-label="Close note dialog">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="modalNoteForm" class="note-form" novalidate>
+        <div id="modalTargetPreview" class="target-preview" hidden>
+          <span id="modalTargetType" class="tag-pill">Linked</span>
+          <span id="modalTargetLabel" class="target-preview-label"></span>
+        </div>
+
+        <div id="modalTargetPickerRow" class="form-row">
+          <label class="field-label" for="modalTargetSelect">Linked item</label>
+          <select id="modalTargetSelect" class="control-select full-width">
+            <option value="general||">General workspace direction</option>
+          </select>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label class="field-label" for="modalAuthorInput">Your name</label>
+            <input id="modalAuthorInput" class="text-input" type="text" maxlength="60" placeholder="Client Team">
+          </div>
+          <div class="form-row">
+            <label class="field-label" for="modalCategorySelect">Category</label>
+            <select id="modalCategorySelect" class="control-select full-width">
+              <option value="revision">Edit / Revision</option>
+              <option value="direction">Creative Direction</option>
+              <option value="concept">New Concept</option>
+              <option value="priority">Priority</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label class="field-label" for="modalNoteBody">Note</label>
+          <textarea id="modalNoteBody" class="textarea-input" rows="4" maxlength="2000" placeholder="Describe the revision, pacing shift, or creative direction..." required></textarea>
+        </div>
+
+        <p id="modalNoteFeedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
+
+        <div class="dialog-footer">
+          <button id="modalNoteCancel" type="button" class="btn btn-quiet">Cancel</button>
+          <button id="modalNoteSubmit" type="submit" class="btn btn-primary">Save note</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <div id="portalToast" class="portal-toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
