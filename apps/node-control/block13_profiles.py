@@ -733,6 +733,59 @@ def _count_objections(comments_list: list[dict[str, Any]]) -> dict[str, int]:
     return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
+_NOISE_CAPTION_RE = re.compile(
+    r"^(?:"
+    r"billing\s*&\s*payments|"
+    r"edit\s+sidebar\s+navigation|"
+    r"creator\s+marketing|"
+    r"meta\s+business\s+suite|"
+    r"insights|planner|monetisation|monetization|notifications|ads\s+manager"
+    r")$",
+    re.I,
+)
+_PROFILE_PHOTO_UPDATE_RE = re.compile(
+    r"updated\s+(?:their|his|her)\s+(?:profile\s+picture|cover\s+photo)",
+    re.I,
+)
+_DATE_ONLY_CAPTION_RE = re.compile(
+    r"^\d{1,2}\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}:\d{2}$",
+    re.I,
+)
+
+
+def _clean_meta_caption(raw: str) -> str:
+    s = re.sub(r"^(?:loading\.\.\.\s*facebook\s*)+", "", str(raw or "").strip(), flags=re.I).strip()
+    return s
+
+
+def _is_noise_meta_row(caption: str) -> bool:
+    c = _clean_meta_caption(caption)
+    if not c:
+        return True
+    if _NOISE_CAPTION_RE.fullmatch(c):
+        return True
+    if _PROFILE_PHOTO_UPDATE_RE.search(c):
+        return True
+    return False
+
+
+def _infer_hook_gene_label(caption: str, filename: str = "") -> str:
+    txt = f"{caption or ''} {filename or ''}".strip()
+    if not txt:
+        return ""
+    if "dailylife" in txt.lower() or "daily_life" in txt.lower():
+        return "daily_life"
+    fn = getattr(block8_insights, "_infer_gene_from_text", None)
+    if callable(fn):
+        try:
+            g = str(fn(txt) or "").strip()
+            if g:
+                return g
+        except Exception:
+            pass
+    return ""
+
+
 def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dict[str, Any]:
     """Per-Profile Video-by-Video Deep-Dive uniting Meta Insights, Block 7 schedule/publishes, Block 6 MP4s, and Ledger comments."""
     pk_req = (page_key or "sofia").strip().lower() or "sofia"
@@ -754,6 +807,7 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
     page_sales_usd = float(acc_row.get("sales_usd") or 0.0)
 
     videos: list[dict[str, Any]] = []
+    seen_meta_keys: dict[str, int] = {}
     for r in top_reels:
         if not isinstance(r, dict):
             continue
@@ -761,15 +815,36 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
         r_pg_low = str(r.get("page") or "").strip().lower()
         if r_pk != pk and r_pg_low != page_name_low:
             continue
+        raw_cap = str(r.get("caption") or "").strip()
+        clean_cap = _clean_meta_caption(raw_cap)
+        r_views = int(r.get("views") or 0)
+        # Keep high-view top Reel even if MBS sidebar text leaked into caption (e.g. Carlos 33.6K viral Reel),
+        # otherwise filter out MBS UI chrome & profile/cover photo updates.
+        if _is_noise_meta_row(clean_cap):
+            if _PROFILE_PHOTO_UPDATE_RE.search(clean_cap) or r_views < 5000:
+                continue
+            clean_cap = f"{page_name} Top Viral Reel"
+        dedupe_key = _fold_text(clean_cap)[:64]
+        if dedupe_key and dedupe_key in seen_meta_keys:
+            existing = videos[seen_meta_keys[dedupe_key]]
+            if r_views > int(existing.get("views") or 0):
+                existing["views"] = r_views
+            if int(r.get("comments") or 0) > int(existing.get("comments") or 0):
+                existing["comments"] = int(r.get("comments") or 0)
+            if int(r.get("likes") or 0) > int(existing.get("likes") or 0):
+                existing["likes"] = int(r.get("likes") or 0)
+            continue
+        if dedupe_key:
+            seen_meta_keys[dedupe_key] = len(videos)
         videos.append({
             "video_id": str(r.get("video_id") or r.get("id") or ""),
             "page_key": pk,
-            "caption": str(r.get("caption") or "").strip(),
+            "caption": clean_cap,
             "filename": str(r.get("filename") or "").strip(),
             "published": str(r.get("published") or "").strip(),
             "status": str(r.get("status") or "published"),
             "source": "meta_insights",
-            "views": int(r.get("views") or 0),
+            "views": r_views,
             "viewers": int(r.get("viewers") or 0),
             "hold_3s_pct": r.get("hold_3s_pct"),
             "avg_watch_sec": r.get("avg_watch_sec"),
@@ -1014,6 +1089,7 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
             for c in matched[:50]
         ]
         v["top_objections"] = _count_objections(matched)
+        v["hook_gene"] = _infer_hook_gene_label(v.get("caption") or "", v.get("filename") or "")
 
         v_views = int(v.get("views") or 0)
         v["views_vs_avg"] = round(v_views / avg_views, 2) if (v_views > 0 and avg_views > 0) else 0.0
@@ -1063,4 +1139,173 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
         "summary": summary,
         "videos": videos,
         "unmatched_comments": unmatched_comments,
+    }
+
+
+def collect_local_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]:
+    """Return every enabled page on this node with its full deduplicated video-by-video inspector data."""
+    import block15_account_qa
+
+    pages = pages_registry.load_pages(pages_file)
+    node_id = block15_account_qa._local_node_id()
+    node_label = block15_account_qa._local_node_label()
+    try:
+        b8 = block8_insights.collect_block8_status()
+    except Exception:
+        b8 = {}
+    try:
+        b5 = block5_links.collect_block5_status()
+    except Exception:
+        b5 = {}
+    slug_clicks = (b5.get("slug_clicks") or {}) if isinstance(b5, dict) else {}
+    per_acc_map = {
+        str(a.get("page_key") or "").strip().lower(): a
+        for a in (b8.get("per_account") or [])
+        if isinstance(a, dict)
+    }
+
+    accounts: list[dict[str, Any]] = []
+    for pg in pages:
+        if not isinstance(pg, dict) or not pg.get("enabled", True):
+            continue
+        pk = str(pg.get("page_key") or "").strip().lower()
+        if not pk:
+            continue
+        pv = collect_profile_videos(pk, pages_file=pages_file)
+        acc_b8 = per_acc_map.get(pk) or {}
+        bio_url = str(pg.get("bio_link") or pg.get("dm_link") or "").strip()
+        bio_slug = bio_url.rstrip("/").rsplit("/", 1)[-1] if "/" in bio_url else ""
+        lt_clicks = int(slug_clicks.get(bio_slug) or acc_b8.get("linktwin_clicks") or 0)
+        summary = dict(pv.get("summary") or {})
+        summary["linktwin_clicks"] = lt_clicks
+        summary["bio_slug"] = bio_slug
+        summary["bio_link"] = bio_url
+        summary["hold_3s_pct"] = acc_b8.get("hold_3s_pct")
+        summary["page_views_30d"] = int(acc_b8.get("views") or summary.get("total_views") or 0)
+        summary["visits_30d"] = int(acc_b8.get("visits") or 0)
+        summary["follows_30d"] = int(acc_b8.get("follows") or 0)
+        summary["orders_30d"] = int(acc_b8.get("orders") or 0)
+        summary["sales_usd_30d"] = round(float(acc_b8.get("sales_usd") or summary.get("est_revenue_usd") or 0.0), 2)
+        summary["us_pct"] = b8.get("totals", {}).get("us_pct") if isinstance(b8.get("totals"), dict) else None
+
+        vids = pv.get("videos") or []
+        vids.sort(key=lambda x: (-int(x.get("views") or 0), -(1 if x.get("video_url") else 0), str(x.get("filename") or "")))
+        accounts.append({
+            "node_id": node_id,
+            "node_label": node_label,
+            "peer_endpoint": "",
+            "page_key": pk,
+            "page_name": str(pg.get("page_name") or pk),
+            "bio_link": bio_url,
+            "bio_slug": bio_slug,
+            "summary": summary,
+            "videos": vids,
+            "unmatched_comments": pv.get("unmatched_comments") or [],
+        })
+
+    return {
+        "ok": True,
+        "ts": time.time(),
+        "node_id": node_id,
+        "node_label": node_label,
+        "meta_synced_at": str((b8.get("meta") or {}).get("synced_at_human") or b8.get("meta_synced_at") or ""),
+        "accounts": accounts,
+    }
+
+
+def collect_fleet_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]:
+    """Aggregate local node + all registered peer nodes (Phone #1 + Phone #2) into one unified Reels Inspector feed."""
+    import concurrent.futures
+    import json as _json
+    import urllib.request
+    import block15_account_qa
+
+    local = collect_local_reels_bundle(pages_file=pages_file)
+    accounts: list[dict[str, Any]] = list(local.get("accounts") or [])
+    nodes: list[dict[str, Any]] = [
+        {
+            "node_id": local.get("node_id"),
+            "node_label": local.get("node_label"),
+            "ok": True,
+            "accounts_count": len(accounts),
+        }
+    ]
+
+    peers = block15_account_qa._safe_peer_endpoints()
+    peer_key = block15_account_qa.ensure_qa_peer_key()
+
+    def _fetch_peer(peer: dict[str, str]) -> tuple[dict[str, str], dict[str, Any] | None, str]:
+        ep = str(peer.get("endpoint") or "").rstrip("/")
+        if not ep:
+            return peer, None, "empty endpoint"
+        req = urllib.request.Request(
+            f"{ep}/api/v1/reels/peer-bundle",
+            headers={"X-QA-Peer-Key": peer_key, "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
+                raw = _json.loads(resp.read().decode("utf-8", errors="replace"))
+                if isinstance(raw, dict) and raw.get("ok"):
+                    return peer, raw, ""
+                return peer, None, "invalid peer payload"
+        except Exception as exc:
+            return peer, None, str(exc)[:120]
+
+    if peers:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(peers))) as ex:
+            for peer, pdata, perr in ex.map(_fetch_peer, peers):
+                ep = str(peer.get("endpoint") or "").rstrip("/")
+                if pdata and isinstance(pdata.get("accounts"), list):
+                    p_accs = pdata["accounts"]
+                    for acc in p_accs:
+                        acc["peer_endpoint"] = ep
+                        if peer.get("label"):
+                            acc["node_label"] = peer["label"]
+                        for v in (acc.get("videos") or []):
+                            pf = str(v.get("playable_file") or "").strip()
+                            if pf:
+                                folder = str(v.get("playable_folder") or "auto")
+                                v["video_url"] = (
+                                    f"/api/v1/reels/peer-video?endpoint={quote(ep, safe='')}"
+                                    f"&file={quote(pf, safe='')}&folder={quote(folder, safe='')}"
+                                )
+                                if v.get("thumb_url"):
+                                    v["thumb_url"] = (
+                                        f"/api/v1/reels/peer-thumb?endpoint={quote(ep, safe='')}"
+                                        f"&file={quote(pf, safe='')}"
+                                    )
+                    accounts.extend(p_accs)
+                    nodes.append({
+                        "node_id": pdata.get("node_id") or ep,
+                        "node_label": peer.get("label") or pdata.get("node_label") or ep,
+                        "ok": True,
+                        "accounts_count": len(p_accs),
+                    })
+                else:
+                    nodes.append({
+                        "node_id": ep,
+                        "node_label": peer.get("label") or ep,
+                        "ok": False,
+                        "error": perr,
+                        "accounts_count": 0,
+                    })
+
+    fleet_totals = {
+        "accounts": len(accounts),
+        "videos": sum(int((a.get("summary") or {}).get("total_videos") or 0) for a in accounts),
+        "playable_videos": sum(
+            1 for a in accounts for v in (a.get("videos") or []) if str(v.get("video_url") or "").strip()
+        ),
+        "views": sum(int((a.get("summary") or {}).get("page_views_30d") or (a.get("summary") or {}).get("total_views") or 0) for a in accounts),
+        "clicks": sum(int((a.get("summary") or {}).get("linktwin_clicks") or 0) for a in accounts),
+        "comments_ledger": sum(int((a.get("summary") or {}).get("total_comments_ledger") or 0) for a in accounts),
+        "sales_usd": round(sum(float((a.get("summary") or {}).get("sales_usd_30d") or 0.0) for a in accounts), 2),
+    }
+    return {
+        "ok": True,
+        "ts": time.time(),
+        "meta_synced_at": local.get("meta_synced_at") or "",
+        "nodes": nodes,
+        "totals": fleet_totals,
+        "accounts": accounts,
     }

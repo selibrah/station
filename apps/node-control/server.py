@@ -2238,6 +2238,9 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path in ("/qa", "/qa/") or re.fullmatch(r"/qa/[a-z0-9_-]{2,40}/?", path):
             self._send_file(STATIC_DIR / "qa" / "index.html")
             return
+        if path in ("/reels", "/reels/") or re.fullmatch(r"/reels/[a-z0-9_-]{2,40}/?", path):
+            self._send_file(STATIC_DIR / "reels" / "index.html")
+            return
         if path == "/favicon.ico":
             svg = (
                 b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -2653,6 +2656,91 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, block13_profiles.collect_profiles_overview())
             return
+        if path == "/api/v1/reels/fleet":
+            if not self._require_auth(allowed_roles=("owner", "qa_manager")):
+                return
+            self._send_json(HTTPStatus.OK, block13_profiles.collect_fleet_reels_bundle())
+            return
+        if path == "/api/v1/reels/peer-bundle":
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not peer_ok and not self._require_auth(allowed_roles=("owner", "qa_manager")):
+                return
+            self._send_json(HTTPStatus.OK, block13_profiles.collect_local_reels_bundle())
+            return
+        if path == "/api/v1/reels/peer-thumb":
+            if not self._require_auth(allowed_roles=("owner", "qa_manager")):
+                return
+            ep = _query_param(query, "endpoint", "").rstrip("/")
+            fname = _query_param(query, "file", "").strip()
+            if not ep or not fname or "/" in fname or "\\" in fname or ".." in fname or not block15_account_qa.is_registered_peer_endpoint(ep):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            from urllib.parse import quote as _quote
+            req = urllib.request.Request(
+                f"{ep}/api/v1/block6/thumb?file={_quote(fname, safe='')}",
+                headers={"X-QA-Peer-Key": block15_account_qa.ensure_qa_peer_key()},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    raw_img = resp.read(4 * 1024 * 1024)
+                    ctype = resp.headers.get("Content-Type") or "image/jpeg"
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw_img)))
+                self.send_header("Cache-Control", "private, max-age=1800")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(raw_img)
+            except Exception:
+                self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        if path == "/api/v1/reels/peer-video":
+            if not self._require_auth(allowed_roles=("owner", "qa_manager")):
+                return
+            ep = _query_param(query, "endpoint", "").rstrip("/")
+            fname = _query_param(query, "file", "").strip()
+            folder = (_query_param(query, "folder", "auto") or "auto").strip()
+            if (
+                not ep
+                or not fname
+                or "/" in fname
+                or "\\" in fname
+                or ".." in fname
+                or folder not in ("auto", "ready", "generated", "flow", "assets")
+                or not block15_account_qa.is_registered_peer_endpoint(ep)
+            ):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            from urllib.parse import quote as _quote
+            hdrs = {"X-QA-Peer-Key": block15_account_qa.ensure_qa_peer_key()}
+            rng = self.headers.get("Range")
+            if rng:
+                hdrs["Range"] = rng
+            req = urllib.request.Request(
+                f"{ep}/api/v1/block6/video?file={_quote(fname, safe='')}&folder={_quote(folder, safe='')}",
+                headers=hdrs,
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=25.0) as resp:
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", resp.headers.get("Content-Type") or "video/mp4")
+                    self.send_header("Accept-Ranges", "bytes")
+                    if resp.headers.get("Content-Length"):
+                        self.send_header("Content-Length", resp.headers["Content-Length"])
+                    if resp.headers.get("Content-Range"):
+                        self.send_header("Content-Range", resp.headers["Content-Range"])
+                    self.send_header("Cache-Control", "private, max-age=600")
+                    self.end_headers()
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+            except urllib.error.HTTPError as he:
+                self.send_error(he.code)
+            except Exception:
+                self.send_error(HTTPStatus.BAD_GATEWAY)
+            return
         if path == "/api/v1/profiles/videos":
             if not self._require_auth():
                 return
@@ -2811,7 +2899,8 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, pack)
             return
         if path == "/api/v1/block6/thumb":
-            if not self._require_auth():
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not peer_ok and not self._require_auth(allowed_roles=("owner", "qa_manager")):
                 return
             from urllib.parse import parse_qs as _parse_qs
             qp = _parse_qs(query)
@@ -2830,7 +2919,8 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
         if path == "/api/v1/block6/video":
-            if not self._require_auth():
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not peer_ok and not self._require_auth(allowed_roles=("owner", "qa_manager")):
                 return
             from urllib.parse import parse_qs as _parse_qs
             qp = _parse_qs(query)

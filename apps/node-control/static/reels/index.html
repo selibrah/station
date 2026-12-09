@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Reels Inspector — 6 Accounts · Station Node Control</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap">
+  <script>
+    (function () {
+      var base = window.location.pathname.replace(/\/reels(?:\/.*)?$/, '');
+      if (base === '/') base = '';
+      var css = document.createElement('link');
+      css.rel = 'stylesheet';
+      css.href = base + '/static/reels/reels.css?v=1';
+      document.head.appendChild(css);
+      var js = document.createElement('script');
+      js.defer = true;
+      js.src = base + '/static/reels/reels.js?v=1';
+      document.head.appendChild(js);
+    })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1>Reels Inspector</h1>
+          <p id="syncMeta" class="subtitle">Loading 6 accounts across both phones…</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="refreshBtn" class="btn-icon" type="button" aria-label="Refresh data">↻</button>
+        <a id="qaLink" class="btn-ghost" href="#">QA</a>
+      </div>
+    </div>
+    <nav id="accountStrip" class="account-strip" aria-label="Accounts"></nav>
+  </header>
+
+  <main class="container">
+    <section id="authCard" class="auth-card hidden" aria-label="Sign in">
+      <h2>Sign in to Reels Inspector</h2>
+      <p class="muted">Use your Station Node Control owner passphrase (same as main console).</p>
+      <form id="authForm" class="auth-form">
+        <label class="sr-only" for="passInput">Passphrase</label>
+        <input id="passInput" type="password" autocomplete="current-password" placeholder="Owner passphrase" required>
+        <button id="authSubmit" class="btn-primary" type="submit">Unlock</button>
+      </form>
+      <p id="authErr" class="err-msg hidden" role="alert"></p>
+    </section>
+
+    <section id="appView" class="hidden">
+      <div id="nodesBar" class="nodes-bar"></div>
+      <section id="summaryGrid" class="summary-grid" aria-label="Account summary"></section>
+
+      <section class="controls-bar" aria-label="Filter and sort videos">
+        <input id="searchInput" class="search-input" type="search" placeholder="Search caption, hook, filename…">
+        <div class="controls-row">
+          <div id="filterPills" class="pill-group" role="group" aria-label="Filter"></div>
+          <label class="sort-wrap">
+            <span class="sr-only">Sort by</span>
+            <select id="sortSelect" class="sort-select">
+              <option value="views">Top Views</option>
+              <option value="clicks">Most Clicks</option>
+              <option value="comments">Most Comments</option>
+              <option value="revenue">Est. Revenue</option>
+              <option value="playable">Playable First</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section id="videoList" class="video-list" aria-label="Videos"></section>
+
+      <details id="unmatchedWrap" class="unmatched-wrap hidden">
+        <summary id="unmatchedSummary">Other Account Comments</summary>
+        <div id="unmatchedList" class="comments-stack"></div>
+      </details>
+    </section>
+  </main>
+
+  <dialog id="videoDialog" class="video-dialog" closedby="any" aria-labelledby="dlgTitle">
+    <div class="dlg-shell">
+      <header class="dlg-header">
+        <div class="dlg-title-wrap">
+          <span id="dlgBadge" class="chip chip-cyan"></span>
+          <h2 id="dlgTitle">Video Details</h2>
+        </div>
+        <button id="dlgCloseBtn" class="btn-icon" type="button" aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <div id="dlgPlayerWrap" class="player-wrap"></div>
+        <div id="dlgStats" class="dlg-stats"></div>
+        <div class="dlg-section">
+          <div class="dlg-sec-head">
+            <h3>Caption &amp; Metadata</h3>
+            <button id="dlgCopyBtn" class="btn-mini" type="button">Copy Caption</button>
+          </div>
+          <p id="dlgCaption" class="dlg-caption"></p>
+          <div id="dlgMetaChips" class="meta-chips"></div>
+        </div>
+        <div id="dlgObjSection" class="dlg-section hidden">
+          <h3>Top Buyer Objections</h3>
+          <div id="dlgObjChips" class="meta-chips"></div>
+        </div>
+        <div class="dlg-section">
+          <h3 id="dlgCommentsTitle">Comments &amp; Replies</h3>
+          <div id="dlgComments" class="comments-stack"></div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>
