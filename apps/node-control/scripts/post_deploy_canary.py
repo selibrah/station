@@ -2,15 +2,18 @@
 """Layer 4 — Post-Deploy Read-Only Live Canary Verification Across Both Phone Nodes.
 
 STRICTLY READ-ONLY (0 clicks, 0 sends, 0 Facebook writes -> 0% Meta ban risk).
+Never logs, prints, or transmits secrets; authenticates locally on-node via SSH.
+
 Verifies after every deploy:
-  1. Both Phone #1 (S20 FE) and Phone #2 (Redmi 13C) respond HTTP 200 on /api/v1/health.
+  1. Both Phone #1 (S20 FE) and Phone #2 (Redmi 13C) respond HTTP 200 on public Tailscale /api/v1/health.
   2. Live Block 4 status exposes current `classifier_version` and ZERO critical canary alerts.
-  3. Phone #2 maintains strict 3-page custom roster lock (['elena', 'hector', 'marisol']).
-  4. /api/v1/reels/fleet unifies all 6 accounts and exposes `skip_summary`/`reason` on skipped rows.
+  3. Phone #2 maintains strict 3-page custom roster lock (['elena', 'hector', 'marisol']) & Phone #1 ['carlos', 'lupita', 'sofia'].
+  4. /api/v1/reels/fleet unifies all 6 accounts and exposes `reason` / `skip_summary` on skipped comments.
 """
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -24,23 +27,66 @@ import intent_classifier  # noqa: E402
 NODES = [
     {
         "name": "Phone #1 (jazolino-s20fe)",
-        "base_url": "https://jazolino-pocket.taile2f93c.ts.net/node-control",
+        "ssh_host": "jazolino-s20fe",
+        "public_health_url": "https://jazolino-pocket.taile2f93c.ts.net/node-control/api/v1/health",
         "expected_roster": ["sofia", "carlos", "lupita"],
     },
     {
         "name": "Phone #2 (jazolino-phone2)",
-        "base_url": "https://jazolino-phone2.taile2f93c.ts.net/node-control",
+        "ssh_host": "jazolino-phone2",
+        "public_health_url": "https://jazolino-phone2.taile2f93c.ts.net/node-control/api/v1/health",
         "expected_roster": ["elena", "hector", "marisol"],
     },
 ]
 
+_REMOTE_PROBE_PY = r"""
+import json, pathlib, sys, urllib.request
 
-def _get_json(url: str, timeout: float = 15.0) -> dict:
+path = sys.argv[1]
+headers = {"Accept": "application/json"}
+for cand in [
+    pathlib.Path.home() / "station-node-control" / "data" / "auth.json",
+    pathlib.Path.home() / "station-node-control" / "data" / "passphrase.txt",
+]:
+    if cand.exists():
+        try:
+            raw = cand.read_text(encoding="utf-8").strip()
+            if cand.suffix == ".json":
+                obj = json.loads(raw)
+                tok = obj.get("token") or obj.get("bearer") or obj.get("passphrase") or ""
+            else:
+                tok = raw
+            if tok:
+                headers["Authorization"] = f"Bearer {tok}"
+                break
+        except Exception:
+            pass
+
+req = urllib.request.Request(f"http://127.0.0.1:19840{path}", headers=headers)
+with urllib.request.urlopen(req, timeout=25.0) as resp:
+    sys.stdout.write(resp.read().decode("utf-8"))
+"""
+
+
+def _public_get_json(url: str, timeout: float = 12.0) -> dict:
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         if resp.status != 200:
             raise RuntimeError(f"HTTP {resp.status} on {url}")
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _node_local_get_json(ssh_host: str, path: str) -> dict:
+    proc = subprocess.run(
+        ["ssh", "-o", "ConnectTimeout=8", ssh_host, "python3", "-", path],
+        input=_REMOTE_PROBE_PY,
+        text=True,
+        capture_output=True,
+        timeout=35,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"SSH local probe {path} failed: {(proc.stderr or proc.stdout).strip()[:200]}")
+    return json.loads(proc.stdout)
 
 
 def main() -> int:
@@ -49,27 +95,28 @@ def main() -> int:
 
     for node in NODES:
         name = node["name"]
-        base = node["base_url"]
+        ssh_host = node["ssh_host"]
         print(f"=== Canary Check: {name} ===")
         try:
-            health = _get_json(f"{base}/api/v1/health")
+            health = _public_get_json(node["public_health_url"])
             if not health.get("ok"):
-                failures.append(f"{name}: /api/v1/health ok!=True")
+                failures.append(f"{name}: public /api/v1/health ok!=True")
             else:
-                print(f"  [OK] health: pid={health.get('pid')} uptime={health.get('uptime_sec')}s")
+                print(f"  [OK] public TLS health: ok=True")
         except Exception as exc:
-            failures.append(f"{name}: /api/v1/health failed: {exc}")
+            failures.append(f"{name}: public /api/v1/health failed: {exc}")
             continue
 
         try:
-            b4 = _get_json(f"{base}/api/v1/block4/status")
+            b4 = _node_local_get_json(ssh_host, "/api/v1/block4/status")
             auto = b4.get("auto_comments") or {}
             ver = auto.get("classifier_version") or ""
             canary = auto.get("canary") or {}
+            cfg = auto.get("config") or {}
             if ver != expected_ver:
                 failures.append(f"{name}: classifier_version mismatch ({ver!r} != {expected_ver!r})")
             else:
-                print(f"  [OK] classifier_version={ver}")
+                print(f"  [OK] classifier_version={ver} (max_posts_check={cfg.get('max_posts_check')})")
             if canary.get("severity") == "critical":
                 failures.append(f"{name}: CRITICAL Block 4 canary alert: {canary.get('alerts')}")
             else:
@@ -78,7 +125,7 @@ def main() -> int:
             failures.append(f"{name}: /api/v1/block4/status failed: {exc}")
 
         try:
-            pages_resp = _get_json(f"{base}/api/v1/pages")
+            pages_resp = _node_local_get_json(ssh_host, "/api/v1/pages")
             keys = sorted(
                 str(p.get("page_key") or "").strip().lower()
                 for p in (pages_resp.get("pages") or [])
@@ -92,26 +139,32 @@ def main() -> int:
         except Exception as exc:
             failures.append(f"{name}: /api/v1/pages failed: {exc}")
 
-    # Fleet unified check from Phone #1
     print("=== Fleet Reels Check (All 6 Accounts) ===")
     try:
-        fleet = _get_json(f"{NODES[0]['base_url']}/api/v1/reels/fleet", timeout=25.0)
+        fleet = _node_local_get_json(NODES[0]["ssh_host"], "/api/v1/reels/fleet")
         accs = fleet.get("accounts") or []
         if len(accs) < 6:
             failures.append(f"Fleet reels returned {len(accs)} accounts (< 6)")
         else:
             skipped_with_reason = 0
             skipped_total = 0
+            waiting_total = 0
             for a in accs:
                 all_c = list(a.get("unmatched_comments") or [])
                 for v in a.get("videos") or []:
                     all_c.extend(v.get("comments_list") or [])
                 for c in all_c:
-                    if str(c.get("status") or "").lower() == "skipped":
+                    st = str(c.get("status") or "").lower()
+                    if st == "skipped":
                         skipped_total += 1
                         if str(c.get("reason") or c.get("skip_summary") or "").strip():
                             skipped_with_reason += 1
-            print(f"  [OK] fleet accounts={len(accs)}, skipped_with_reason={skipped_with_reason}/{skipped_total}")
+                    elif st == "waiting":
+                        waiting_total += 1
+            print(
+                f"  [OK] fleet accounts={len(accs)}, waiting={waiting_total}, "
+                f"skipped_with_reason={skipped_with_reason}/{skipped_total}"
+            )
             if skipped_total > 0 and skipped_with_reason == 0:
                 failures.append("Fleet reels skipped rows missing reason/skip_summary!")
     except Exception as exc:
