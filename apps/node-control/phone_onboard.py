@@ -123,7 +123,7 @@ def render_onboard_html(public_base: str, token: str) -> str:
     tok_esc = html.escape(token, quote=True)
     apk_ready = resolve_onboard_apk() is not None
     apk_href = f"{base}/onboard/phone-station-v13.apk?t={tok_esc}"
-    boot_cmd = f'apt update -y && yes "" | apt full-upgrade -y -o Dpkg::Options::="--force-confold" && curl -fsSL "{base}/onboard/bootstrap.sh?t={token}" | bash'
+    boot_cmd = f'dpkg --configure -a --force-confold; apt update -y && yes "" | apt full-upgrade -y -o Dpkg::Options::="--force-confold" && curl -fsSL "{base}/onboard/bootstrap.sh?t={token}" | bash'
     boot_cmd_esc = html.escape(boot_cmd, quote=True)
     apk_btn_label = "3. Download Phone Station v2 (v13) APK" if apk_ready else "3. Phone Station APK (not staged yet)"
     apk_btn_extra = "" if apk_ready else ' style="opacity:0.5;pointer-events:none"'
