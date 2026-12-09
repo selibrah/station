@@ -2666,6 +2666,50 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, block13_profiles.collect_profiles_overview())
             return
+        if path == "/api/v1/profiles/peer-overview":
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not peer_ok and not self._require_auth(allowed_roles=("owner", "qa_manager")):
+                return
+            self._send_json(HTTPStatus.OK, block13_profiles.collect_local_profiles_overview())
+            return
+        if path == "/api/v1/profiles/peer-asset":
+            if not self._require_auth():
+                return
+            ep = _query_param(query, "endpoint", "").rstrip("/")
+            key = _query_param(query, "key", "").strip().lower()
+            kind = _query_param(query, "kind", "").strip().lower()
+            if (
+                not ep
+                or not key
+                or kind not in ("jar", "persona", "avatar", "cover")
+                or "/" in key
+                or "\\" in key
+                or ".." in key
+                or not block15_account_qa.is_registered_peer_endpoint(ep)
+            ):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            from urllib.parse import quote as _quote
+            req = urllib.request.Request(
+                f"{ep}/api/v1/profiles/asset?key={_quote(key, safe='')}&kind={_quote(kind, safe='')}",
+                headers={"X-QA-Peer-Key": block15_account_qa.ensure_qa_peer_key()},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    raw_img = resp.read(4 * 1024 * 1024)
+                    ctype = resp.headers.get("Content-Type") or "image/jpeg"
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw_img)))
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(raw_img)
+            except urllib.error.HTTPError as he:
+                self.send_error(he.code)
+            except Exception:
+                self.send_error(HTTPStatus.BAD_GATEWAY)
+            return
         if path == "/api/v1/reels/fleet":
             if not self._require_auth(allowed_roles=("owner", "qa_manager")):
                 return
@@ -2770,19 +2814,29 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 self.send_error(HTTPStatus.BAD_GATEWAY)
             return
         if path == "/api/v1/profiles/videos":
-            if not self._require_auth():
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not peer_ok and not self._require_auth():
                 return
             pk = _query_param(query, "page_key", "sofia") or "sofia"
-            self._send_json(HTTPStatus.OK, block13_profiles.collect_profile_videos(pk))
+            if peer_ok:
+                self._send_json(HTTPStatus.OK, block13_profiles.collect_profile_videos(pk))
+            else:
+                ep = _query_param(query, "endpoint", "")
+                self._send_json(HTTPStatus.OK, block13_profiles.collect_federated_profile_videos(pk, peer_endpoint=ep))
             return
         if path.startswith("/api/v1/profiles/") and path.endswith("/videos"):
-            if not self._require_auth():
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not peer_ok and not self._require_auth():
                 return
             pk_seg = path[len("/api/v1/profiles/"):-len("/videos")].strip("/")
             if not pk_seg or "/" in pk_seg:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid page_key"})
                 return
-            self._send_json(HTTPStatus.OK, block13_profiles.collect_profile_videos(pk_seg))
+            if peer_ok:
+                self._send_json(HTTPStatus.OK, block13_profiles.collect_profile_videos(pk_seg))
+            else:
+                ep = _query_param(query, "endpoint", "")
+                self._send_json(HTTPStatus.OK, block13_profiles.collect_federated_profile_videos(pk_seg, peer_endpoint=ep))
             return
         if path == "/api/v1/today/brief":
             if not self._require_auth():
@@ -2855,7 +2909,8 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, exp)
             return
         if path == "/api/v1/profiles/asset":
-            if not self._require_auth():
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not peer_ok and not self._require_auth():
                 return
             from urllib.parse import parse_qs as _parse_qs
             qp = _parse_qs(query)
@@ -3201,6 +3256,21 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 video_id=str(body.get("video_id") or ""),
             )
             self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+
+        if path == "/api/v1/profiles/peer-update":
+            peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
+            if not (peer_ok or self._is_authenticated()):
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Peer or operator auth required"})
+                return
+            pk = str(body.get("page_key") or "").strip().lower()
+            pg_updates = {k: v for k, v in (body.items() if isinstance(body, dict) else []) if k != "peer_endpoint"}
+            upd_fn = getattr(pages_registry, "update_page_fields", pages_registry.update_page)
+            res = upd_fn(pk, pg_updates)
+            if res.get("ok"):
+                pg = res["page"]
+                append_event("ok", f"Peer profile update: {pg['page_name']} (enabled={pg['enabled']}, mode={pg['mode']})")
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, {"result": res, "page": res.get("page")})
             return
 
         if path == "/api/v1/qa/peer-action":
@@ -4100,6 +4170,28 @@ class NodeControlHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/pages/update" or path == "/api/v1/profiles/update":
             pk = str(body.get("page_key") or "")
             raw_pg = body if isinstance(body, dict) else {}
+            peer_ep = str(raw_pg.get("peer_endpoint") or "").strip().rstrip("/")
+            if peer_ep:
+                if not block15_account_qa.is_registered_peer_endpoint(peer_ep):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"result": {"ok": False, "error": "Unregistered peer_endpoint"}})
+                    return
+                fwd_body = {k: v for k, v in raw_pg.items() if k != "peer_endpoint"}
+                req = urllib.request.Request(
+                    f"{peer_ep}/api/v1/profiles/peer-update",
+                    data=json.dumps(fwd_body).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-QA-Peer-Key": block15_account_qa.ensure_qa_peer_key(),
+                    },
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=10.0) as resp:
+                        peer_res = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    self._send_json(HTTPStatus.OK, peer_res)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"result": {"ok": False, "error": f"Peer update failed: {exc}"}})
+                return
             pg_updates: dict[str, Any] = dict(raw_pg)
             for k in (
                 "daily_reel_cap",

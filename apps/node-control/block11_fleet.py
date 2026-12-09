@@ -255,7 +255,36 @@ def remove_fleet_node(node_id: str, *, fleet_file: Path | None = None) -> dict[s
     return {"ok": True, "removed": node_id}
 
 
-def probe_node_health(node: dict[str, Any], timeout: float = 3.5) -> dict[str, Any]:
+def _fetch_remote_hosted_pages(ep: str, timeout: float = 5.0) -> list[dict[str, Any]]:
+    """Fetch active hosted pages from a remote peer node using X-QA-Peer-Key."""
+    try:
+        import block15_account_qa
+        peer_key = block15_account_qa.ensure_qa_peer_key()
+        req = urllib.request.Request(
+            f"{ep}/api/v1/profiles/peer-overview",
+            headers={"X-QA-Peer-Key": peer_key, "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            pdata = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if not isinstance(pdata, dict) or not pdata.get("ok"):
+            return []
+        hosted: list[dict[str, Any]] = []
+        for p in (pdata.get("profiles") or []):
+            if not isinstance(p, dict) or not p.get("enabled", True):
+                continue
+            hosted.append({
+                "page_key": str(p.get("page_key") or ""),
+                "page_name": str(p.get("page_name") or ""),
+                "asset_id": str(p.get("asset_id") or ""),
+                "bio_link": str(p.get("bio_link") or ""),
+                "mode": str(p.get("mode") or "exploit"),
+            })
+        return hosted
+    except Exception:
+        return []
+
+
+def probe_node_health(node: dict[str, Any], timeout: float = 6.0) -> dict[str, Any]:
     ep = (node.get("endpoint") or "").strip().rstrip("/")
     if not ep:
         return {**node, "status": "slot_ready", "latency_ms": None, "last_checked": time.time()}
@@ -270,7 +299,7 @@ def probe_node_health(node: dict[str, Any], timeout: float = 3.5) -> dict[str, A
                 degraded_reasons = list(hw_gates.get("degraded_reasons") or [])
                 health_status = str(data.get("status") or "").strip().lower()
                 is_degraded = health_status == "degraded" or bool(degraded_reasons)
-                return {
+                res_node = {
                     **node,
                     "status": "degraded" if is_degraded else "online",
                     "device_type": str(data.get("device_type") or node.get("device_type") or "android"),
@@ -281,6 +310,11 @@ def probe_node_health(node: dict[str, Any], timeout: float = 3.5) -> dict[str, A
                     "latency_ms": ms,
                     "last_checked": time.time(),
                 }
+                if not node.get("is_local"):
+                    remote_pages = _fetch_remote_hosted_pages(ep, timeout=timeout)
+                    if remote_pages:
+                        res_node["hosted_pages"] = remote_pages
+                return res_node
     except Exception:
         pass
     return {
@@ -423,25 +457,31 @@ def build_block11_humanized(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         "detail": "Add a Windows PC Node or extra Android Phone anytime and monitor them from one screen.",
     }
 
-    local_hosted = []
+    all_hosted: list[dict[str, Any]] = []
+    seen_hp: set[tuple[str, str]] = set()
     for n in online:
-        if n.get("is_local") and n.get("hosted_pages"):
-            local_hosted = n["hosted_pages"]
-            break
+        nid = str(n.get("node_id") or "")
+        for p in (n.get("hosted_pages") or []):
+            pk = str(p.get("page_key") or "").lower()
+            if (nid, pk) not in seen_hp:
+                seen_hp.add((nid, pk))
+                all_hosted.append(p)
+
     def _short_label(p: dict[str, Any]) -> str:
         if p.get("page_key") == "lupita":
             return "Doña Lupita"
         return str(p.get("page_name") or p.get("page_key") or "").split()[0]
 
-    hosted_str = f" · Hosting {len(local_hosted)} active pages ({', '.join(_short_label(p) for p in local_hosted)})" if local_hosted else ""
+    hosted_str = f" · Hosting {len(all_hosted)} active pages ({', '.join(_short_label(p) for p in all_hosted)})" if all_hosted else ""
+    max_blocks = max((int(n.get("blocks_count") or 16) for n in online), default=16)
 
     if offline:
         level, badge = "warn", f"{len(offline)} node offline"
-        verdict = f"{len(online)} node online, {len(offline)} node unreachable over Tailscale."
+        verdict = f"{len(online)} node(s) online, {len(offline)} node unreachable over Tailscale."
         explain = "Check power/Tailscale on offline nodes or tap Probe Fleet Health."
     else:
         level, badge = "ok", f"Hybrid Fleet · {len(online)} Live"
-        verdict = f"Hybrid Fleet ready — {len(online)} live node running all 13 blocks{hosted_str} + {len(slots)} Phone/PC slots armed."
+        verdict = f"Hybrid Fleet ready — {len(online)} live node{'s' if len(online) != 1 else ''} running all {max_blocks} blocks{hosted_str} + {len(slots)} Phone/PC slot(s) armed."
         explain = "Generate a 1-line Windows PC PowerShell command or Android ADB command and control every device from one cockpit."
 
     return {
@@ -475,7 +515,7 @@ def collect_block11_status(*, fleet_file: Path | None = None) -> dict[str, Any]:
             n["status"] = "online"
             n["device_type"] = LOCAL_DEVICE_TYPE
             n["version"] = _get_app_version()
-            n["blocks_count"] = 13
+            n["blocks_count"] = 16
             if hosted_summary:
                 n["hosted_pages"] = hosted_summary
         elif not n.get("device_type"):

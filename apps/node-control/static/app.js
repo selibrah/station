@@ -238,6 +238,9 @@
     carlos: { key: 'carlos', label: 'Carlos', fullName: 'Carlos Rutina Real', accent: 'carlos' },
     lupita: { key: 'lupita', label: 'Doña Lupita', fullName: 'Doña Lupita Sin Filtro', accent: 'lupita' },
     maya: { key: 'maya', label: 'Maya', fullName: 'Maya', accent: 'maya' },
+    elena: { key: 'elena', label: 'Elena', fullName: 'Elena En Turno', accent: 'sofia' },
+    hector: { key: 'hector', label: 'Héctor', fullName: 'Héctor En Ruta', accent: 'carlos' },
+    marisol: { key: 'marisol', label: 'Marisol', fullName: 'Marisol Al Día', accent: 'lupita' },
   };
 
   // ---- WORKSTREAM D: DEEP PER-ACCOUNT ENGAGEMENT MONITOR STATE & RENDERING ----
@@ -2350,15 +2353,24 @@
     const rtLvl = latestRuntime?.humanized?.level || 'ok';
     const safetyTxt = sc ? `Safety ${sc.score}/100 · ${sc.threat}` : (rtLvl === 'ok' ? 'Safety: Protected' : `Safety: ${rtLvl.toUpperCase()}`);
     const safetyLvl = sc?.level || rtLvl;
+    const nodes = Array.isArray(latestProfilesOverview?.nodes) ? latestProfilesOverview.nodes : [];
+    const nodesOnline = summary.nodes_online ?? nodes.filter((n) => n.ok).length;
+    const nodesTotal = summary.nodes_total ?? nodes.length;
+    const phonesTxt = nodesTotal > 1 ? `${nodesOnline}/${nodesTotal} Phones Online` : '';
     const pagesTxt = activePages != null ? `${activePages}/${totalPages} Active Pages` : 'Pages: syncing...';
     const repliesTxt = replies24h != null ? `${replies24h} replies (24h)` : '24h replies: —';
-    const sig = `${pagesTxt}|${repliesTxt}|${safetyTxt}|${safetyLvl}`;
+    const sig = `${phonesTxt}|${pagesTxt}|${repliesTxt}|${safetyTxt}|${safetyLvl}`;
     updateContainerWithSig(strip, sig, () => {
-      strip.replaceChildren(
+      const chips = [];
+      if (phonesTxt) {
+        chips.push(safeEl('span', { className: `state-chip ${nodesOnline === nodesTotal ? 'ok' : 'warn'}`.trim(), textContent: phonesTxt }));
+      }
+      chips.push(
         safeEl('span', { className: `state-chip ${activePages > 0 ? 'ok' : ''}`.trim(), textContent: pagesTxt }),
         safeEl('span', { className: 'state-chip', textContent: repliesTxt }),
         safeEl('span', { className: `state-chip ${safetyLvl}`.trim(), textContent: safetyTxt })
       );
+      strip.replaceChildren(...chips);
     });
   }
 
@@ -9859,12 +9871,39 @@
     const totalC2dms = summary.c2dms_today ?? profiles.reduce((acc, p) => acc + Number(p.metrics?.c2dm_day ?? 0), 0);
 
     const setTxt = (id, val) => { const n = document.getElementById(id); if (n) n.textContent = String(val); };
+    const nodes = Array.isArray(data?.nodes) ? data.nodes : [];
+    const nodesOnline = summary.nodes_online ?? nodes.filter((n) => n.ok).length;
+    const nodesTotal = summary.nodes_total ?? (nodes.length || 1);
+    setTxt('b13-sum-nodes', `${nodesOnline} / ${nodesTotal}`);
     setTxt('b13-sum-active', `${activeCount} / ${profiles.length || 0}`);
     setTxt('b13-sum-reels', totalReels);
     setTxt('b13-sum-scheduled', totalSched);
     setTxt('b13-sum-dms', totalDms);
     setTxt('b13-sum-c2dms', totalC2dms);
     setTxt('b13-nav-pill', `${activeCount} On`);
+
+    const nodesStrip = document.getElementById('b13-nodes-strip');
+    if (nodesStrip) {
+      nodesStrip.replaceChildren(
+        ...nodes.map((n) => {
+          const lbl = `${n.ok ? '●' : '○'} ${n.node_label || n.node_id || 'Phone'} (${Number(n.profiles_count ?? 0)} profiles)`;
+          if (n.public_url && !n.is_local) {
+            return safeEl('a', {
+              className: `state-chip ${n.ok ? 'ok' : 'fault'}`.trim(),
+              href: n.public_url,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              style: { textDecoration: 'none' },
+              textContent: `${lbl} ↗`,
+            });
+          }
+          return safeEl('span', {
+            className: `state-chip ${n.ok ? 'ok' : 'fault'}`.trim(),
+            textContent: lbl,
+          });
+        })
+      );
+    }
 
     const grid = document.getElementById('b13-profiles-grid');
     if (!grid || hasActiveFormFocus(grid)) return;
@@ -9918,7 +9957,9 @@
       toggleBtn.addEventListener('click', async () => {
         toggleBtn.disabled = true;
         try {
-          const res = await api('POST', 'api/v1/pages/update', { page_key: pk, enabled: !p.enabled });
+          const updPayload = { page_key: pk, enabled: !p.enabled };
+          if (p.is_remote && p.peer_endpoint) updPayload.peer_endpoint = p.peer_endpoint;
+          const res = await api('POST', 'api/v1/pages/update', updPayload);
           if (res.result?.ok) {
             if (res.block9 && latestBlock9) renderBlock9(res.block9);
             await refreshProfilesOverview(true);
@@ -9938,6 +9979,18 @@
       const effReelCap = Number(lim.daily_reel_cap ?? p.daily_reel_cap ?? 2);
       const rampLbl = String(lim.ramp_label || p.ramp_label || (pk === 'lupita' ? 'Warmup D1-4 -> 4/day' : '')).trim();
       const capChipTxt = rampLbl ? `${effReelCap}/day · ${rampLbl}` : `${effReelCap}/day`;
+      const nodeLabelTxt = String(p.node_label || '').trim();
+      const headChips = [
+        safeEl('span', { className: `state-chip ${p.mode === 'crazy_lab' ? 'warn' : 'ok'}`, textContent: modeLabel }),
+        safeEl('span', { className: 'state-chip ok', textContent: capChipTxt }),
+        safeEl('span', { className: 'state-chip', textContent: `${p.metrics?.bio_clicks ?? 0} Bio clicks` }),
+      ];
+      if (nodeLabelTxt) {
+        headChips.unshift(safeEl('span', {
+          className: `state-chip ${p.is_remote ? 'warn' : 'ok'}`.trim(),
+          textContent: nodeLabelTxt,
+        }));
+      }
       const head = safeEl(
         'div',
         { className: 'profile-head' },
@@ -9946,13 +9999,7 @@
           'div',
           { className: 'profile-title-col' },
           safeEl('h2', { className: 'profile-name', textContent: p.page_name || pk }),
-          safeEl(
-            'div',
-            { className: 'profile-chips-row' },
-            safeEl('span', { className: `state-chip ${p.mode === 'crazy_lab' ? 'warn' : 'ok'}`, textContent: modeLabel }),
-            safeEl('span', { className: 'state-chip ok', textContent: capChipTxt }),
-            safeEl('span', { className: 'state-chip', textContent: `${p.metrics?.bio_clicks ?? 0} Bio clicks` })
-          )
+          safeEl('div', { className: 'profile-chips-row' }, ...headChips)
         ),
         toggleBtn
       );
@@ -10100,15 +10147,28 @@
         dataset: { openProfile: pk },
         textContent: 'Inspect Videos & Comments →',
       });
-      inspectBtn.addEventListener('click', () => openProfileDeepDive(pk));
+      inspectBtn.addEventListener('click', () => openProfileDeepDive(pk, { peerEndpoint: p.peer_endpoint || '' }));
 
-      const b6Btn = safeEl('button', { type: 'button', className: 'btn btn-sm', textContent: 'Go to Block 6' });
-      b6Btn.addEventListener('click', () => { setActiveCharacter(pk); setBlock(6); });
+      let actionsRow;
+      if (p.is_remote && p.public_url) {
+        const openRemoteBtn = safeEl('a', {
+          className: 'btn btn-sm',
+          href: p.public_url,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          style: { textDecoration: 'none' },
+          textContent: `Open ${p.node_label || 'Phone #2'} ↗`,
+        });
+        actionsRow = safeEl('div', { className: 'profile-actions' }, inspectBtn, openRemoteBtn);
+      } else {
+        const b6Btn = safeEl('button', { type: 'button', className: 'btn btn-sm', textContent: 'Go to Block 6' });
+        b6Btn.addEventListener('click', () => { setActiveCharacter(pk); setBlock(6); });
 
-      const b7Btn = safeEl('button', { type: 'button', className: 'btn btn-sm', textContent: 'Go to Block 7' });
-      b7Btn.addEventListener('click', () => { setActiveCharacter(pk); setBlock(7); });
+        const b7Btn = safeEl('button', { type: 'button', className: 'btn btn-sm', textContent: 'Go to Block 7' });
+        b7Btn.addEventListener('click', () => { setActiveCharacter(pk); setBlock(7); });
 
-      const actionsRow = safeEl('div', { className: 'profile-actions' }, inspectBtn, filterBtn, b6Btn, b7Btn);
+        actionsRow = safeEl('div', { className: 'profile-actions' }, inspectBtn, filterBtn, b6Btn, b7Btn);
+      }
 
       // Native <details> disclosure for secondary raw paths & voice notes
       const rawAssetsText = p.assets ? JSON.stringify(p.assets) : '—';
@@ -10134,7 +10194,9 @@
           if (!aid) return notify('Enter numeric asset_id first');
           withBtnLock(aidSave, async () => {
             try {
-              const res = await api('POST', 'api/v1/pages/update', { page_key: pk, asset_id: aid, enabled: true });
+              const aidPayload = { page_key: pk, asset_id: aid, enabled: true };
+              if (p.is_remote && p.peer_endpoint) aidPayload.peer_endpoint = p.peer_endpoint;
+              const res = await api('POST', 'api/v1/pages/update', aidPayload);
               if (res.result?.ok) {
                 await refreshProfilesOverview(true);
                 notify(`${p.page_name} activated!`);
@@ -10473,8 +10535,12 @@
       wrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     profileDeepDiveState.pageKey = pk;
+    profileDeepDiveState.peerEndpoint = String(opts.peerEndpoint || '').trim();
     try {
-      const data = await api('GET', `api/v1/profiles/videos?page_key=${encodeURIComponent(pk)}`);
+      const epParam = profileDeepDiveState.peerEndpoint
+        ? `&endpoint=${encodeURIComponent(profileDeepDiveState.peerEndpoint)}`
+        : '';
+      const data = await api('GET', `api/v1/profiles/videos?page_key=${encodeURIComponent(pk)}${epParam}`);
       profileDeepDiveState.data = data;
       renderProfileDeepDive();
       if (opts.preselectVideo) {
@@ -10511,6 +10577,7 @@
     const form = document.getElementById('b13-pm-form') || document.getElementById('b13-page-form');
     if (!dlg || !form) return;
     form.dataset.mode = mode;
+    form.dataset.peerEndpoint = String(profile?.peer_endpoint || '').trim();
     const setV = (id, val) => { const el = document.getElementById(id); if (el) el.value = val ?? ''; };
     const title = document.getElementById('b13-pm-title') || document.getElementById('b13-page-modal-title');
     if (title) title.textContent = mode === 'edit' ? `Edit Page: ${profile?.page_name || profileDeepDiveState.pageKey}` : 'Add New Persona Page';
@@ -10533,7 +10600,7 @@
   document.getElementById('b13-btn-add-page')?.addEventListener('click', () => openPageManagerModal('create', null));
   document.getElementById('b13-dd-edit-btn')?.addEventListener('click', () => {
     const pk = profileDeepDiveState.pageKey;
-    const prof = profileDeepDiveState.data?.profile || (latestProfilesOverview?.profiles || []).find((p) => p.page_key === pk) || { page_key: pk };
+    const prof = profileDeepDiveState.data?.page || profileDeepDiveState.data?.profile || (latestProfilesOverview?.profiles || []).find((p) => p.page_key === pk) || { page_key: pk };
     openPageManagerModal('edit', prof);
   });
   document.getElementById('b13-pm-cancel')?.addEventListener('click', () => {
@@ -10555,6 +10622,9 @@
       dm_day_cap: Number(document.getElementById('b13-pm-dm')?.value || 100),
       mode: document.getElementById('b13-pm-mode')?.value || 'exploit',
     };
+    if (mode === 'edit' && form.dataset.peerEndpoint) {
+      payload.peer_endpoint = form.dataset.peerEndpoint;
+    }
     if (!payload.page_key || !payload.page_name) {
       notify('Page key and Page name are required');
       return;

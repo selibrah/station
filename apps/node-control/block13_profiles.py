@@ -38,6 +38,9 @@ ACCENT_MAP: dict[str, str] = {
     "carlos": "carlos",
     "lupita": "lupita",
     "maya": "maya",
+    "elena": "sofia",
+    "hector": "carlos",
+    "marisol": "lupita",
 }
 
 ASSETS_DIR = Path(os.environ.get("ROOTATION_ASSETS_DIR", str(Path.home() / "rootation" / "assets")))
@@ -90,12 +93,19 @@ def _persona_filename_for(pk: str, pg: dict[str, Any] | None = None) -> str:
 
 
 def _strip_persona_prefix(filename: str) -> str:
-    return (
-        filename.replace("02_", "")
-        .replace("03_", "")
-        .replace("04_", "")
-        .replace("05_", "")
-    )
+    for pfx in ("02_", "03_", "04_", "05_", "06_", "07_", "08_"):
+        filename = filename.replace(pfx, "")
+    return filename
+
+
+def _local_node_identity() -> tuple[str, str]:
+    try:
+        import block15_account_qa
+        return block15_account_qa._node_identity()
+    except Exception:
+        nid = (os.environ.get("NODE_CONTROL_NODE_ID") or "s20fe").strip() or "s20fe"
+        lbl = (os.environ.get("NODE_CONTROL_NODE_NAME") or nid).strip() or nid
+        return nid, lbl
 
 
 def _find_dedicated_avatar(pk: str) -> Path | None:
@@ -321,9 +331,10 @@ def _build_profile_health(
     }
 
 
-def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
-    """Aggregate all character profiles, assets, health checks, metrics, reels, and schedules."""
+def collect_local_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
+    """Aggregate local node character profiles, assets, health checks, metrics, reels, and schedules."""
     now = time.time()
+    node_id, node_label = _local_node_identity()
     pages = pages_registry.load_pages(pages_file)
     bio_click_map = _load_bio_click_map()
     jar_path = resolve_profile_asset("jar", "jar")
@@ -482,6 +493,11 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
         )
 
         profiles.append({
+            "node_id": node_id,
+            "node_label": node_label,
+            "is_remote": False,
+            "peer_endpoint": "",
+            "public_url": "",
             "page_key": pk,
             "page_name": page_name,
             "mode": str(pg.get("mode") or "exploit"),
@@ -573,20 +589,279 @@ def collect_profiles_overview(pages_file: Path | None = None) -> dict[str, Any]:
             "recent_published": matching_pub_recent,
         })
 
+    active_cnt = sum(1 for p in profiles if p["enabled"])
     return {
         "ok": True,
+        "node_id": node_id,
+        "node_label": node_label,
+        "nodes": [
+            {
+                "node_id": node_id,
+                "node_label": node_label,
+                "endpoint": "",
+                "is_local": True,
+                "ok": True,
+                "profiles_count": len(profiles),
+                "active_count": active_cnt,
+            }
+        ],
         "summary": {
             "total_profiles": len(profiles),
-            "active_profiles": sum(1 for p in profiles if p["enabled"]),
+            "active_profiles": active_cnt,
             "total_ready_reels": len(ready_reels_raw),
             "total_scheduled": total_scheduled,
             "total_dms_today": total_dms_today,
+            "dms_today": total_dms_today,
             "total_c2dm_today": total_c2dm_today,
+            "c2dms_today": total_c2dm_today,
             "total_public_today": total_public_today,
+            "public_today": total_public_today,
             "total_pub_today": total_pub_today,
+            "nodes_online": 1,
+            "nodes_total": 1,
         },
         "profiles": profiles,
     }
+
+
+def collect_profiles_overview(
+    pages_file: Path | None = None,
+    *,
+    include_peers: bool | None = None,
+) -> dict[str, Any]:
+    """Aggregate local node + all registered peer phone nodes into a unified Block 13 Profiles Hub."""
+    local = collect_local_profiles_overview(pages_file=pages_file)
+    do_peers = (pages_file is None) if include_peers is None else bool(include_peers)
+    if not do_peers:
+        return local
+
+    import concurrent.futures
+    import json as _json
+    import urllib.request
+    try:
+        import block15_account_qa
+        peers = block15_account_qa._safe_peer_endpoints()
+        peer_key = block15_account_qa.ensure_qa_peer_key()
+    except Exception:
+        return local
+
+    if not peers:
+        return local
+
+    profiles: list[dict[str, Any]] = list(local.get("profiles") or [])
+    nodes: list[dict[str, Any]] = list(local.get("nodes") or [])
+    seen_pairs: set[tuple[str, str]] = {
+        (str(p.get("node_id") or ""), str(p.get("page_key") or "").lower()) for p in profiles
+    }
+
+    def _fetch_peer_profiles(peer: dict[str, str]) -> tuple[dict[str, str], dict[str, Any] | None, str]:
+        ep = str(peer.get("endpoint") or "").rstrip("/")
+        if not ep:
+            return peer, None, "empty endpoint"
+        req = urllib.request.Request(
+            f"{ep}/api/v1/profiles/peer-overview",
+            headers={"X-QA-Peer-Key": peer_key, "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=6.5) as resp:
+                raw = _json.loads(resp.read().decode("utf-8", errors="replace"))
+                if isinstance(raw, dict) and raw.get("ok") and isinstance(raw.get("profiles"), list):
+                    return peer, raw, ""
+                return peer, None, "invalid peer payload"
+        except Exception as exc:
+            return peer, None, str(exc)[:120]
+
+    sum_ready_reels = int((local.get("summary") or {}).get("total_ready_reels") or 0)
+    sum_scheduled = int((local.get("summary") or {}).get("total_scheduled") or 0)
+    sum_dms = int((local.get("summary") or {}).get("total_dms_today") or 0)
+    sum_c2dm = int((local.get("summary") or {}).get("total_c2dm_today") or 0)
+    sum_public = int((local.get("summary") or {}).get("total_public_today") or 0)
+    sum_pub = int((local.get("summary") or {}).get("total_pub_today") or 0)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(peers))) as ex:
+        for peer, pdata, perr in ex.map(_fetch_peer_profiles, peers):
+            ep = str(peer.get("endpoint") or "").rstrip("/")
+            if pdata and isinstance(pdata.get("profiles"), list):
+                p_nid = str(pdata.get("node_id") or ep)
+                p_lbl = str(peer.get("label") or pdata.get("node_label") or ep)
+                p_list = pdata["profiles"]
+                added = 0
+                active_added = 0
+                for raw_p in p_list:
+                    if not isinstance(raw_p, dict):
+                        continue
+                    pk = str(raw_p.get("page_key") or "").strip().lower()
+                    if not pk or (p_nid, pk) in seen_pairs:
+                        continue
+                    seen_pairs.add((p_nid, pk))
+                    prof = dict(raw_p)
+                    prof["node_id"] = p_nid
+                    prof["node_label"] = p_lbl
+                    prof["is_remote"] = True
+                    prof["peer_endpoint"] = ep
+                    prof["public_url"] = f"{ep}/#block-13"
+                    if not prof.get("accent"):
+                        prof["accent"] = ACCENT_MAP.get(pk, "sofia")
+                    ep_q = quote(ep, safe="")
+                    for field, kind in (
+                        ("avatar_url", "avatar"),
+                        ("persona_url", "persona"),
+                        ("cover_url", "cover"),
+                    ):
+                        if str(prof.get(field) or "").strip():
+                            prof[field] = f"api/v1/profiles/peer-asset?endpoint={ep_q}&key={quote(pk, safe='')}&kind={kind}"
+                    if str(prof.get("jar_url") or "").strip():
+                        prof["jar_url"] = f"api/v1/profiles/peer-asset?endpoint={ep_q}&key=jar&kind=jar"
+                    rewritten_reels: list[dict[str, Any]] = []
+                    for r in (prof.get("reels") or []):
+                        if not isinstance(r, dict):
+                            continue
+                        rr = dict(r)
+                        rn = str(rr.get("name") or "").strip()
+                        if rn:
+                            rr["thumb_url"] = f"api/v1/reels/peer-thumb?endpoint={ep_q}&file={quote(rn, safe='')}"
+                        rewritten_reels.append(rr)
+                    prof["reels"] = rewritten_reels
+                    profiles.append(prof)
+                    added += 1
+                    if prof.get("enabled"):
+                        active_added += 1
+                ps = pdata.get("summary") or {}
+                sum_ready_reels += int(ps.get("total_ready_reels") or 0)
+                sum_scheduled += int(ps.get("total_scheduled") or 0)
+                sum_dms += int(ps.get("total_dms_today") or ps.get("dms_today") or 0)
+                sum_c2dm += int(ps.get("total_c2dm_today") or ps.get("c2dms_today") or 0)
+                sum_public += int(ps.get("total_public_today") or ps.get("public_today") or 0)
+                sum_pub += int(ps.get("total_pub_today") or 0)
+                nodes.append({
+                    "node_id": p_nid,
+                    "node_label": p_lbl,
+                    "endpoint": ep,
+                    "public_url": f"{ep}/#block-13",
+                    "is_local": False,
+                    "ok": True,
+                    "profiles_count": added,
+                    "active_count": active_added,
+                })
+            else:
+                nodes.append({
+                    "node_id": ep,
+                    "node_label": str(peer.get("label") or ep),
+                    "endpoint": ep,
+                    "public_url": f"{ep}/#block-13",
+                    "is_local": False,
+                    "ok": False,
+                    "error": perr,
+                    "profiles_count": 0,
+                    "active_count": 0,
+                })
+
+    active_total = sum(1 for p in profiles if p.get("enabled"))
+    nodes_online = sum(1 for n in nodes if n.get("ok"))
+    return {
+        "ok": True,
+        "node_id": local.get("node_id"),
+        "node_label": local.get("node_label"),
+        "nodes": nodes,
+        "summary": {
+            "total_profiles": len(profiles),
+            "active_profiles": active_total,
+            "total_ready_reels": sum_ready_reels,
+            "total_scheduled": sum_scheduled,
+            "total_dms_today": sum_dms,
+            "dms_today": sum_dms,
+            "total_c2dm_today": sum_c2dm,
+            "c2dms_today": sum_c2dm,
+            "total_public_today": sum_public,
+            "public_today": sum_public,
+            "total_pub_today": sum_pub,
+            "nodes_online": nodes_online,
+            "nodes_total": len(nodes),
+        },
+        "profiles": profiles,
+    }
+
+
+def collect_federated_profile_videos(
+    page_key: str,
+    *,
+    peer_endpoint: str = "",
+    pages_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return profile videos for a local page OR seamlessly proxy from its owning peer phone node."""
+    pk = (page_key or "").strip().lower()
+    ep_req = (peer_endpoint or "").strip().rstrip("/")
+    local_keys = {
+        str(p.get("page_key") or "").strip().lower()
+        for p in pages_registry.load_pages(pages_file)
+    }
+    if not ep_req and pk in local_keys:
+        return collect_profile_videos(pk, pages_file=pages_file)
+
+    import json as _json
+    import urllib.request
+    try:
+        import block15_account_qa
+        peers = block15_account_qa._safe_peer_endpoints()
+        peer_key = block15_account_qa.ensure_qa_peer_key()
+    except Exception:
+        return collect_profile_videos(pk, pages_file=pages_file)
+
+    candidates: list[dict[str, str]] = []
+    if ep_req:
+        if block15_account_qa.is_registered_peer_endpoint(ep_req):
+            match_lbl = next((p.get("label") or ep_req for p in peers if str(p.get("endpoint") or "").rstrip("/") == ep_req), ep_req)
+            candidates = [{"endpoint": ep_req, "label": match_lbl}]
+        else:
+            return {"ok": False, "error": "Unregistered peer endpoint"}
+    else:
+        candidates = list(peers)
+
+    for peer in candidates:
+        ep = str(peer.get("endpoint") or "").rstrip("/")
+        if not ep:
+            continue
+        req = urllib.request.Request(
+            f"{ep}/api/v1/profiles/videos?page_key={quote(pk, safe='')}",
+            headers={"X-QA-Peer-Key": peer_key, "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
+                raw = _json.loads(resp.read().decode("utf-8", errors="replace"))
+            if not isinstance(raw, dict) or not raw.get("ok"):
+                continue
+            pg_key_name = "page" if isinstance(raw.get("page"), dict) else "profile"
+            prof = raw.get(pg_key_name) if isinstance(raw.get(pg_key_name), dict) else {}
+            if str(prof.get("page_key") or "").strip().lower() != pk:
+                continue
+            ep_q = quote(ep, safe="")
+            for field, kind in (("avatar_url", "avatar"), ("persona_url", "persona")):
+                if str(prof.get(field) or "").strip():
+                    prof[field] = f"api/v1/profiles/peer-asset?endpoint={ep_q}&key={quote(pk, safe='')}&kind={kind}"
+            prof["node_label"] = peer.get("label") or prof.get("node_label") or ep
+            prof["peer_endpoint"] = ep
+            prof["is_remote"] = True
+            for v in (raw.get("videos") or []):
+                if not isinstance(v, dict):
+                    continue
+                pf = str(v.get("playable_file") or "").strip()
+                if pf:
+                    folder = str(v.get("playable_folder") or "auto")
+                    v["video_url"] = (
+                        f"api/v1/reels/peer-video?endpoint={ep_q}"
+                        f"&file={quote(pf, safe='')}&folder={quote(folder, safe='')}"
+                    )
+                    if v.get("thumb_url"):
+                        v["thumb_url"] = f"api/v1/reels/peer-thumb?endpoint={ep_q}&file={quote(pf, safe='')}"
+            raw[pg_key_name] = prof
+            raw["peer_endpoint"] = ep
+            raw["node_label"] = peer.get("label") or ep
+            raw["is_remote"] = True
+            return raw
+        except Exception:
+            continue
+
+    return collect_profile_videos(pk, pages_file=pages_file)
 
 
 _STOPWORDS = frozenset({
