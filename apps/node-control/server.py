@@ -92,6 +92,7 @@ import buyer_memory
 import node_platform
 import pages_registry
 import pc_tunnel_setup
+import phone_onboard
 import pipeline_guardrails
 import qa_alerts
 import qa_closed_loop
@@ -2279,6 +2280,53 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(raw_ch)))
             self.end_headers()
             self.wfile.write(raw_ch)
+            return
+        if path in ("/onboard", "/onboard/"):
+            tok = _query_param(query, "t", "")
+            if not phone_onboard.verify_onboard_token(tok):
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Invalid or missing onboard token"})
+                return
+            host_hdr = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "jazolino-pocket.taile2f93c.ts.net").strip()
+            proto = (self.headers.get("X-Forwarded-Proto") or ("https" if ".ts.net" in host_hdr else "http")).strip()
+            pfx = "/node-control" if ".ts.net" in host_hdr else ""
+            html_bytes = phone_onboard.render_onboard_html(f"{proto}://{host_hdr}{pfx}", tok).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(html_bytes)
+            return
+        if path == "/onboard/bootstrap.sh":
+            tok = _query_param(query, "t", "")
+            if not phone_onboard.verify_onboard_token(tok):
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Invalid or missing onboard token"})
+                return
+            sh_bytes = phone_onboard.render_bootstrap_sh().encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/x-shellscript; charset=utf-8")
+            self.send_header("Content-Length", str(len(sh_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(sh_bytes)
+            return
+        if path == "/onboard/phone-station-v13.apk":
+            tok = _query_param(query, "t", "")
+            if not phone_onboard.verify_onboard_token(tok):
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Invalid or missing onboard token"})
+                return
+            apk_p = phone_onboard.resolve_onboard_apk()
+            if apk_p is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "v13 APK not staged on this node"})
+                return
+            apk_bytes = apk_p.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/vnd.android.package-archive")
+            self.send_header("Content-Disposition", 'attachment; filename="phone-station-v13.apk"')
+            self.send_header("Content-Length", str(len(apk_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(apk_bytes)
             return
         if path == "/api/v1/health":
             hw = collect_hw_gates()
