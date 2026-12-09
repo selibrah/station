@@ -9,20 +9,38 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import block4_comments  # noqa: E402
+import engagement_ledger  # noqa: E402
 import intent_classifier  # noqa: E402
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "dom_snapshots"
 
 
 class TestDomReplayE2E(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / "replay_ledger.db"
+        self._orig_init = engagement_ledger.init_ledger_db
+        self._db_patch = mock.patch.object(
+            engagement_ledger,
+            "init_ledger_db",
+            side_effect=lambda *a, **kw: self._orig_init(self.db_path),
+        )
+        self._db_patch.start()
+
+    def tearDown(self) -> None:
+        self._db_patch.stop()
+        self.tmp.cleanup()
+
     def test_01_replay_en_translated_mbs_comments_e2e(self) -> None:
         """Full offline E2E replay of real Sofia MBS English-translated comments snapshot."""
         snap = json.loads((FIXTURES_DIR / "mbs_sofia_en_translated_comments.json").read_text(encoding="utf-8"))
