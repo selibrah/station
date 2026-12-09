@@ -11,8 +11,8 @@ android {
         applicationId = "dev.phonestation.v2"
         minSdk = 29
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.5.6-brave-paste"
+        versionCode = 13
+        versionName = "0.5.7-pipe-shield"
     }
 
     buildTypes {

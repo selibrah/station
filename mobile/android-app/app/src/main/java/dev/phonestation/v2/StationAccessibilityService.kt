@@ -850,10 +850,12 @@ class StationAccessibilityService : AccessibilityService() {
                     var hwBmp: Bitmap? = null
                     var swBmp: Bitmap? = null
                     var scaled: Bitmap? = null
+                    var hwClosed = false
                     try {
                         hwBmp = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
                         swBmp = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
                         screenshot.hardwareBuffer.close()
+                        hwClosed = true
                         hwBmp?.recycle()
                         hwBmp = null
 
@@ -861,7 +863,9 @@ class StationAccessibilityService : AccessibilityService() {
                             val targetW = swBmp.width.coerceAtMost(MAX_SHOT_WIDTH)
                             val targetH = ((swBmp.height.toDouble() / swBmp.width) * targetW).toInt().coerceAtLeast(1)
                             scaled = Bitmap.createScaledBitmap(swBmp, targetW, targetH, true)
-                            swBmp.recycle()
+                            if (scaled !== swBmp) {
+                                swBmp.recycle()
+                            }
                             swBmp = null
 
                             val baos = ByteArrayOutputStream()
@@ -879,12 +883,15 @@ class StationAccessibilityService : AccessibilityService() {
                         } else {
                             resultJson = errJson("ERR_BITMAP", "Failed to copy hardware screenshot buffer.", start)
                         }
-                    } catch (e: Exception) {
-                        resultJson = errJson("ERR_SCREENSHOT_EX", e.message ?: "exception", start)
+                    } catch (t: Throwable) {
+                        resultJson = errJson("ERR_SCREENSHOT_EX", "${t.javaClass.simpleName}: ${t.message ?: "error"}", start)
                     } finally {
-                        scaled?.recycle()
-                        swBmp?.recycle()
-                        hwBmp?.recycle()
+                        if (!hwClosed) {
+                            try { screenshot.hardwareBuffer.close() } catch (_: Throwable) {}
+                        }
+                        try { scaled?.recycle() } catch (_: Throwable) {}
+                        try { swBmp?.recycle() } catch (_: Throwable) {}
+                        try { hwBmp?.recycle() } catch (_: Throwable) {}
                         latch.countDown()
                     }
                 }

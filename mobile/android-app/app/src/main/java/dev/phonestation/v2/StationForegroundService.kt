@@ -39,7 +39,8 @@ class StationForegroundService : Service() {
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private val watchdogTask = object : Runnable {
         override fun run() {
-            wsClient?.checkHealthAndHeal()
+            try { server?.ensureRunning() } catch (_: Throwable) {}
+            try { wsClient?.checkHealthAndHeal() } catch (_: Throwable) {}
             watchdogHandler.postDelayed(this, 60_000L)
         }
     }
@@ -68,6 +69,7 @@ class StationForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try { server?.ensureRunning() } catch (_: Throwable) {}
         when (intent?.action) {
             ACTION_KILL_SWITCH -> StationAccessibilityService.instance.get()?.abortAll()
             ACTION_CONFIGURE_WSS -> {

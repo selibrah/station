@@ -3,16 +3,20 @@ package dev.phonestation.v2
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Debug
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Shared command dispatcher + zero-dependency loopback HTTP server (127.0.0.1:19827).
@@ -23,94 +27,228 @@ class LocalHttpServer(
     private val wsClient: GatewayWsClient,
     private val port: Int = 19827
 ) {
+    companion object {
+        private const val TAG = "LocalHttpServer"
+
+        internal fun readHttpLine(inp: BufferedInputStream): String? {
+            val sb = StringBuilder()
+            while (true) {
+                val b = inp.read()
+                if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+                if (b == '\n'.code) break
+                if (b != '\r'.code) sb.append(b.toChar())
+            }
+            return sb.toString()
+        }
+
+        /**
+         * Writes an HTTP/1.1 JSON response without ever propagating SocketException (Broken pipe /
+         * Connection reset) when a caller closes its socket early on timeout.
+         * Returns true if flushed cleanly, false if the peer disconnected.
+         */
+        internal fun writeJsonSafe(out: OutputStream, status: Int, body: String): Boolean {
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            val reason = when (status) {
+                200 -> "OK"; 400 -> "Bad Request"; 403 -> "Forbidden"; 404 -> "Not Found"
+                409 -> "Conflict"; 422 -> "Unprocessable Entity"; 429 -> "Too Many Requests"
+                500 -> "Internal Server Error"; 503 -> "Service Unavailable"; else -> "Error"
+            }
+            val hdr = "HTTP/1.1 $status $reason\r\n" +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                "Content-Length: ${bytes.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            return try {
+                out.write(hdr.toByteArray(Charsets.US_ASCII))
+                out.write(bytes)
+                out.flush()
+                true
+            } catch (_: IOException) {
+                // Client timed out or closed socket before response write finished — normal on loopback.
+                false
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        /**
+         * Serves a single HTTP client socket with full IOException + Throwable shielding so no
+         * aborted connection or handler failure can ever escape and kill the host process.
+         * Returns true if response was delivered cleanly, false on peer disconnect or error.
+         */
+        internal fun serveClientSocket(
+            sock: Socket,
+            onDroppedPipe: () -> Unit = {},
+            onHandlerError: (Throwable) -> Unit = {},
+            router: (method: String, path: String, bodyStr: String) -> Pair<Int, String>
+        ): Boolean {
+            return try {
+                sock.soTimeout = 50_000
+                sock.use { s ->
+                    val inp = BufferedInputStream(s.getInputStream())
+                    val out = s.getOutputStream()
+
+                    val requestLine = readHttpLine(inp) ?: return false
+                    val parts = requestLine.split(" ")
+                    if (parts.size < 2) return false
+                    val method = parts[0].uppercase()
+                    val path = parts[1].substringBefore("?")
+
+                    var contentLength = 0
+                    while (true) {
+                        val line = readHttpLine(inp) ?: break
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            val k = line.substring(0, colon).trim().lowercase()
+                            val v = line.substring(colon + 1).trim()
+                            if (k == "content-length") contentLength = v.toIntOrNull() ?: 0
+                        }
+                    }
+
+                    val bodyStr = if (contentLength > 0 && contentLength < 512_000) {
+                        val buf = ByteArray(contentLength)
+                        var read = 0
+                        while (read < contentLength) {
+                            val n = inp.read(buf, read, contentLength - read)
+                            if (n <= 0) break
+                            read += n
+                        }
+                        String(buf, 0, read, Charsets.UTF_8)
+                    } else ""
+
+                    val (status, respBody) = try {
+                        router(method, path, bodyStr)
+                    } catch (t: Throwable) {
+                        onHandlerError(t)
+                        val msg = (t.message ?: t.javaClass.simpleName).replace("\"", "'")
+                        500 to "{\"ok\":false,\"error_code\":\"ERR_INTERNAL\",\"error\":\"$msg\"}"
+                    }
+
+                    val written = writeJsonSafe(out, status, respBody)
+                    if (!written) onDroppedPipe()
+                    written
+                }
+            } catch (_: IOException) {
+                onDroppedPipe()
+                false
+            } catch (t: Throwable) {
+                onHandlerError(t)
+                false
+            } finally {
+                try { if (!sock.isClosed) sock.close() } catch (_: Throwable) {}
+            }
+        }
+    }
+
     private val running = AtomicBoolean(false)
     private val pool = Executors.newCachedThreadPool()
+    @Volatile
     private var serverSocket: ServerSocket? = null
     private val startedAtMs = System.currentTimeMillis()
+    private val droppedPipes = AtomicLong(0L)
+    private val handlerErrors = AtomicLong(0L)
+
+    fun isListening(): Boolean {
+        val ss = serverSocket
+        return running.get() && ss != null && !ss.isClosed && ss.isBound
+    }
+
+    fun ensureRunning() {
+        if (!isListening()) {
+            stop()
+            start()
+        }
+    }
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
         pool.execute {
             try {
-                val ss = ServerSocket(port, 16, InetAddress.getByName("127.0.0.1"))
+                val ss = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 32)
+                }
                 serverSocket = ss
                 while (running.get()) {
-                    val sock = try { ss.accept() } catch (_: Exception) { break }
-                    pool.execute { handleClient(sock) }
+                    val sock = try {
+                        ss.accept()
+                    } catch (_: Throwable) {
+                        if (!running.get() || ss.isClosed) break
+                        continue
+                    }
+                    pool.execute {
+                        try {
+                            handleClient(sock)
+                        } catch (_: IOException) {
+                            droppedPipes.incrementAndGet()
+                        } catch (t: Throwable) {
+                            handlerErrors.incrementAndGet()
+                            try { Log.w(TAG, "Worker shield caught ${t.javaClass.simpleName}: ${t.message}") } catch (_: Throwable) {}
+                        } finally {
+                            try { if (!sock.isClosed) sock.close() } catch (_: Throwable) {}
+                        }
+                    }
                 }
-            } catch (_: Exception) {
+            } catch (t: Throwable) {
+                try { Log.w(TAG, "Accept loop exited: ${t.javaClass.simpleName}: ${t.message}") } catch (_: Throwable) {}
+            } finally {
                 running.set(false)
+                try { serverSocket?.close() } catch (_: Throwable) {}
+                serverSocket = null
             }
         }
     }
 
     fun stop() {
         running.set(false)
-        try { serverSocket?.close() } catch (_: Exception) {}
+        try { serverSocket?.close() } catch (_: Throwable) {}
+        serverSocket = null
     }
 
     /** Unified RPC entrypoint used by GatewayWsClient (remote WSS) & LocalHttpServer (ADB). */
     fun dispatchRpc(req: JSONObject): JSONObject {
-        val cmd = req.optString("cmd", "").lowercase()
-        val params = req.optJSONObject("params") ?: req
-        val (_, json) = when (cmd) {
-            "ping", "status" -> buildPing()
-            "apps" -> 200 to listApps(params.optString("filter", ""))
-            "snapshot" -> handleSnapshot(params)
-            "screenshot" -> handleScreenshot()
-            "act" -> handleAct(params)
-            "batch" -> handleBatch(params)
-            "volume" -> VolumeController.handleVolume(context, params)
-            "ota_update" -> OtaUpdater.startUpdate(context, wsClient, params)
-            "deep_link", "open_preset" -> handleDeepLink(params)
-            "stop" -> handleStop()
-            else -> 400 to JSONObject().put("ok", false).put("error", "Unknown RPC cmd '$cmd'")
+        return try {
+            val cmd = req.optString("cmd", "").lowercase()
+            val params = req.optJSONObject("params") ?: req
+            val (_, json) = when (cmd) {
+                "ping", "status" -> buildPing()
+                "apps" -> 200 to listApps(params.optString("filter", ""))
+                "snapshot" -> handleSnapshot(params)
+                "screenshot" -> handleScreenshot()
+                "act" -> handleAct(params)
+                "batch" -> handleBatch(params)
+                "volume" -> VolumeController.handleVolume(context, params)
+                "ota_update" -> OtaUpdater.startUpdate(context, wsClient, params)
+                "deep_link", "open_preset" -> handleDeepLink(params)
+                "stop" -> handleStop()
+                else -> 400 to JSONObject().put("ok", false).put("error", "Unknown RPC cmd '$cmd'")
+            }
+            json
+        } catch (t: Throwable) {
+            handlerErrors.incrementAndGet()
+            JSONObject()
+                .put("ok", false)
+                .put("error_code", "ERR_INTERNAL")
+                .put("error", "${t.javaClass.simpleName}: ${t.message ?: ""}")
         }
-        return json
     }
 
     private fun handleClient(sock: Socket) {
-        sock.soTimeout = 50_000
-        sock.use { s ->
-            val inp = BufferedInputStream(s.getInputStream())
-            val out = s.getOutputStream()
-
-            val requestLine = readLine(inp) ?: return
-            val parts = requestLine.split(" ")
-            if (parts.size < 2) return
-            val method = parts[0].uppercase()
-            val path = parts[1].substringBefore("?")
-
-            var contentLength = 0
-            while (true) {
-                val line = readLine(inp) ?: break
-                if (line.isEmpty()) break
-                val colon = line.indexOf(':')
-                if (colon > 0) {
-                    val k = line.substring(0, colon).trim().lowercase()
-                    val v = line.substring(colon + 1).trim()
-                    if (k == "content-length") contentLength = v.toIntOrNull() ?: 0
-                }
+        serveClientSocket(
+            sock = sock,
+            onDroppedPipe = { droppedPipes.incrementAndGet() },
+            onHandlerError = { t ->
+                handlerErrors.incrementAndGet()
+                try { Log.w(TAG, "HTTP handler error: ${t.javaClass.simpleName}: ${t.message}") } catch (_: Throwable) {}
             }
-
-            val bodyStr = if (contentLength > 0 && contentLength < 512_000) {
-                val buf = ByteArray(contentLength)
-                var read = 0
-                while (read < contentLength) {
-                    val n = inp.read(buf, read, contentLength - read)
-                    if (n <= 0) break
-                    read += n
-                }
-                String(buf, 0, read, Charsets.UTF_8)
-            } else ""
-
+        ) { method, path, bodyStr ->
             val (status, json) = routeHttp(method, path, bodyStr)
-            writeJson(out, status, json.toString())
+            status to json.toString()
         }
     }
 
     private fun routeHttp(method: String, path: String, bodyStr: String): Pair<Int, JSONObject> {
-        if (method == "GET" && path == "/ping") return buildPing()
+        if (method == "GET" && (path == "/ping" || path == "/health")) return buildPing()
         if (method == "POST" && path == "/stop") return handleStop()
         if (method == "GET" && path == "/apps") return 200 to listApps("")
 
@@ -201,6 +339,9 @@ class LocalHttpServer(
             put("pss_kb", mem.totalPss)
             put("pss_mb", Math.round((mem.totalPss / 1024.0) * 10.0) / 10.0)
             put("uptime_ms", System.currentTimeMillis() - startedAtMs)
+            put("http_listening", isListening())
+            put("http_dropped_pipes", droppedPipes.get())
+            put("http_handler_errors", handlerErrors.get())
         }
     }
 
@@ -363,30 +504,7 @@ class LocalHttpServer(
             .put("archived_stubs", archived)
     }
 
-    private fun readLine(inp: BufferedInputStream): String? {
-        val sb = StringBuilder()
-        while (true) {
-            val b = inp.read()
-            if (b == -1) return if (sb.isEmpty()) null else sb.toString()
-            if (b == '\n'.code) break
-            if (b != '\r'.code) sb.append(b.toChar())
-        }
-        return sb.toString()
-    }
-
     private fun writeJson(out: OutputStream, status: Int, body: String) {
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        val reason = when (status) {
-            200 -> "OK"; 400 -> "Bad Request"; 403 -> "Forbidden"; 404 -> "Not Found"
-            409 -> "Conflict"; 422 -> "Unprocessable Entity"; 429 -> "Too Many Requests"
-            503 -> "Service Unavailable"; else -> "Error"
-        }
-        val hdr = "HTTP/1.1 $status $reason\r\n" +
-            "Content-Type: application/json; charset=utf-8\r\n" +
-            "Content-Length: ${bytes.size}\r\n" +
-            "Connection: close\r\n\r\n"
-        out.write(hdr.toByteArray(Charsets.US_ASCII))
-        out.write(bytes)
-        out.flush()
+        writeJsonSafe(out, status, body)
     }
 }

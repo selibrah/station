@@ -218,7 +218,7 @@ class GatewayWsClient(
                 try {
                     connectOnce(url, token)
                     backoffMs = 1000L
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     lastError = e.message ?: e.javaClass.simpleName
                     // If the session stayed healthy > 20s before dropping, reset backoff immediately
                     if (System.currentTimeMillis() - connectStart > 20_000L) {
@@ -226,7 +226,7 @@ class GatewayWsClient(
                     }
                 } finally {
                     connected.set(false)
-                    try { currentSocket?.close() } catch (_: Exception) {}
+                    try { currentSocket?.close() } catch (_: Throwable) {}
                     currentSocket = null
                 }
                 if (running.get()) {
@@ -339,8 +339,8 @@ class GatewayWsClient(
                         break
                     }
                     sendFrame(0x9, "hb".toByteArray(Charsets.US_ASCII))
-                } catch (_: Exception) {
-                    try { sock.close() } catch (_: Exception) {}
+                } catch (_: Throwable) {
+                    try { sock.close() } catch (_: Throwable) {}
                     break
                 }
             }
@@ -385,12 +385,12 @@ class GatewayWsClient(
                                 if (reqId.isNotEmpty()) resp.put("req_id", reqId)
                                 resp.put("type", "response")
                                 sendFrame(0x1, resp.toString().toByteArray(Charsets.UTF_8))
-                            } catch (e: Exception) {
+                            } catch (e: Throwable) {
                                 val err = JSONObject()
                                     .put("type", "response")
                                     .put("ok", false)
-                                    .put("error", e.message ?: "ws_handler_error")
-                                try { sendFrame(0x1, err.toString().toByteArray(Charsets.UTF_8)) } catch (_: Exception) {}
+                                    .put("error", e.message ?: e.javaClass.simpleName)
+                                try { sendFrame(0x1, err.toString().toByteArray(Charsets.UTF_8)) } catch (_: Throwable) {}
                             }
                         }
                     }
