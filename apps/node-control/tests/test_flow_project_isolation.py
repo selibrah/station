@@ -43,6 +43,12 @@ class TestFlowProjectIsolation(unittest.TestCase):
             "06_Persona_Elena_ES.jpg",
             "07_Persona_Hector_ES.jpg",
             "08_Persona_Marisol_ES.jpg",
+            "12_Env_Sofia_Kitchen.jpg",
+            "13_Env_Carlos_PatioNook.jpg",
+            "15_Env_Lupita_Dining.jpg",
+            "16_Env_Elena_MiamiCafecito.jpg",
+            "17_Env_Hector_VanCab.jpg",
+            "18_Env_Marisol_SalonStation.jpg",
         ):
             (self.ref_dir / fn).write_bytes(b"\xff\xd8\xff" + b"0" * 15_000)
 
@@ -215,6 +221,16 @@ class TestFlowProjectIsolation(unittest.TestCase):
                     {"ref": "6", "role": "button", "label": "Upload media"},
                     {"ref": "7", "label": "01_Rootation_Jar_Official.jpg Image"},
                     {"ref": "8", "label": "07_Persona_Hector_ES.jpg Image"},
+                ],
+            },
+            # After uploading Hector VanCab environment plate
+            {
+                "ok": True,
+                "elements": [
+                    {"ref": "6", "role": "button", "label": "Upload media"},
+                    {"ref": "7", "label": "01_Rootation_Jar_Official.jpg Image"},
+                    {"ref": "8", "label": "07_Persona_Hector_ES.jpg Image"},
+                    {"ref": "11", "label": "17_Env_Hector_VanCab.jpg Image"},
                     {"ref": "9", "role": "button", "label": "Close"},
                 ],
             },
@@ -240,17 +256,17 @@ class TestFlowProjectIsolation(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         self.assertTrue(res["created_new"])
         self.assertEqual(res["flow_project_url"], "https://flow.google.com/u/2/project/hectornew9999")
-        self.assertEqual(uploaded, ["01_Rootation_Jar_Official.jpg", "07_Persona_Hector_ES.jpg"])
-        self.assertEqual(res["flow_assets_synced"], ["01_Rootation_Jar_Official.jpg", "07_Persona_Hector_ES.jpg"])
+        self.assertEqual(uploaded, ["01_Rootation_Jar_Official.jpg", "07_Persona_Hector_ES.jpg", "17_Env_Hector_VanCab.jpg"])
+        self.assertEqual(res["flow_assets_synced"], ["01_Rootation_Jar_Official.jpg", "07_Persona_Hector_ES.jpg", "17_Env_Hector_VanCab.jpg"])
         # Verify rename typed "Rootation · Héctor En Ruta"
         self.assertTrue(any(a.get("action") == "type" and "Héctor En Ruta" in str(a.get("value") or "") for a in acts))
         # Verify persisted cleanly to pages_registry.json
         with mock.patch.dict(os.environ, {"NODE_CONTROL_CUSTOM_ROSTER": "1"}):
             hector_pg = pages_registry.get_page("hector", pages_file=self.pages_file)
             self.assertEqual(hector_pg["flow_project_url"], "https://flow.google.com/u/2/project/hectornew9999")
-            self.assertEqual(hector_pg["flow_assets_synced"], ["01_Rootation_Jar_Official.jpg", "07_Persona_Hector_ES.jpg"])
+            self.assertEqual(hector_pg["flow_assets_synced"], ["01_Rootation_Jar_Official.jpg", "07_Persona_Hector_ES.jpg", "17_Env_Hector_VanCab.jpg"])
 
-    def test_05_validate_flow_assets_blocks_cross_persona_leak(self) -> None:
+    def test_05_validate_flow_assets_blocks_cross_persona_and_cross_env_leak(self) -> None:
         ok1, err1 = block2_ai.validate_flow_assets_for_page(
             "carlos",
             ["01_Rootation_Jar_Official.jpg", "02_Persona_Sofia_ES.jpg"],
@@ -259,12 +275,29 @@ class TestFlowProjectIsolation(unittest.TestCase):
         self.assertFalse(ok1)
         self.assertIn("sofia", err1.lower())
 
+        ok_env_leak, err_env = block2_ai.validate_flow_assets_for_page(
+            "carlos",
+            ["01_Rootation_Jar_Official.jpg", "03_Persona_Carlos_ES.jpg", "12_Env_Sofia_Kitchen.jpg"],
+            pages_file=self.pages_file,
+        )
+        self.assertFalse(ok_env_leak)
+        self.assertIn("sofia", err_env.lower())
+
         ok2, _ = block2_ai.validate_flow_assets_for_page(
             "carlos",
-            ["01_Rootation_Jar_Official.jpg", "03_Persona_Carlos_ES.jpg"],
+            ["01_Rootation_Jar_Official.jpg", "03_Persona_Carlos_ES.jpg", "13_Env_Carlos_PatioNook.jpg"],
             pages_file=self.pages_file,
         )
         self.assertTrue(ok2)
+
+    def test_06_smart_env_attachment_avoids_conflicting_car_or_patio_sets(self) -> None:
+        with mock.patch.object(block2_ai, "FLOW_REF_DIR", self.ref_dir):
+            self.assertTrue(block2_ai.should_attach_env_asset("sofia", "Warm morning kitchen counter pouring coffee."))
+            self.assertFalse(block2_ai.should_attach_env_asset("sofia", "Handheld selfie inside parked SUV at Costco parking lot."))
+            self.assertTrue(block2_ai.should_attach_env_asset("hector", "Sitting in parked delivery van cab holding thermos."))
+            self.assertFalse(block2_ai.should_attach_env_asset("hector", "Relaxing on Texas backyard patio at sunset."))
+            self.assertTrue(block2_ai.should_attach_env_asset("marisol", "Standing at sunlit salon mirror between clients."))
+            self.assertFalse(block2_ai.should_attach_env_asset("marisol", "Waiting in school carpool line in SUV."))
 
 
 if __name__ == "__main__":

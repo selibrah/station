@@ -38,9 +38,10 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "mode": "exploit",
         "enabled": True,
         "persona_asset": "02_Persona_Sofia_ES.jpg",
+        "env_asset": "12_Env_Sofia_Kitchen.jpg",
         "flow_project_url": "",
         "flow_project_name": "Rootation · Sofía Bienestar",
-        "flow_assets": ["01_Rootation_Jar_Official.jpg", "02_Persona_Sofia_ES.jpg"],
+        "flow_assets": ["01_Rootation_Jar_Official.jpg", "02_Persona_Sofia_ES.jpg", "12_Env_Sofia_Kitchen.jpg"],
         "flow_assets_synced": [],
         "flow_setting_anchor": "bright sunlit Miami home kitchen counter with warm ceramic backsplash and morning window light",
         "flow_wardrobe_anchor": "soft sage or cream knit casual home sweater, minimal gold studs",
@@ -78,9 +79,10 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "mode": "exploit",
         "enabled": True,
         "persona_asset": "03_Persona_Carlos_ES.jpg",
+        "env_asset": "13_Env_Carlos_PatioNook.jpg",
         "flow_project_url": "",
         "flow_project_name": "Rootation · Carlos Rutina Real",
-        "flow_assets": ["01_Rootation_Jar_Official.jpg", "03_Persona_Carlos_ES.jpg"],
+        "flow_assets": ["01_Rootation_Jar_Official.jpg", "03_Persona_Carlos_ES.jpg", "13_Env_Carlos_PatioNook.jpg"],
         "flow_assets_synced": [],
         "flow_setting_anchor": "clean suburban Texas kitchen table or sunlit garage workbench with Costco coffee mug",
         "flow_wardrobe_anchor": "navy or charcoal cotton crew-neck tee / casual short-sleeve polo",
@@ -117,9 +119,10 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "mode": "crazy_lab",
         "enabled": False,
         "persona_asset": "05_Persona_Lupita_ES.jpg",
+        "env_asset": "15_Env_Lupita_Dining.jpg",
         "flow_project_url": "",
         "flow_project_name": "Rootation · Doña Lupita Sin Filtro",
-        "flow_assets": ["01_Rootation_Jar_Official.jpg", "05_Persona_Lupita_ES.jpg"],
+        "flow_assets": ["01_Rootation_Jar_Official.jpg", "05_Persona_Lupita_ES.jpg", "15_Env_Lupita_Dining.jpg"],
         "flow_assets_synced": [],
         "flow_setting_anchor": "lively colorful Mexican-American dining room with Talavera pottery and warm embroidered tablecloth",
         "flow_wardrobe_anchor": "bright patterned embroidered blouse with reading glasses on chain",
@@ -181,6 +184,14 @@ KNOWN_PERSONA_ASSETS_BY_KEY: dict[str, str] = {
     "hector": "07_Persona_Hector_ES.jpg",
     "marisol": "08_Persona_Marisol_ES.jpg",
 }
+KNOWN_ENV_ASSETS_BY_KEY: dict[str, str] = {
+    "sofia": "12_Env_Sofia_Kitchen.jpg",
+    "carlos": "13_Env_Carlos_PatioNook.jpg",
+    "lupita": "15_Env_Lupita_Dining.jpg",
+    "elena": "16_Env_Elena_MiamiCafecito.jpg",
+    "hector": "17_Env_Hector_VanCab.jpg",
+    "marisol": "18_Env_Marisol_SalonStation.jpg",
+}
 
 
 def extract_flow_project_id(url: str) -> str:
@@ -195,23 +206,32 @@ def extract_flow_project_id(url: str) -> str:
 def _default_flow_assets_for_page(pg: dict[str, Any]) -> list[str]:
     pk = str(pg.get("page_key") or "").strip().lower()
     pa = str(pg.get("persona_asset") or KNOWN_PERSONA_ASSETS_BY_KEY.get(pk) or "").strip()
+    ea = str(pg.get("env_asset") or KNOWN_ENV_ASSETS_BY_KEY.get(pk) or "").strip()
     out: list[str] = [DEFAULT_FLOW_JAR_ASSET]
     if pa and pa not in out:
         out.append(pa)
+    if ea and ea not in out:
+        out.append(ea)
     return out
 
 
 def _other_persona_assets_for(pk: str, pages: list[dict[str, Any]]) -> dict[str, str]:
-    """Return {asset_filename_lower: owner_page_key} for every persona asset owned by ANOTHER page."""
+    """Return {asset_filename_lower: owner_page_key} for every persona or environment asset owned by ANOTHER page."""
     owners: dict[str, str] = {}
     for k, fn in KNOWN_PERSONA_ASSETS_BY_KEY.items():
         if k != pk and fn:
             owners[fn.strip().lower()] = k
+    for k, fn in KNOWN_ENV_ASSETS_BY_KEY.items():
+        if k != pk and fn:
+            owners[fn.strip().lower()] = k
     for p in pages:
         opk = str(p.get("page_key") or "").strip().lower()
-        opa = str(p.get("persona_asset") or "").strip().lower()
-        if opk and opk != pk and opa:
-            owners[opa] = opk
+        if not opk or opk == pk:
+            continue
+        for field in ("persona_asset", "env_asset"):
+            ofa = str(p.get(field) or "").strip().lower()
+            if ofa:
+                owners[ofa] = opk
     return owners
 
 
@@ -250,6 +270,7 @@ def validate_flow_project_isolation(pages_file: Path | None = None) -> dict[str,
             "flow_project_id": pid,
             "flow_project_name": str(pg.get("flow_project_name") or f"Rootation · {pg.get('page_name') or pk}"),
             "persona_asset": str(pg.get("persona_asset") or ""),
+            "env_asset": str(pg.get("env_asset") or KNOWN_ENV_ASSETS_BY_KEY.get(pk) or ""),
             "flow_assets": assets,
             "flow_assets_synced": [str(a).strip() for a in (pg.get("flow_assets_synced") or []) if str(a).strip()],
             "flow_setting_anchor": str(pg.get("flow_setting_anchor") or ""),
@@ -383,8 +404,14 @@ def _backfill_page_v28(pg: dict[str, Any]) -> bool:
     if "flow_project_name" not in pg or not str(pg.get("flow_project_name") or "").strip():
         pg["flow_project_name"] = f"Rootation · {str(pg.get('page_name') or pk).strip()}"
         changed = True
+    if "env_asset" not in pg or (not str(pg.get("env_asset") or "").strip() and KNOWN_ENV_ASSETS_BY_KEY.get(pk)):
+        pg["env_asset"] = KNOWN_ENV_ASSETS_BY_KEY.get(pk, "")
+        changed = True
     if "flow_assets" not in pg or not isinstance(pg.get("flow_assets"), list) or not pg["flow_assets"]:
         pg["flow_assets"] = _default_flow_assets_for_page(pg)
+        changed = True
+    elif pg.get("env_asset") and pg["env_asset"] not in pg["flow_assets"]:
+        pg["flow_assets"].append(str(pg["env_asset"]))
         changed = True
     if "flow_assets_synced" not in pg or not isinstance(pg.get("flow_assets_synced"), list):
         pg["flow_assets_synced"] = []
@@ -691,6 +718,13 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
         target["manychat_managed"] = bool(updates["manychat_managed"])
     if "persona_asset" in updates and str(updates["persona_asset"]).strip():
         target["persona_asset"] = str(updates["persona_asset"]).strip()[:80]
+    if "env_asset" in updates and updates["env_asset"] is not None:
+        ea = str(updates["env_asset"]).strip()[:80]
+        if ea:
+            owner = _other_persona_assets_for(pk, pages).get(ea.lower())
+            if owner:
+                return {"ok": False, "error": f"Cross-persona env_asset leak blocked: '{ea}' belongs to '{owner}', not '{pk}'"}
+        target["env_asset"] = ea
     if "flow_project_url" in updates:
         new_furl = str(updates.get("flow_project_url") or "").strip()[:240]
         new_pid = extract_flow_project_id(new_furl)

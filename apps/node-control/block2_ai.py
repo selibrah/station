@@ -44,6 +44,38 @@ PERSONA_FLOW_ASSETS = {
     "hector": "07_Persona_Hector_ES.jpg",
     "marisol": "08_Persona_Marisol_ES.jpg",
 }
+ENV_FLOW_ASSETS = {
+    "sofia": "12_Env_Sofia_Kitchen.jpg",
+    "carlos": "13_Env_Carlos_PatioNook.jpg",
+    "lupita": "15_Env_Lupita_Dining.jpg",
+    "elena": "16_Env_Elena_MiamiCafecito.jpg",
+    "hector": "17_Env_Hector_VanCab.jpg",
+    "marisol": "18_Env_Marisol_SalonStation.jpg",
+}
+_ALT_SET_CONFLICT_TOKENS: dict[str, tuple[str, ...]] = {
+    "sofia": ("suv", "car ", "carro", "parking", "windshield", "vanity", "couch", "bedroom", "target", "costco"),
+    "carlos": ("suv", "car ", "carro", "parking", "costco", "walmart", "store", "aisle", "gym", "truck"),
+    "lupita": ("car ", "carro", "parking", "store", "supermarket", "porch", "street"),
+    "elena": ("car ", "carro", "sedan", "parking", "garage", "breakroom", "clinic", "hospital", "hallway", "locker"),
+    "hector": ("garage", "driveway", "backyard", "patio", "grill", "kitchen", "living room", "couch"),
+    "marisol": ("car ", "carro", "carpool", "suv", "parking", "target", "aldi", "tj maxx", "store", "kitchen", "pantry"),
+}
+
+
+def should_attach_env_asset(page_key: str, visual_prompt: str, env_asset: str = "") -> bool:
+    """Attach the account's locked environment plate when staged on disk and compatible with the visual prompt."""
+    pk = (page_key or PAGE_KEY or "sofia").strip().lower()
+    ea = (env_asset or ENV_FLOW_ASSETS.get(pk) or "").strip()
+    if not ea:
+        return False
+    ef = FLOW_REF_DIR / ea
+    if not (ef.is_file() and ef.stat().st_size > 10_000):
+        return False
+    low = f" {(visual_prompt or '').strip().lower()} "
+    for tok in _ALT_SET_CONFLICT_TOKENS.get(pk, ()):
+        if tok in low:
+            return False
+    return True
 PERSONA_VISUAL_VOICES = {
     "sofia": (
         "the exact woman from the attached persona ingredient",
@@ -616,7 +648,8 @@ def resolve_flow_project_for_page(
     """Resolve the dedicated Google Flow workspace, assets, and isolation state for one account."""
     pk = (page_key or PAGE_KEY or "sofia").strip().lower()
     fallback_persona = PERSONA_FLOW_ASSETS.get(pk, FLOW_PERSONA_ASSET)
-    default_assets = [FLOW_JAR_ASSET] + ([fallback_persona] if fallback_persona else [])
+    fallback_env = ENV_FLOW_ASSETS.get(pk, "")
+    default_assets = [FLOW_JAR_ASSET] + ([fallback_persona] if fallback_persona else []) + ([fallback_env] if fallback_env else [])
     try:
         import pages_registry as _pr
         iso = _pr.validate_flow_project_isolation(pages_file)
@@ -654,11 +687,14 @@ def resolve_flow_project_for_page(
     furl = str(proj.get("flow_project_url") or "").strip()
     fpid = str(proj.get("flow_project_id") or "").strip()
     persona = str(proj.get("persona_asset") or fallback_persona).strip()
+    env_asset = str(proj.get("env_asset") or fallback_env).strip()
     assets = list(proj.get("flow_assets") or default_assets)
     if FLOW_JAR_ASSET not in assets:
         assets.insert(0, FLOW_JAR_ASSET)
     if persona and persona not in assets:
         assets.append(persona)
+    if env_asset and env_asset not in assets:
+        assets.append(env_asset)
     missing = [fn for fn in assets if not ((FLOW_REF_DIR / fn).is_file() and (FLOW_REF_DIR / fn).stat().st_size > 10_000)]
     coll_pages = [p for c in collisions_for_pk for p in (c.get("pages") or []) if p != pk]
     err = ""
@@ -675,6 +711,7 @@ def resolve_flow_project_for_page(
         "flow_project_id": fpid,
         "flow_project_name": str(proj.get("flow_project_name") or f"Rootation · {proj.get('page_name') or pk}"),
         "persona_asset": persona,
+        "env_asset": env_asset,
         "flow_assets": assets,
         "flow_assets_synced": list(proj.get("flow_assets_synced") or []),
         "flow_setting_anchor": str(proj.get("flow_setting_anchor") or ""),
@@ -1172,16 +1209,18 @@ def build_product_locked_prompt(
     page_key: str = "",
     *,
     include_jar: bool = True,
+    include_env: bool = False,
 ) -> str:
-    """Ensure every Flow prompt explicitly grounds the target persona (and Rootation jar when include_jar=True)."""
+    """Ensure every Flow prompt explicitly grounds the target persona (and Rootation jar / environment when attached)."""
     pk = (page_key or PAGE_KEY or "sofia").strip().lower()
     subject_desc, voice_desc = PERSONA_VISUAL_VOICES.get(pk, PERSONA_VISUAL_VOICES["sofia"])
     vis = visual_prompt.strip()
     low = vis.lower()
+    env_clause = " set inside the exact attached environment reference background" if include_env else ""
     if include_jar:
         if "attached" not in low or "rootation" not in low:
             vis = (
-                f"Using {subject_desc} holding the exact matte burgundy "
+                f"Using {subject_desc}{env_clause} holding the exact matte burgundy "
                 "Rootation Berberine Gummies jar from the attached jar ingredient upright at chest-high upper-frame "
                 "level so the white 'rootation' and 'berberine gummies' label stays sharp and readable: "
                 + vis
@@ -1189,7 +1228,7 @@ def build_product_locked_prompt(
     else:
         if "attached persona ingredient" not in low:
             vis = (
-                f"Using {subject_desc} in authentic candid handheld 9:16 smartphone footage "
+                f"Using {subject_desc}{env_clause} in authentic candid handheld 9:16 smartphone footage "
                 "(real-life creator sitcom moment, zero product pitch, natural everyday lighting): "
                 + vis
             )
@@ -2007,6 +2046,7 @@ def start_flow_generate_job(
     page_key: str = "",
     source: str = "manual",
     include_jar: bool = True,
+    include_env: bool = True,
 ) -> dict[str, Any]:
     lint = lint_flow_prompt(spoken_line=spoken_line, visual_prompt=visual_prompt, role=role)
     if not lint["ok"]:
@@ -2017,7 +2057,11 @@ def start_flow_generate_job(
     if not proj_info.get("ok"):
         return {"ok": False, "error": f"{proj_info.get('error')} — 0 credits spent", "lint": lint}
     persona_asset = str(proj_info.get("persona_asset") or PERSONA_FLOW_ASSETS.get(pk, FLOW_PERSONA_ASSET)).strip()
+    env_asset = str(proj_info.get("env_asset") or ENV_FLOW_ASSETS.get(pk, "")).strip()
+    use_env = bool(include_env and should_attach_env_asset(pk, visual_prompt, env_asset))
     req_assets = [FLOW_JAR_ASSET, persona_asset] if include_jar else [persona_asset]
+    if use_env and env_asset and env_asset not in req_assets:
+        req_assets.append(env_asset)
     ok_assets, err_assets = validate_flow_assets_for_page(pk, req_assets)
     if not ok_assets:
         return {"ok": False, "error": f"{err_assets} — 0 credits spent", "lint": lint}
@@ -2025,8 +2069,14 @@ def start_flow_generate_job(
     with _FLOW_JOB_LOCK:
         if _FLOW_JOB["running"]:
             return {"ok": False, "error": "A Flow generation job is already running", "job": dict(_FLOW_JOB)}
-        full_prompt = build_product_locked_prompt(visual_prompt, spoken_line, page_key=pk, include_jar=include_jar)
-        stage_tag = f"{persona_asset} + jar" if include_jar else f"{persona_asset} (Daily Life)"
+        full_prompt = build_product_locked_prompt(
+            visual_prompt,
+            spoken_line,
+            page_key=pk,
+            include_jar=include_jar,
+            include_env=use_env,
+        )
+        stage_tag = " + ".join(req_assets) + ("" if include_jar else " (Daily Life)")
         _FLOW_JOB.update({
             "running": True,
             "state": "running",
