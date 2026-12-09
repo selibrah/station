@@ -236,9 +236,10 @@ def render_onboard_html(public_base: str, token: str) -> str:
 
     <div class="card">
       <h2>Step 1 · Tailscale + Brave</h2>
-      <p>Install both apps. Open <strong>Tailscale</strong>, sign in with your tailnet account, and flip the switch <strong>ON</strong>.</p>
+      <p>Install Tailscale first, sign in with your tailnet account, and flip it <strong>ON</strong>. For <strong>Galaxy J6 (Android 10)</strong>, use the direct official Brave GitHub APK below (Play Store blocks Android 10).</p>
       <a class="btn btn-primary" href="https://play.google.com/store/apps/details?id=com.tailscale.ipn">1. Install Tailscale (Play Store)</a>
-      <a class="btn" href="https://play.google.com/store/apps/details?id=com.brave.browser">2. Install Brave Browser (Play Store)</a>
+      <a class="btn btn-primary" href="https://github.com/brave/brave-browser/releases/download/v1.77.101/BraveMonoarm.apk">2. Download Brave APK (Android 10 / Galaxy J6 Direct)</a>
+      <a class="btn" href="https://play.google.com/store/apps/details?id=com.brave.browser">2b. Brave Play Store (Android 11+ only)</a>
     </div>
 
     <div class="card">
