@@ -543,7 +543,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["tap", "type", "scroll", "scroll_until", "fill_form", "back", "home", "recents", "open_app"] },
+        action: { type: "string", enum: ["tap", "long_press", "type", "scroll", "scroll_until", "fill_form", "back", "home", "recents", "open_app"] },
         target: { type: "string", description: "Target selector: '@e5', '@focused', 'text:Search', or 'id:search_edit_text'." },
         value: { type: "string", description: "Text to type for 'type', or direction ('down'/'up'/'left'/'right') for 'scroll'." },
         text: { type: "string", description: "Target text to search for when action='scroll_until'." },
@@ -583,7 +583,7 @@ const TOOLS = [
           items: {
             type: "object",
             properties: {
-              action: { type: "string", enum: ["open_preset", "open_app", "wait_for", "tap", "type", "scroll", "scroll_until", "fill_form", "back", "home", "recents", "volume", "sleep"] },
+              action: { type: "string", enum: ["open_preset", "open_app", "wait_for", "tap", "long_press", "type", "scroll", "scroll_until", "fill_form", "back", "home", "recents", "volume", "sleep"] },
               preset: { type: "string" },
               query: { type: "string" },
               package: { type: "string" },

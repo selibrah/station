@@ -166,7 +166,7 @@ object SafetyPolicy {
         }
 
         val act = action.lowercase(Locale.US)
-        if (act in setOf("tap", "click", "press", "enter")) {
+        if (act in setOf("tap", "click", "press", "enter", "long_press", "long_tap", "long_click")) {
             val combined = "$targetLabel $targetResourceId"
             if (IRREVERSIBLE_REGEX.containsMatchIn(combined)) {
                 return PolicyDecision(

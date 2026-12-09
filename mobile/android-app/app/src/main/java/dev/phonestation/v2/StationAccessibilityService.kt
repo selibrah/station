@@ -64,6 +64,7 @@ class StationAccessibilityService : AccessibilityService() {
             return when (action.trim().lowercase()) {
                 "type", "fill", "scroll" -> 200L to 55L
                 "tap", "click", "back", "home", "recents" -> 360L to 85L
+                "long_press", "long_tap", "long_click" -> 480L to 110L
                 "open_app", "open_preset", "deep_link" -> {
                     if (DeepLinkRouter.isBrowserPackage(targetPackage)) 950L to 140L
                     else 800L to 95L
@@ -459,6 +460,29 @@ class StationAccessibilityService : AccessibilityService() {
                     put("ref", el.ref)
                     put("label", el.label)
                     put("method", method)
+                    put("x", el.centerX())
+                    put("y", el.centerY())
+                }, start))
+            }
+            "long_press", "long_tap", "long_click" -> {
+                val durationMs = value?.trim()?.toLongOrNull()?.coerceIn(450L, 2500L) ?: 850L
+                // Real touch long-press gesture fires both native View.OnLongClickListener and Litho/Compose touch handlers
+                var ok = dispatchLongPress(el.centerX().toFloat(), el.centerY().toFloat(), durationMs, genAtStart)
+                var method = "dispatchGesture_long_press"
+                if (!ok) {
+                    val viaA11y = nodeCache.borrow(el.ref) { cachedNode ->
+                        cachedNode.refresh() && cachedNode.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                    } == true
+                    if (viaA11y) {
+                        ok = true
+                        method = "ACTION_LONG_CLICK_O1"
+                    }
+                }
+                finalize(okJson("long_press", ok, JSONObject().apply {
+                    put("ref", el.ref)
+                    put("label", el.label)
+                    put("method", method)
+                    put("duration_ms", durationMs)
                     put("x", el.centerX())
                     put("y", el.centerY())
                 }, start))
@@ -933,6 +957,22 @@ class StationAccessibilityService : AccessibilityService() {
             override fun onCancelled(gestureDescription: GestureDescription?) { ok = false; latch.countDown() }
         }, null)
         latch.await(1500, TimeUnit.MILLISECONDS)
+        return ok
+    }
+
+    private fun dispatchLongPress(x: Float, y: Float, durationMs: Long, genAtStart: Long): Boolean {
+        if (killGeneration.get() != genAtStart) return false
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
+            .build()
+        val latch = CountDownLatch(1)
+        var ok = false
+        dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) { ok = true; latch.countDown() }
+            override fun onCancelled(gestureDescription: GestureDescription?) { ok = false; latch.countDown() }
+        }, null)
+        latch.await(durationMs + 1500L, TimeUnit.MILLISECONDS)
         return ok
     }
 
