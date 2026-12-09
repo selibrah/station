@@ -77,13 +77,16 @@ passwd
 """
 
     return f"""#!/data/data/com.termux/files/usr/bin/bash
-set -euo pipefail
+set -uo pipefail
+export DEBIAN_FRONTEND=noninteractive
 echo "============================================"
 echo "  Station v2 · Cable-Free Phone Bootstrap"
 echo "============================================"
-echo "[1/4] Updating Termux packages (openssh, python, ffmpeg, curl)..."
-pkg update -y
-pkg install -y openssh python ffmpeg curl termux-tools
+echo "[1/4] Upgrading base libs (fixes libc++/ffmpeg) & installing openssh + python..."
+pkg update -y || true
+yes "" | pkg upgrade -y -o Dpkg::Options::="--force-confold" || true
+pkg install -y openssh python curl termux-tools || true
+pkg install -y ffmpeg || dpkg --configure -a || true
 
 echo "[2/4] Requesting storage permission (tap Allow if prompted)..."
 termux-setup-storage || true
@@ -101,14 +104,16 @@ ANDROID_VER=$(getprop ro.build.version.release 2>/dev/null || echo "unknown")
 SDK_VER=$(getprop ro.build.version.sdk 2>/dev/null || echo "unknown")
 MODEL=$(getprop ro.product.model 2>/dev/null || echo "Android")
 USER_ID=$(whoami)
+LAN_IP=$(ip -4 addr show wlan0 2>/dev/null | awk '/inet / {{print $2}}' | cut -d/ -f1 | head -n 1)
 
 echo ""
 echo "============================================"
 echo "  READY! SEND THIS TO ANTIGRAVITY:"
 echo "  Model:   $MODEL (Android $ANDROID_VER / API $SDK_VER)"
 echo "  User:    $USER_ID"
+echo "  Wi-Fi:   ${{LAN_IP:-unknown}} (port 8022)"
 echo "  SSHD:    port 8022 RUNNING"
-echo "  Next:    Open Tailscale app & send your 100.x.y.z IP"
+echo "  Next:    Open Tailscale app, flip switch ON & send 100.x.y.z"
 echo "============================================"
 """
 
