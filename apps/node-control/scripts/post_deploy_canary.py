@@ -139,6 +139,27 @@ def main() -> int:
         except Exception as exc:
             failures.append(f"{name}: /api/v1/pages failed: {exc}")
 
+        try:
+            p2 = _node_local_get_json(ssh_host, "/api/v1/phase2/status")
+            creds = p2.get("credentials") or {}
+            if not (p2.get("ok") and creds.get("secret_configured") and creds.get("verify_token_configured")):
+                failures.append(f"{name}: /api/v1/phase2/status credentials not ready")
+            else:
+                print(f"  [OK] phase2_ready: secret_fp={creds.get('secret_fingerprint')} pages={len(p2.get('pages') or [])}")
+        except Exception as exc:
+            failures.append(f"{name}: /api/v1/phase2/status failed: {exc}")
+
+    # Phase 2 Sofia Preflight check on Phone #1
+    print("=== Phase 2 Sofia Preflight Check ===")
+    try:
+        pre = _node_local_get_json(NODES[0]["ssh_host"], "/api/v1/phase2/preflight?page=sofia&mode=manychat_webhook")
+        if not pre.get("ready"):
+            failures.append(f"Sofia Phase 2 preflight NOT ready: {pre.get('checks')}")
+        else:
+            print(f"  [OK] sofia_preflight: ready=True checks={len(pre.get('checks') or [])}/5 faq_len={pre.get('pinned_faq', {}).get('char_count')}")
+    except Exception as exc:
+        failures.append(f"Sofia Phase 2 preflight failed: {exc}")
+
     print("=== Fleet Reels Check (All 6 Accounts) ===")
     try:
         fleet = _node_local_get_json(NODES[0]["ssh_host"], "/api/v1/reels/fleet")

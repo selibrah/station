@@ -733,11 +733,9 @@ def run_auto_comments_sweep(
         mc_fn = getattr(pages_registry, "is_manychat_managed", None)
         manychat_yield = bool(mc_fn(pk)) if callable(mc_fn) else False
         cur_pg_meta = _get_cur_page() or {}
-        yield_mode = str(
-            cur_pg_meta.get("manychat_yield_mode")
-            or cfg.get("manychat_yield_mode")
-            or "c2dm_only"
-        ).strip().lower()
+        pg_ym = str(cur_pg_meta.get("manychat_yield_mode") or "").strip().lower()
+        cfg_ym = str(cfg.get("manychat_yield_mode") or "c2dm_only").strip().lower()
+        yield_mode = "full" if (pg_ym == "full" or cfg_ym == "full") else (pg_ym or cfg_ym or "c2dm_only")
         if manychat_yield and yield_mode == "full" and not force:
             log("info", f"Auto-Comments FULLY yielded on '{pk}': ManyChat/Official API manages both Public + C2DM (freeing _BRAVE_LOCK)")
             return {"ok": True, "skipped": True, "reason": "manychat_managed_full", "page_key": pk}

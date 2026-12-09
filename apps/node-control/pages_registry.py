@@ -386,6 +386,9 @@ def _backfill_page_v28(pg: dict[str, Any]) -> bool:
     if "manychat_managed" not in pg or pg["manychat_managed"] is None:
         pg["manychat_managed"] = bool((dp or {}).get("manychat_managed", False))
         changed = True
+    if "manychat_yield_mode" not in pg or str(pg.get("manychat_yield_mode") or "").strip().lower() not in ("c2dm_only", "full"):
+        pg["manychat_yield_mode"] = str((dp or {}).get("manychat_yield_mode") or "c2dm_only").strip().lower()
+        changed = True
     if "dm_link" not in pg or not str(pg.get("dm_link") or "").strip():
         pg["dm_link"] = str(
             (dp or {}).get("dm_link")
@@ -716,6 +719,10 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
         target["comments_paused"] = bool(updates["comments_paused"])
     if "manychat_managed" in updates and updates["manychat_managed"] is not None:
         target["manychat_managed"] = bool(updates["manychat_managed"])
+    if "manychat_yield_mode" in updates and updates["manychat_yield_mode"] is not None:
+        ym = str(updates["manychat_yield_mode"]).strip().lower()
+        if ym in ("c2dm_only", "full"):
+            target["manychat_yield_mode"] = ym
     if "persona_asset" in updates and str(updates["persona_asset"]).strip():
         target["persona_asset"] = str(updates["persona_asset"]).strip()[:80]
     if "env_asset" in updates and updates["env_asset"] is not None:
@@ -865,6 +872,11 @@ def create_page(payload: dict[str, Any], pages_file: Path | None = None) -> dict
         "dm_paused": bool(payload.get("dm_paused", False)),
         "comments_paused": bool(payload.get("comments_paused", False)),
         "manychat_managed": bool(payload.get("manychat_managed", False)),
+        "manychat_yield_mode": (
+            str(payload.get("manychat_yield_mode") or "c2dm_only").strip().lower()
+            if str(payload.get("manychat_yield_mode") or "c2dm_only").strip().lower() in ("c2dm_only", "full")
+            else "c2dm_only"
+        ),
         "language": str(payload.get("language") or "es-US").strip()[:20] or "es-US",
         "audience": audience,
         "mode": mode,

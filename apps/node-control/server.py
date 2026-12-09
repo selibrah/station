@@ -87,6 +87,7 @@ import block12_chronicle
 import block13_profiles
 import block14_client_portal
 import block15_account_qa
+import block16_official_api
 import buyer_memory
 import node_platform
 import pages_registry
@@ -2270,6 +2271,15 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden"})
             return
+        if path == "/api/v1/webhooks/meta":
+            ok_ch, code_ch, body_ch = block16_official_api.verify_meta_webhook_challenge(query)
+            raw_ch = str(body_ch).encode("utf-8")
+            self.send_response(code_ch)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw_ch)))
+            self.end_headers()
+            self.wfile.write(raw_ch)
+            return
         if path == "/api/v1/health":
             hw = collect_hw_gates()
             self._send_json(
@@ -2281,7 +2291,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                     "version": APP_VERSION,
                     "device_type": node_platform.DEVICE_TYPE,
                     "os_label": node_platform.os_summary(),
-                    "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+                    "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
                     "hw_gates": hw,
                 },
             )
@@ -2661,6 +2671,24 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, block13_profiles.collect_fleet_reels_bundle())
             return
+        if path == "/api/v1/phase2/status":
+            if not self._require_auth(allowed_roles=("owner", "qa_manager")):
+                return
+            self._send_json(HTTPStatus.OK, block16_official_api.collect_phase2_status())
+            return
+        if path == "/api/v1/phase2/preflight":
+            if not self._require_auth(allowed_roles=("owner", "qa_manager")):
+                return
+            pk = _query_param(query, "page", "sofia").strip().lower()
+            mode = _query_param(query, "mode", "manychat_webhook").strip().lower()
+            self._send_json(HTTPStatus.OK, block16_official_api.preflight_page_cutover(pk, mode=mode))
+            return
+        if path == "/api/v1/phase2/pinned_faq":
+            if not self._require_auth(allowed_roles=("owner", "qa_manager")):
+                return
+            pk = _query_param(query, "page", "sofia").strip().lower()
+            self._send_json(HTTPStatus.OK, block16_official_api.generate_pinned_faq(pk))
+            return
         if path == "/api/v1/reels/peer-bundle":
             peer_ok = block15_account_qa.verify_qa_peer_key(self.headers.get("X-QA-Peer-Key") or "")
             if not peer_ok and not self._require_auth(allowed_roles=("owner", "qa_manager")):
@@ -2989,6 +3017,45 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Cross-origin POST rejected"})
             return
         path, query = self._norm_path()
+        if path in (
+            "/api/v1/webhooks/manychat/comment",
+            "/api/v1/webhooks/manychat/dm_reply",
+            "/api/v1/webhooks/meta",
+        ):
+            raw_len = int(self.headers.get("Content-Length") or "0")
+            if raw_len > 1024 * 1024:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Webhook payload > 1 MB"})
+                return
+            raw_bytes = self.rfile.read(max(0, raw_len)) if raw_len > 0 else b"{}"
+            hdrs = {k: v for k, v in self.headers.items()}
+            auth_ok, auth_code, auth_msg = block16_official_api.verify_webhook_auth(hdrs, raw_bytes)
+            if not auth_ok:
+                append_event("warn", f"Phase 2 webhook rejected ({auth_code}) on {path}: {auth_msg}")
+                self._send_json(auth_code, {"ok": False, "error": auth_msg})
+                return
+            try:
+                payload = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else {}
+                if not isinstance(payload, dict):
+                    payload = {}
+            except Exception:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid JSON webhook payload"})
+                return
+            invalidate_runtime_cache()
+            if path == "/api/v1/webhooks/manychat/comment":
+                res = block16_official_api.handle_official_comment_webhook(payload)
+                append_event("info", f"Phase2 ManyChat comment [{res.get('page_key')}]: {res.get('action')}")
+                self._send_json(HTTPStatus.OK, res)
+                return
+            if path == "/api/v1/webhooks/manychat/dm_reply":
+                res = block16_official_api.handle_official_dm_reply_webhook(payload)
+                append_event("info", f"Phase2 ManyChat DM#2 [{res.get('page_key')}]: {res.get('action')}")
+                self._send_json(HTTPStatus.OK, res)
+                return
+            events = block16_official_api.parse_meta_graph_webhook_comments(payload)
+            results = [block16_official_api.handle_official_comment_webhook(ev) for ev in events]
+            append_event("info", f"Phase2 Meta Graph webhook processed {len(results)} comment(s)")
+            self._send_json(HTTPStatus.OK, {"ok": True, "processed": len(results), "results": results})
+            return
         if path == "/api/v1/block6/upload":
             if not self._require_auth():
                 return
@@ -3169,6 +3236,30 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                     details={"reason_code": body.get("reason_code", ""), "channel": body.get("channel", ""), "frozen": body.get("frozen")},
                 )
                 append_event("ok", f"QA Cockpit action '{act}' by {pr['name']} ({pr['role']}) on page='{target_pk}'")
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+
+        if path == "/api/v1/phase2/cutover":
+            if not self._require_auth(allowed_roles=("owner",)):
+                return
+            invalidate_runtime_cache()
+            pk = str(body.get("page_key") or "sofia").strip().lower()
+            mode = str(body.get("mode") or "manychat_webhook").strip().lower()
+            ym = str(body.get("yield_mode") or "full").strip().lower()
+            res = block16_official_api.cutover_page_to_level4(pk, mode=mode, yield_mode=ym)
+            if res.get("ok"):
+                append_event("ok", f"Phase 2 CUTOVER: '{pk}' promoted to Level 4 ({mode}, yield={ym})")
+            self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+
+        if path == "/api/v1/phase2/rollback":
+            if not self._require_auth(allowed_roles=("owner",)):
+                return
+            invalidate_runtime_cache()
+            pk = str(body.get("page_key") or "sofia").strip().lower()
+            res = block16_official_api.rollback_page_to_level3(pk)
+            if res.get("ok"):
+                append_event("warn", f"Phase 2 ROLLBACK: '{pk}' reverted to Level 3 (Brave UI tuned)")
             self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             return
 
