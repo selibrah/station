@@ -214,6 +214,61 @@ class TestPhase2IntegrationAndCutover(unittest.TestCase):
         self.assertFalse(rb["manychat_managed"])
         self.assertFalse(pages_registry.get_page("sofia", pages_file=self.pages_file)["manychat_managed"])
 
+    def test_06_custom_pocket_ai_per_buyer_and_fast_timeout_fallback(self) -> None:
+        """Dumb-pipe ManyChat keeps 100% CUSTOM Pocket AI + buyer_memory replies, with fast fallback on timeout."""
+        # 1. Mock Pocket AI answering a specific Dallas + no-card buyer question
+        custom_ai_text = (
+            "PUBLIC: ¡Hola Maria! Claro, en Messenger te explico fácil cómo pedir en Dallas sin tarjeta.\n"
+            "C2DM: Hola Maria, para Dallas puedes pagar con tarjeta de regalo Amazon en efectivo en Walmart (~$32-$40, 60 gomitas sin azúcar, solo en Amazon EE. UU. como Rootation Berberine Gummies). ¿Te paso el enlace?"
+        )
+        with mock.patch.object(
+            block4_comments,
+            "_http_json",
+            return_value=(True, 200, 180.0, {"ok": True, "text": custom_ai_text}),
+        ):
+            r_ai = block16_official_api.handle_official_comment_webhook(
+                {
+                    "page_key": "sofia",
+                    "author": "Maria Dallas",
+                    "comment_text": "¿Sirven sin tarjeta? Vivo en Dallas, TX",
+                    "post_title": "Reel 67K",
+                },
+                db_path=self.db_path,
+                state_file=self.state_file,
+                pages_file=self.pages_file,
+            )
+        self.assertEqual(r_ai["action"], "send_dual_handshake", r_ai)
+        self.assertEqual(r_ai["draft_source"], "pocket_ai", r_ai)
+        self.assertIn("Dallas", r_ai["public_reply"])
+        self.assertIn("Dallas", r_ai["c2dm_handshake_reply"])
+        self.assertNotIn("http", r_ai["public_reply"].lower())
+        self.assertNotIn("http", r_ai["c2dm_handshake_reply"].lower())
+
+        # 2. Mock slow Pocket AI exceeding timeout -> MUST NOT hang; falls back cleanly to SpinTax!
+        def _slow_ai(*_a, **_kw):
+            time.sleep(1.5)
+            return (True, 200, 1500.0, {"ok": True, "text": custom_ai_text})
+
+        t0 = time.monotonic()
+        with mock.patch.object(block4_comments, "_http_json", side_effect=_slow_ai):
+            r_fb = block16_official_api.handle_official_comment_webhook(
+                {
+                    "page_key": "sofia",
+                    "author": "Carlos Slow",
+                    "comment_text": "Precio?",
+                    "post_title": "Reel 67K",
+                    "ai_timeout_sec": 0.25,
+                },
+                db_path=self.db_path,
+                state_file=self.state_file,
+                pages_file=self.pages_file,
+            )
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.9, f"Timeout fallback hung too long: {elapsed:.2f}s")
+        self.assertEqual(r_fb["action"], "send_dual_handshake", r_fb)
+        self.assertEqual(r_fb["draft_source"], "spintax_fallback", r_fb)
+        self.assertNotIn("http", r_fb["c2dm_handshake_reply"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

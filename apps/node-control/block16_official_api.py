@@ -25,6 +25,7 @@ while keeping 100% of our battle-tested brain & safety invariants:
 from __future__ import annotations
 
 import collections
+import concurrent.futures
 import hashlib
 import hmac
 import json
@@ -56,6 +57,7 @@ OFFICIAL_PUBLIC_REPLY_HR_CAP = 90     # Meta Error 368 anti-spam throttle starts
 OFFICIAL_7DAY_CUTOFF_SEC = 7.0 * 86400.0
 MIN_JITTER_DELAY_SEC = 10
 MAX_JITTER_DELAY_SEC = 30
+WEBHOOK_AI_TIMEOUT_SEC = 6.5          # Must stay well below ManyChat's 10s External Request timeout
 PROMOTE_TO_LEVEL4_DAILY_COMMENTS_THRESHOLD = 30
 VALID_PHASE2_MODES = ("manychat_webhook", "manychat_standalone", "meta_graph_api")
 
@@ -469,6 +471,108 @@ def build_dm2_affiliate_link_reply(
     )
 
 
+def _run_with_timeout(fn: Any, timeout_sec: float) -> tuple[bool, Any]:
+    """Run a blocking AI call with a strict wall-clock budget (never hangs ManyChat's 10s External Request)."""
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    fut = ex.submit(fn)
+    try:
+        return True, fut.result(timeout=max(0.2, float(timeout_sec)))
+    except Exception:
+        return False, None
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
+def draft_custom_comment_and_dm1(
+    page_key: str,
+    author: str,
+    comment_text: str,
+    *,
+    is_latam: bool = False,
+    db_path: Path | None = None,
+    use_ai: bool = True,
+    ai_timeout_sec: float = WEBHOOK_AI_TIMEOUT_SEC,
+) -> tuple[str, str, str]:
+    """Draft 100% custom per-buyer (Public Reply, 0-URL Handshake DM #1) via Pocket AI ($0) + buyer_memory.
+
+    Falls back instantaneously to anti-repeat SpinTax if Pocket AI is offline, slow (>6.5s), or fails lint.
+    Returns (public_reply, dm1_reply, draft_source).
+    """
+    if use_ai:
+        ok_run, pkt = _run_with_timeout(
+            lambda: block4_comments.draft_comment_and_c2dm(
+                author,
+                comment_text,
+                page_key=page_key,
+                db_path=db_path,
+                handshake_only=True,
+            ),
+            ai_timeout_sec,
+        )
+        if (
+            ok_run
+            and isinstance(pkt, dict)
+            and pkt.get("ok")
+            and pkt.get("draft_source") == "pocket_ai"
+            and pkt.get("public_lint_ok")
+            and pkt.get("c2dm_lint_ok")
+        ):
+            pub_ai = str(pkt.get("public_reply") or "").strip()
+            dm_ai = str(pkt.get("c2dm_reply") or "").strip()
+            if pub_ai and dm_ai and ("http" not in pub_ai.lower()) and ("http" not in dm_ai.lower()):
+                return pub_ai, dm_ai, "pocket_ai"
+
+    return (
+        pick_varied_public_reply(page_key, author),
+        build_two_way_handshake_dm1(page_key, author, comment_text, is_latam=is_latam),
+        "spintax_fallback",
+    )
+
+
+def draft_custom_dm2_closer(
+    page_key: str,
+    author: str,
+    buyer_reply_text: str,
+    *,
+    dm_link: str = "",
+    is_latam: bool = False,
+    db_path: Path | None = None,
+    use_ai: bool = True,
+    ai_timeout_sec: float = WEBHOOK_AI_TIMEOUT_SEC,
+) -> tuple[str, str]:
+    """Draft 100% custom per-buyer DM #2 closer via Block 3 Pocket AI ($0) + buyer_memory after Handshake reply."""
+    pg = pages_registry.get_page(page_key) if page_key else {}
+    link = (dm_link or (pg or {}).get("dm_link") or block4_comments.BIO_LINK).strip()
+    if use_ai and (not is_latam):
+        ok_run, res = _run_with_timeout(
+            lambda: block3_closer.draft_closer_reply(
+                author,
+                buyer_reply_text,
+                page_key=page_key,
+                page_name=str((pg or {}).get("page_name") or ""),
+                dm_link=link,
+                prior_outbound_count=1,
+                db_path=db_path,
+            ),
+            ai_timeout_sec,
+        )
+        if (
+            ok_run
+            and isinstance(res, dict)
+            and res.get("ok")
+            and res.get("lint_ok")
+            and str(res.get("draft_source") or "").lower() in ("pocket_ai", "pocket-station", "ai", "")
+        ):
+            txt = str(res.get("draft_text") or "").strip()
+            if txt and link.lower() in txt.lower():
+                return txt, "pocket_ai"
+
+    return (
+        build_dm2_affiliate_link_reply(page_key, author, buyer_reply_text, dm_link=link, is_latam=is_latam),
+        "spintax_fallback",
+    )
+
+
 def generate_pinned_faq(page_key: str = "sofia") -> dict[str, Any]:
     """Generate a strictly compliant 0-URL, 0-DM-bait, <=160-char Pinned FAQ comment."""
     pk = (page_key or "sofia").strip().lower()
@@ -643,9 +747,20 @@ def handle_official_comment_webhook(
             "delay_sec": 0,
         })
 
-    # 6. Draft Strictly Compliant Anti-Repeat Public Reply + 0-URL Two-Way Handshake DM #1
-    pub_text = pick_varied_public_reply(pk, author) if send_pub_now else ""
-    dm1_text = build_two_way_handshake_dm1(pk, author, comment_text, is_latam=is_latam) if send_c2dm_now else ""
+    # 6. Draft 100% Custom Per-Buyer AI Reply (Pocket AI $0 + buyer_memory, 6.5s timeout -> SpinTax fallback)
+    use_ai = bool(payload.get("use_ai", True))
+    ai_timeout = float(payload.get("ai_timeout_sec") or WEBHOOK_AI_TIMEOUT_SEC)
+    custom_pub, custom_dm1, draft_source = draft_custom_comment_and_dm1(
+        pk,
+        author,
+        comment_text,
+        is_latam=is_latam,
+        db_path=db_path,
+        use_ai=use_ai,
+        ai_timeout_sec=ai_timeout,
+    )
+    pub_text = custom_pub if send_pub_now else ""
+    dm1_text = custom_dm1 if send_c2dm_now else ""
     delay_sec = random.randint(MIN_JITTER_DELAY_SEC, MAX_JITTER_DELAY_SEC)
 
     # 7. Atomically reserve + confirm in unified SQLite ledger (BEGIN IMMEDIATE)
@@ -736,6 +851,7 @@ def handle_official_comment_webhook(
         "delay_sec": delay_sec,
         "public_reply": pub_text,
         "c2dm_handshake_reply": dm1_text,
+        "draft_source": draft_source,
         "handshake_zero_url": True,
         "ledger_ids": ledger_ids,
         "rates_hr": {
@@ -787,7 +903,18 @@ def handle_official_dm_reply_webhook(
         return _finish({"action": "hold_p0", "reason": f"P0 human hold ({detected_vip})", "dm_reply": ""})
 
     is_latam = bool(block3_closer.detect_non_us_latam(reply_text)) or intent_classifier.detect_latam_geo(reply_text)
-    dm2 = build_dm2_affiliate_link_reply(pk, author, reply_text, dm_link=dm_link, is_latam=is_latam)
+    use_ai = bool(payload.get("use_ai", True))
+    ai_timeout = float(payload.get("ai_timeout_sec") or WEBHOOK_AI_TIMEOUT_SEC)
+    dm2, dm2_source = draft_custom_dm2_closer(
+        pk,
+        author,
+        reply_text,
+        dm_link=dm_link,
+        is_latam=is_latam,
+        db_path=db_path,
+        use_ai=use_ai,
+        ai_timeout_sec=ai_timeout,
+    )
 
     res = engagement_ledger.begin_send_intent(
         asset_id=aid,
@@ -817,6 +944,7 @@ def handle_official_dm_reply_webhook(
         "action": "send_dm2_latam_zero_link" if is_latam else "send_dm2_us_link",
         "is_latam": is_latam,
         "dm_reply": dm2,
+        "draft_source": dm2_source,
         "link_included": (not is_latam) and (dm_link.lower() in dm2.lower()),
         "ledger_id": int(res["item_id"]),
     })
