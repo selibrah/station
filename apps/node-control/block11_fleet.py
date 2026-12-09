@@ -25,6 +25,7 @@ from typing import Any
 
 import node_platform
 import pages_registry
+import peer_http
 
 DATA_DIR = Path(os.environ.get("NODE_CONTROL_DATA_DIR", str(Path(__file__).resolve().parent / "data")))
 FLEET_FILE = DATA_DIR / "block11_fleet.json"
@@ -264,7 +265,7 @@ def _fetch_remote_hosted_pages(ep: str, timeout: float = 5.0) -> list[dict[str, 
             f"{ep}/api/v1/profiles/peer-overview",
             headers={"X-QA-Peer-Key": peer_key, "Accept": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with peer_http.urlopen(req, timeout=timeout) as resp:
             pdata = json.loads(resp.read().decode("utf-8", errors="replace"))
         if not isinstance(pdata, dict) or not pdata.get("ok"):
             return []
@@ -291,7 +292,7 @@ def probe_node_health(node: dict[str, Any], timeout: float = 6.0) -> dict[str, A
     url = ep if ep.endswith("/api/v1/health") else f"{ep}/api/v1/health"
     t0 = time.monotonic()
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with peer_http.urlopen(url, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
             ms = round((time.monotonic() - t0) * 1000, 1)
             if isinstance(data, dict) and data.get("ok"):

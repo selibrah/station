@@ -92,6 +92,7 @@ import buyer_memory
 import node_platform
 import pages_registry
 import pc_tunnel_setup
+import peer_http
 import phone_onboard
 import pipeline_guardrails
 import qa_alerts
@@ -2743,7 +2744,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 headers={"X-QA-Peer-Key": block15_account_qa.ensure_qa_peer_key()},
             )
             try:
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                with peer_http.urlopen(req, timeout=10.0) as resp:
                     raw_img = resp.read(4 * 1024 * 1024)
                     ctype = resp.headers.get("Content-Type") or "image/jpeg"
                 self.send_response(HTTPStatus.OK)
@@ -2801,7 +2802,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 headers={"X-QA-Peer-Key": block15_account_qa.ensure_qa_peer_key()},
             )
             try:
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                with peer_http.urlopen(req, timeout=10.0) as resp:
                     raw_img = resp.read(4 * 1024 * 1024)
                     ctype = resp.headers.get("Content-Type") or "image/jpeg"
                 self.send_response(HTTPStatus.OK)
@@ -2841,7 +2842,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 headers=hdrs,
             )
             try:
-                with urllib.request.urlopen(req, timeout=25.0) as resp:
+                with peer_http.urlopen(req, timeout=25.0) as resp:
                     self.send_response(resp.status)
                     self.send_header("Content-Type", resp.headers.get("Content-Type") or "video/mp4")
                     self.send_header("Accept-Ranges", "bytes")
@@ -4234,7 +4235,7 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    with peer_http.urlopen(req, timeout=10.0) as resp:
                         peer_res = json.loads(resp.read().decode("utf-8", errors="replace"))
                     self._send_json(HTTPStatus.OK, peer_res)
                 except Exception as exc:

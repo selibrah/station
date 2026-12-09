@@ -41,6 +41,7 @@ import block14_client_portal
 import engagement_ledger
 import node_platform
 import pages_registry
+import peer_http
 import pipeline_guardrails
 import qa_screenshots
 
@@ -346,6 +347,9 @@ def compute_account_quality_score(
 
 def _node_identity() -> tuple[str, str]:
     env_id = (os.environ.get("NODE_CONTROL_NODE_ID") or "").strip()
+    env_name = (os.environ.get("NODE_CONTROL_NODE_NAME") or "").strip()
+    if env_id and env_name:
+        return env_id, env_name
     if node_platform.IS_ANDROID:
         pks = {str(p.get("page_key") or "").lower() for p in pages_registry.load_pages()}
         if "phone2" in env_id.lower() or "redmi" in env_id.lower() or bool({"elena", "marisol", "hector"} & pks):
@@ -394,12 +398,12 @@ def _safe_peer_endpoints() -> list[dict[str, str]]:
         pass
     try:
         for n in block11_fleet.load_fleet():
-            if not isinstance(n, dict) or n.get("node_id") == block11_fleet.LOCAL_NODE_ID:
+            if not isinstance(n, dict) or n.get("is_local") or n.get("node_id") == block11_fleet.LOCAL_NODE_ID:
                 continue
             ep = str(n.get("endpoint") or "").strip().rstrip("/")
             if ep and ep not in seen and ep.startswith(("http://", "https://")):
                 seen.add(ep)
-                peers.append({"label": str(n.get("label") or n.get("node_id") or ep), "endpoint": ep})
+                peers.append({"label": str(n.get("label") or n.get("name") or n.get("node_id") or ep), "endpoint": ep})
     except Exception:
         pass
     return peers
@@ -932,7 +936,7 @@ def _fetch_peer_qa_snapshot(peer: dict[str, str], *, timeout: float = 8.0) -> di
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with peer_http.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
             ms = round((time.monotonic() - t0) * 1000, 1)
             if isinstance(data, dict) and data.get("ok"):
@@ -1162,7 +1166,7 @@ def _forward_peer_action(endpoint: str, payload: dict[str, Any], *, timeout: flo
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with peer_http.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
         try:
@@ -1472,7 +1476,7 @@ def fetch_peer_media_bytes(endpoint: str, media_path: str, *, timeout: float = 1
     url = f"{ep}{mp}"
     req = urllib.request.Request(url, headers={"X-QA-Peer-Key": ensure_qa_peer_key()})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with peer_http.urlopen(req, timeout=timeout) as resp:
             ctype = resp.headers.get("Content-Type") or "application/octet-stream"
             return resp.read(8 * 1024 * 1024), ctype
     except Exception:

@@ -27,6 +27,7 @@ import block6_factory
 import block7_publisher
 import block8_insights
 import pages_registry
+import peer_http
 
 try:
     import engagement_ledger  # type: ignore[import-not-found]
@@ -663,7 +664,7 @@ def collect_profiles_overview(
             headers={"X-QA-Peer-Key": peer_key, "Accept": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=6.5) as resp:
+            with peer_http.urlopen(req, timeout=6.5) as resp:
                 raw = _json.loads(resp.read().decode("utf-8", errors="replace"))
                 if isinstance(raw, dict) and raw.get("ok") and isinstance(raw.get("profiles"), list):
                     return peer, raw, ""
@@ -826,7 +827,7 @@ def collect_federated_profile_videos(
             headers={"X-QA-Peer-Key": peer_key, "Accept": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=8.0) as resp:
+            with peer_http.urlopen(req, timeout=8.0) as resp:
                 raw = _json.loads(resp.read().decode("utf-8", errors="replace"))
             if not isinstance(raw, dict) or not raw.get("ok"):
                 continue
@@ -1529,7 +1530,7 @@ def collect_fleet_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
             headers={"X-QA-Peer-Key": peer_key, "Accept": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=8.0) as resp:
+            with peer_http.urlopen(req, timeout=8.0) as resp:
                 raw = _json.loads(resp.read().decode("utf-8", errors="replace"))
                 if isinstance(raw, dict) and raw.get("ok"):
                     return peer, raw, ""
