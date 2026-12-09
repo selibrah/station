@@ -13,6 +13,7 @@ Verifies after every deploy:
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 import urllib.request
@@ -78,7 +79,7 @@ def _public_get_json(url: str, timeout: float = 12.0) -> dict:
 
 def _node_local_get_json(ssh_host: str, path: str) -> dict:
     proc = subprocess.run(
-        ["ssh", "-o", "ConnectTimeout=8", ssh_host, "python3", "-", path],
+        ["ssh", "-o", "ConnectTimeout=8", ssh_host, f"python3 - {shlex.quote(path)}"],
         input=_REMOTE_PROBE_PY,
         text=True,
         capture_output=True,
