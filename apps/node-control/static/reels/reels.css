@@ -431,6 +431,7 @@ html, body {
 .chip-emerald { background: color-mix(in srgb, var(--emerald) 18%, transparent); color: var(--emerald); }
 .chip-amber { background: color-mix(in srgb, var(--amber) 18%, transparent); color: var(--amber); }
 .chip-rose { background: color-mix(in srgb, var(--rose) 18%, transparent); color: var(--rose); }
+.chip-muted { background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--muted); }
 
 .reel-title {
   margin: 0;
@@ -661,6 +662,17 @@ html, body {
   margin: 0;
   font-size: 0.82rem;
   line-height: 1.38;
+}
+.cm-why {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 28%, transparent);
+  border-radius: 6px;
+  padding: 3px 7px;
+  line-height: 1.32;
 }
 .cm-out {
   margin: 0;

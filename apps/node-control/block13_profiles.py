@@ -1009,7 +1009,7 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
                 rows = conn.execute(
                     """
                     SELECT id, actor_name, channel, status, inbound_text, outbound_text,
-                           post_title, first_seen_ts, updated_ts, score, tier
+                           post_title, first_seen_ts, updated_ts, score, tier, reason
                     FROM engagement_items
                     WHERE LOWER(page_key) = ? OR (? != '' AND asset_id = ?)
                     ORDER BY updated_ts DESC, id DESC
@@ -1018,23 +1018,33 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
                 ).fetchall()
             finally:
                 conn.close()
+            explain_fn = getattr(engagement_ledger, "explain_skip_reason", None)
             for r in rows:
                 ch = str(r["channel"] or "").strip().lower()
                 if ch in ("direct_dm", "dm"):
                     dm_count += 1
                     continue
                 if ch in ("public_comment", "c2dm", "comment"):
+                    raw_reason = str(r["reason"] or "")
+                    st_val = str(r["status"] or "")
+                    skip_info = (
+                        explain_fn(reason=raw_reason, status=st_val, channel=ch)
+                        if callable(explain_fn) and st_val in ("skipped", "unconfirmed_locked", "locked_never", "failed_before_send")
+                        else {}
+                    )
                     comment_rows.append({
                         "id": int(r["id"]),
                         "actor_name": str(r["actor_name"] or ""),
                         "channel": ch,
-                        "status": str(r["status"] or ""),
+                        "status": st_val,
                         "inbound_text": str(r["inbound_text"] or ""),
                         "outbound_text": str(r["outbound_text"] or ""),
                         "post_title": str(r["post_title"] or ""),
                         "created_at": float(r["first_seen_ts"] or r["updated_ts"] or 0.0),
                         "score": int(r["score"] or 0),
                         "tier": str(r["tier"] or ""),
+                        "reason": raw_reason,
+                        "skip_summary": str(skip_info.get("headline") or skip_info.get("label") or raw_reason or ""),
                     })
         except Exception:
             pass
@@ -1085,6 +1095,8 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
                 "created_at": c["created_at"],
                 "score": c["score"],
                 "tier": c["tier"],
+                "reason": c.get("reason", ""),
+                "skip_summary": c.get("skip_summary", ""),
             }
             for c in matched[:50]
         ]

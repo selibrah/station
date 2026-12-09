@@ -1,0 +1,37 @@
+{
+  "ok": true,
+  "package": "com.brave.browser",
+  "elements": [
+    {"ref": 10, "role": "image", "label": "Facebook", "bounds": [80, 220, 110, 250]},
+    {"ref": 11, "role": "text", "label": "Dos gomitas sin azúcar con la cena", "bounds": [120, 220, 410, 250]},
+    {"ref": 12, "role": "text", "label": "Alejandra Escobar commented", "bounds": [120, 255, 410, 280]},
+    {"ref": 13, "role": "text", "label": "Today", "bounds": [360, 255, 420, 280]},
+
+    {"ref": 50, "role": "button", "label": "Alejandra Escobar", "bounds": [500, 200, 680, 230]},
+    {"ref": 51, "role": "button", "label": "1h", "bounds": [690, 200, 725, 230]},
+    {"ref": 52, "role": "text", "label": "Price", "bounds": [500, 236, 700, 266]},
+    {"ref": 53, "role": "button", "label": "Like", "bounds": [500, 272, 545, 300]},
+    {"ref": 54, "role": "button", "label": "Reply", "bounds": [555, 272, 610, 300]},
+    {"ref": 55, "role": "button", "label": "Send message", "bounds": [620, 272, 740, 300]},
+
+    {"ref": 60, "role": "button", "label": "Griselle Monduy", "bounds": [500, 340, 680, 370]},
+    {"ref": 61, "role": "button", "label": "2h", "bounds": [690, 340, 725, 370]},
+    {"ref": 62, "role": "text", "label": "Betsy", "bounds": [500, 376, 620, 406]},
+    {"ref": 63, "role": "button", "label": "Like", "bounds": [500, 412, 545, 440]},
+    {"ref": 64, "role": "button", "label": "Reply", "bounds": [555, 412, 610, 440]},
+    {"ref": 65, "role": "button", "label": "Send message", "bounds": [620, 412, 740, 440]},
+
+    {"ref": 70, "role": "button", "label": "Rosa Ramirez", "bounds": [500, 480, 680, 510]},
+    {"ref": 71, "role": "button", "label": "3h", "bounds": [690, 480, 725, 510]},
+    {"ref": 72, "role": "text", "label": "Order them", "bounds": [500, 516, 680, 546]},
+    {"ref": 73, "role": "button", "label": "Like", "bounds": [500, 552, 545, 580]},
+    {"ref": 74, "role": "button", "label": "Reply", "bounds": [555, 552, 610, 580]},
+
+    {"ref": 80, "role": "button", "label": "Luis Chatter", "bounds": [500, 620, 680, 650]},
+    {"ref": 81, "role": "button", "label": "4h", "bounds": [690, 620, 725, 650]},
+    {"ref": 82, "role": "text", "label": "Que bonito video de hoy", "bounds": [500, 656, 820, 686]},
+    {"ref": 83, "role": "button", "label": "Like", "bounds": [500, 692, 545, 720]},
+    {"ref": 84, "role": "button", "label": "Reply", "bounds": [555, 692, 610, 720]},
+    {"ref": 85, "role": "button", "label": "Send message", "bounds": [620, 692, 740, 720]}
+  ]
+}

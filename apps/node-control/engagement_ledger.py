@@ -2919,3 +2919,152 @@ def record_manual_reply(
             }
         finally:
             conn.close()
+
+
+def rescue_skipped_by_classifier_upgrade(
+    db_path: Path | None = None,
+    *,
+    max_age_days: float = 7.0,
+    dry_run: bool = False,
+    classifier_version: str = "",
+) -> dict[str, Any]:
+    """Safely re-evaluate non-permanent `status='skipped'` rows after an intent_classifier upgrade.
+
+    Hard Safety Invariants:
+      1. Atomic SQLite `BEGIN IMMEDIATE` transaction.
+      2. NEVER touches rows where `_is_permanently_skipped_row(row)` is True (`operator` or `No 'Send message'`).
+      3. NEVER rescues an actor+channel if that `(asset_id, channel, actor_norm)` ALREADY has ANY
+         permanent lock row (`replied`, `sending`, `unconfirmed_locked`, `locked_never`, `reviewed_locked`)
+         so `P(duplicate) = 0%` is strictly preserved.
+      4. Respects Meta's 7-day Private Reply window (`max_age_days=7.0` default).
+      5. Records `last_rescue_classifier_version` & `last_rescue_ts` in `ledger_meta`.
+    """
+    import intent_classifier as _ic
+
+    ver = str(classifier_version or _ic.CLASSIFIER_VERSION)
+    now = time.time()
+    cutoff_ts = now - max(0.0, float(max_age_days)) * 86400.0
+
+    scanned = 0
+    rescued = 0
+    already_handled_protected = 0
+    permanently_skipped_protected = 0
+    still_skipped = 0
+    rescued_items: list[dict[str, Any]] = []
+
+    with _LEDGER_LOCK:
+        conn = init_ledger_db(db_path)
+        try:
+            with _immediate_tx(conn):
+                rows = conn.execute(
+                    """
+                    SELECT *
+                    FROM engagement_items
+                    WHERE status = 'skipped'
+                      AND channel IN ('public_comment', 'c2dm', 'direct_dm')
+                      AND COALESCE(updated_ts, first_seen_ts, 0) >= ?
+                    ORDER BY id ASC
+                    """,
+                    (cutoff_ts,),
+                ).fetchall()
+
+                placeholders = ",".join("?" for _ in PERMANENT_LOCK_STATUSES)
+                for r in rows:
+                    scanned += 1
+                    if _is_permanently_skipped_row(r):
+                        permanently_skipped_protected += 1
+                        continue
+
+                    aid = str(r["asset_id"] or "")
+                    ch = str(r["channel"] or "").strip().lower()
+                    anorm = str(r["actor_norm"] or "")
+                    in_txt = str(r["inbound_text"] or "").strip()
+
+                    # Strict P(dup)=0% shield: never rescue if same actor+channel already handled
+                    if anorm:
+                        existing_lock = conn.execute(
+                            f"""
+                            SELECT id, status FROM engagement_items
+                            WHERE asset_id = ?
+                              AND channel = ?
+                              AND actor_norm = ?
+                              AND status IN ({placeholders})
+                            LIMIT 1
+                            """,
+                            (aid, ch, anorm, *PERMANENT_LOCK_STATUSES),
+                        ).fetchone()
+                        if existing_lock is not None:
+                            already_handled_protected += 1
+                            continue
+
+                    # Re-classify using unified bilingual intent_classifier
+                    if ch == "direct_dm":
+                        ev = _ic.classify_dm_intent(in_txt, recently_sent=False)
+                    else:
+                        ev = _ic.classify_comment_intent(in_txt)
+
+                    if str(ev.get("tier") or "").lower() != "hot" or int(ev.get("score") or 0) < 82:
+                        still_skipped += 1
+                        continue
+
+                    if not can_transition(str(r["status"] or ""), "waiting"):
+                        still_skipped += 1
+                        continue
+
+                    new_reason = f"Rescued by {ver}: {ev.get('reason') or 'Hot bilingual intent'}"
+                    rescued += 1
+                    rescued_items.append({
+                        "id": int(r["id"]),
+                        "page_key": str(r["page_key"] or ""),
+                        "channel": ch,
+                        "actor_name": str(r["actor_name"] or ""),
+                        "inbound_text": in_txt[:120],
+                        "old_score": int(r["score"] or 0),
+                        "new_score": int(ev.get("score") or 0),
+                        "new_tier": str(ev.get("tier") or "hot"),
+                        "bucket": str(ev.get("bucket") or ""),
+                    })
+
+                    if not dry_run:
+                        conn.execute(
+                            """
+                            UPDATE engagement_items
+                            SET status = 'waiting',
+                                score = ?,
+                                tier = ?,
+                                reason = ?,
+                                locked_by = '',
+                                updated_ts = ?
+                            WHERE id = ? AND status = 'skipped'
+                            """,
+                            (int(ev["score"]), str(ev["tier"]), new_reason, now, int(r["id"])),
+                        )
+
+                if not dry_run:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO ledger_meta(key, value) VALUES ('last_rescue_classifier_version', ?)",
+                        (ver,),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO ledger_meta(key, value) VALUES ('last_rescue_ts', ?)",
+                        (str(int(now)),),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO ledger_meta(key, value) VALUES ('last_rescue_count', ?)",
+                        (str(rescued),),
+                    )
+        finally:
+            conn.close()
+
+    return {
+        "ok": True,
+        "dry_run": bool(dry_run),
+        "classifier_version": ver,
+        "max_age_days": float(max_age_days),
+        "scanned": scanned,
+        "rescued": rescued,
+        "already_handled_protected": already_handled_protected,
+        "permanently_skipped_protected": permanently_skipped_protected,
+        "still_skipped": still_skipped,
+        "rescued_items": rescued_items,
+    }

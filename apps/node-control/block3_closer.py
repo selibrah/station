@@ -38,6 +38,7 @@ except ImportError:
 import block2_ai
 import buyer_memory
 import conversation_qa
+import intent_classifier
 import node_platform
 import pages_registry
 import pipeline_guardrails
@@ -463,24 +464,10 @@ CHECKPOINT_PATTERNS = (
     "no se pudo publicar",
 )
 
-HOT_INTENT_RE = re.compile(
-    r"(\?|precio|cu[aá]nto|cuesta|cuestan|vale|comprar|conpra|consigo|conseguir|necesito|nesesito|quiero|"
-    r"d[oó]nde|amazon|link|enlace|gomita|frasco|c[oó]mo\s+las\s+tengo|tarjeta|env[ií]o|"
-    r"me\s+interesa|sirve|gotas|m[eé]xico|colombia|"
-    r"california|texas|florida|houston|indio|chicago|arizona|az[uú]car|azucar|berberina|verberina)",
-    re.I,
-)
-WARM_INTENT_RE = re.compile(r"(hola|buenas|buenos|info|informaci[oó]n|toman|dosis|sirven|gracias)", re.I)
-OBJECTION_OR_QUESTION_RE = re.compile(
-    r"(\?|tarjeta|ingl[eé]s|precio|cu[aá]nto|c[oó]mo|d[oó]nde|amazon|env[ií]o|link|enlace|ayuda|pedir|comprar|frasco|gomitas?|botella|cuesta)",
-    re.I,
-)
-NON_ACTIONABLE_RE = re.compile(
-    r"(sent a gif|sent a sticker|sent a voice message|sent an attachment|"
-    r"sent a photo|sent an image|sent a reel|shared a reel|shared a post|"
-    r"envi[oó] un gif|envi[oó] una foto|envi[oó] un video|envi[oó] un sticker|envi[oó] un mensaje de voz)",
-    re.I,
-)
+HOT_INTENT_RE = intent_classifier.HOT_BUYER_RE
+WARM_INTENT_RE = intent_classifier.WARM_DM_RE
+OBJECTION_OR_QUESTION_RE = intent_classifier.OBJECTION_OR_QUESTION_RE
+NON_ACTIONABLE_RE = intent_classifier.NON_ACTIONABLE_DM_RE
 
 _CLOSER_CACHE: dict[str, Any] = {
     "last_scan_ts": 0.0,
@@ -1323,18 +1310,7 @@ def score_buyer_lead(
             "ledger_blocked": True,
         }
 
-    if recently_sent and not OBJECTION_OR_QUESTION_RE.search(prev):
-        return {"score": 15, "tier": "replied", "needs_reply": False, "reason": "Sent in last 24h (SQLite)"}
-
-    hot_hits = HOT_INTENT_RE.findall(prev)
-    if hot_hits:
-        score = min(98, 82 + len(hot_hits) * 6)
-        return {"score": score, "tier": "hot", "needs_reply": True, "reason": f"Buying intent ({hot_hits[0]})"}
-    if WARM_INTENT_RE.search(prev):
-        return {"score": 72, "tier": "warm", "needs_reply": True, "reason": "Warm greeting / question"}
-    if len(prev) >= 8:
-        return {"score": 66, "tier": "warm", "needs_reply": True, "reason": "Unread message"}
-    return {"score": 45, "tier": "low", "needs_reply": True, "reason": "Short note"}
+    return intent_classifier.classify_dm_intent(prev, recently_sent=recently_sent)
 
 
 def assert_brave_valid(snap: dict[str, Any]) -> None:

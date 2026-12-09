@@ -518,6 +518,7 @@ def pick_next_page(
     active_pages: list[dict[str, Any]],
     *,
     waiting_hot_by_page: dict[str, int] | None = None,
+    page_weights: dict[str, float] | None = None,
     now: float | None = None,
     allow_earliest_fallback: bool = False,
     state_path: Path | None = None,
@@ -525,13 +526,17 @@ def pick_next_page(
     """Select the highest-priority active page using persisted weighted deficit + empty backoff.
 
     Formula:
-        priority(p) = (now - last_real_sweep_ts_p) * (1 + 2 * I[waiting_hot_p > 0])
+        priority(p) = (now - last_real_sweep_ts_p) * base_weight_p * (1 + 2 * I[waiting_hot_p > 0])
     """
     if not active_pages:
         return None, {"reason": "no_active_pages", "scores": {}}
     ts = float(now if now is not None else time.time())
     spath = Path(state_path) if state_path is not None else SCHEDULER_PATH
     hot_map = {str(k).strip().lower(): int(v or 0) for k, v in (waiting_hot_by_page or {}).items()}
+    weight_map = {
+        str(k).strip().lower(): max(0.25, min(5.0, float(v or 1.0)))
+        for k, v in (page_weights or {}).items()
+    }
 
     with _GUARD_LOCK:
         state = _read_json_file(spath, {"entries": {}})
@@ -550,13 +555,15 @@ def pick_next_page(
             backoff_until = float(ent.get("backoff_until_ts") or 0.0)
             hot_cnt = int(hot_map.get(pk, 0))
             deficit = NEVER_SWEPT_DEFICIT_SEC if last_ts <= 0.0 else max(0.0, ts - last_ts)
-            weight = 3.0 if hot_cnt > 0 else 1.0
+            base_w = float(weight_map.get(pk, max(0.25, min(5.0, float(pg.get("sweep_weight") or 1.0)))))
+            weight = base_w * (3.0 if hot_cnt > 0 else 1.0)
             prio = deficit * weight
             is_backed_off = (backoff_until > ts) and (hot_cnt <= 0)
 
             scores_meta[pk] = {
                 "priority": round(prio, 1),
                 "deficit_sec": round(deficit, 1),
+                "base_weight": round(base_w, 2),
                 "waiting_hot": hot_cnt,
                 "consecutive_empty": int(ent.get("consecutive_empty") or 0),
                 "backed_off": is_backed_off,

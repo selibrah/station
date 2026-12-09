@@ -364,7 +364,11 @@
   }
 
   function buildCommentCard(c) {
-    const stTone = c.status === 'replied' ? 'chip-emerald' : (c.status === 'waiting' ? 'chip-amber' : '');
+    const st = String(c.status || '').toLowerCase();
+    const stTone = st === 'replied' ? 'chip-emerald' : (st === 'waiting' ? 'chip-amber' : (st === 'skipped' ? 'chip-muted' : ''));
+    const whyText = (st === 'skipped' || st === 'unconfirmed_locked' || st === 'failed_before_send')
+      ? String(c.skip_summary || c.reason || '').trim()
+      : '';
     return el(
       'div',
       { className: 'comment-card' },
@@ -380,6 +384,7 @@
         )
       ),
       c.inbound_text ? el('p', { className: 'cm-in', textContent: c.inbound_text }) : null,
+      whyText ? el('p', { className: 'cm-why', textContent: 'Why: ' + whyText }) : null,
       c.outbound_text ? el('p', { className: 'cm-out', textContent: '↳ ' + c.outbound_text }) : null
     );
   }
