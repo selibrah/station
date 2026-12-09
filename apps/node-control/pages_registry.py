@@ -38,6 +38,12 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "mode": "exploit",
         "enabled": True,
         "persona_asset": "02_Persona_Sofia_ES.jpg",
+        "flow_project_url": "",
+        "flow_project_name": "Rootation · Sofía Bienestar",
+        "flow_assets": ["01_Rootation_Jar_Official.jpg", "02_Persona_Sofia_ES.jpg"],
+        "flow_assets_synced": [],
+        "flow_setting_anchor": "bright sunlit Miami home kitchen counter with warm ceramic backsplash and morning window light",
+        "flow_wardrobe_anchor": "soft sage or cream knit casual home sweater, minimal gold studs",
         "voice_style": "Warm, empathetic 48yo US Hispanic friend ('Amiga'), Miami/US Spanish",
         "daily_reel_cap": 4,
         "daily_credit_cap": 0,
@@ -72,6 +78,12 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "mode": "exploit",
         "enabled": True,
         "persona_asset": "03_Persona_Carlos_ES.jpg",
+        "flow_project_url": "",
+        "flow_project_name": "Rootation · Carlos Rutina Real",
+        "flow_assets": ["01_Rootation_Jar_Official.jpg", "03_Persona_Carlos_ES.jpg"],
+        "flow_assets_synced": [],
+        "flow_setting_anchor": "clean suburban Texas kitchen table or sunlit garage workbench with Costco coffee mug",
+        "flow_wardrobe_anchor": "navy or charcoal cotton crew-neck tee / casual short-sleeve polo",
         "voice_style": "Down-to-earth 50yo US Hispanic dad/buddy ('Compa'), Mexican-American US Spanish",
         "daily_reel_cap": 3,
         "daily_credit_cap": 0,
@@ -105,6 +117,12 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
         "mode": "crazy_lab",
         "enabled": False,
         "persona_asset": "05_Persona_Lupita_ES.jpg",
+        "flow_project_url": "",
+        "flow_project_name": "Rootation · Doña Lupita Sin Filtro",
+        "flow_assets": ["01_Rootation_Jar_Official.jpg", "05_Persona_Lupita_ES.jpg"],
+        "flow_assets_synced": [],
+        "flow_setting_anchor": "lively colorful Mexican-American dining room with Talavera pottery and warm embroidered tablecloth",
+        "flow_wardrobe_anchor": "bright patterned embroidered blouse with reading glasses on chain",
         "voice_style": "Fiery, hilarious, brutally honest 67yo Mexican-American abuelita ('Mija'/'Hijo'), telenovela drama, zero filter",
         "daily_reel_cap": 2,
         "daily_credit_cap": 0,
@@ -126,6 +144,130 @@ DEFAULT_PAGES: list[dict[str, Any]] = [
 ]
 
 _DEFAULT_BY_KEY: dict[str, dict[str, Any]] = {dp["page_key"]: dp for dp in DEFAULT_PAGES}
+
+DEFAULT_FLOW_JAR_ASSET = os.environ.get("ROOTATION_FLOW_JAR_ASSET", "01_Rootation_Jar_Official.jpg")
+KNOWN_PERSONA_WORLD_ANCHORS: dict[str, tuple[str, str]] = {
+    "sofia": (
+        "bright sunlit Miami home kitchen counter with warm ceramic backsplash and morning window light",
+        "soft sage or cream knit casual home sweater, minimal gold studs",
+    ),
+    "carlos": (
+        "clean suburban Texas kitchen table or sunlit garage workbench with Costco coffee mug",
+        "navy or charcoal cotton crew-neck tee or casual short-sleeve polo",
+    ),
+    "lupita": (
+        "lively colorful Mexican-American dining room with Talavera pottery and warm embroidered tablecloth",
+        "bright patterned embroidered blouse with reading glasses on chain",
+    ),
+    "elena": (
+        "quiet Miami home breakfast nook or parked sedan interior at shift change with nurse badge lanyard",
+        "teal or lavender nursing scrubs / soft post-shift cardigan with tortoiseshell glasses",
+    ),
+    "hector": (
+        "sunlit Texas pickup truck cab or shaded backyard patio with thermos and work notebook",
+        "navy cap, faded olive or slate work henley shirt, short trimmed beard",
+    ),
+    "marisol": (
+        "bright lively Orlando home kitchen island / cafecito corner with warm pastel accents",
+        "vibrant coral or mustard casual top, voluminous chestnut-auburn curls, gold hoops",
+    ),
+}
+KNOWN_PERSONA_ASSETS_BY_KEY: dict[str, str] = {
+    "sofia": "02_Persona_Sofia_ES.jpg",
+    "carlos": "03_Persona_Carlos_ES.jpg",
+    "maya": "04_Persona_Maya_EN.jpg",
+    "lupita": "05_Persona_Lupita_ES.jpg",
+    "elena": "06_Persona_Elena_ES.jpg",
+    "hector": "07_Persona_Hector_ES.jpg",
+    "marisol": "08_Persona_Marisol_ES.jpg",
+}
+
+
+def extract_flow_project_id(url: str) -> str:
+    """Extract canonical Google Flow project ID from a flow.google.com/.../project/<id> URL."""
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"/project/([A-Za-z0-9_-]{6,80})", s, re.I)
+    return m.group(1).strip().lower() if m else ""
+
+
+def _default_flow_assets_for_page(pg: dict[str, Any]) -> list[str]:
+    pk = str(pg.get("page_key") or "").strip().lower()
+    pa = str(pg.get("persona_asset") or KNOWN_PERSONA_ASSETS_BY_KEY.get(pk) or "").strip()
+    out: list[str] = [DEFAULT_FLOW_JAR_ASSET]
+    if pa and pa not in out:
+        out.append(pa)
+    return out
+
+
+def _other_persona_assets_for(pk: str, pages: list[dict[str, Any]]) -> dict[str, str]:
+    """Return {asset_filename_lower: owner_page_key} for every persona asset owned by ANOTHER page."""
+    owners: dict[str, str] = {}
+    for k, fn in KNOWN_PERSONA_ASSETS_BY_KEY.items():
+        if k != pk and fn:
+            owners[fn.strip().lower()] = k
+    for p in pages:
+        opk = str(p.get("page_key") or "").strip().lower()
+        opa = str(p.get("persona_asset") or "").strip().lower()
+        if opk and opk != pk and opa:
+            owners[opa] = opk
+    return owners
+
+
+def validate_flow_project_isolation(pages_file: Path | None = None) -> dict[str, Any]:
+    """Verify strict 1-account = 1-dedicated-Flow-project + zero cross-persona asset bleed."""
+    pages = load_pages(pages_file)
+    by_pid: dict[str, list[str]] = {}
+    collisions: list[dict[str, Any]] = []
+    asset_leaks: list[dict[str, Any]] = []
+    unprovisioned: list[str] = []
+    projects: list[dict[str, Any]] = []
+
+    for pg in pages:
+        pk = str(pg.get("page_key") or "").strip().lower()
+        if not pk:
+            continue
+        url = str(pg.get("flow_project_url") or "").strip()
+        pid = extract_flow_project_id(url)
+        if pid:
+            by_pid.setdefault(pid, []).append(pk)
+        elif pg.get("enabled"):
+            unprovisioned.append(pk)
+
+        other_personas = _other_persona_assets_for(pk, pages)
+        assets = [str(a).strip() for a in (pg.get("flow_assets") or []) if str(a).strip()]
+        for a in assets:
+            owner = other_personas.get(a.lower())
+            if owner:
+                asset_leaks.append({"page_key": pk, "asset": a, "belongs_to": owner})
+
+        projects.append({
+            "page_key": pk,
+            "page_name": str(pg.get("page_name") or pk),
+            "enabled": bool(pg.get("enabled")),
+            "flow_project_url": url,
+            "flow_project_id": pid,
+            "flow_project_name": str(pg.get("flow_project_name") or f"Rootation · {pg.get('page_name') or pk}"),
+            "persona_asset": str(pg.get("persona_asset") or ""),
+            "flow_assets": assets,
+            "flow_assets_synced": [str(a).strip() for a in (pg.get("flow_assets_synced") or []) if str(a).strip()],
+            "flow_setting_anchor": str(pg.get("flow_setting_anchor") or ""),
+            "flow_wardrobe_anchor": str(pg.get("flow_wardrobe_anchor") or ""),
+        })
+
+    for pid, owners in by_pid.items():
+        if len(owners) > 1:
+            collisions.append({"project_id": pid, "pages": owners})
+
+    return {
+        "ok": (len(collisions) == 0) and (len(asset_leaks) == 0),
+        "all_enabled_provisioned": len(unprovisioned) == 0,
+        "collisions": collisions,
+        "asset_leaks": asset_leaks,
+        "unprovisioned_pages": unprovisioned,
+        "projects": projects,
+    }
 
 SIM_FLEET_LIMITS: dict[str, int] = {
     "max_dm_hr": 22,
@@ -234,6 +376,25 @@ def _backfill_page_v28(pg: dict[str, Any]) -> bool:
         changed = True
     elif pk == "lupita" and str(pg.get("dm_link") or "").strip().rstrip("/").lower() == "https://linktwin.co/dfmzia":
         pg["dm_link"] = "https://linktwin.co/zrpgtq"
+        changed = True
+    if "flow_project_url" not in pg or pg["flow_project_url"] is None:
+        pg["flow_project_url"] = ""
+        changed = True
+    if "flow_project_name" not in pg or not str(pg.get("flow_project_name") or "").strip():
+        pg["flow_project_name"] = f"Rootation · {str(pg.get('page_name') or pk).strip()}"
+        changed = True
+    if "flow_assets" not in pg or not isinstance(pg.get("flow_assets"), list) or not pg["flow_assets"]:
+        pg["flow_assets"] = _default_flow_assets_for_page(pg)
+        changed = True
+    if "flow_assets_synced" not in pg or not isinstance(pg.get("flow_assets_synced"), list):
+        pg["flow_assets_synced"] = []
+        changed = True
+    s_anc, w_anc = KNOWN_PERSONA_WORLD_ANCHORS.get(pk, ("", ""))
+    if "flow_setting_anchor" not in pg or (not str(pg.get("flow_setting_anchor") or "").strip() and s_anc):
+        pg["flow_setting_anchor"] = s_anc
+        changed = True
+    if "flow_wardrobe_anchor" not in pg or (not str(pg.get("flow_wardrobe_anchor") or "").strip() and w_anc):
+        pg["flow_wardrobe_anchor"] = w_anc
         changed = True
     return changed
 
@@ -530,6 +691,42 @@ def update_page(page_key: str, updates: dict[str, Any], pages_file: Path | None 
         target["manychat_managed"] = bool(updates["manychat_managed"])
     if "persona_asset" in updates and str(updates["persona_asset"]).strip():
         target["persona_asset"] = str(updates["persona_asset"]).strip()[:80]
+    if "flow_project_url" in updates:
+        new_furl = str(updates.get("flow_project_url") or "").strip()[:240]
+        new_pid = extract_flow_project_id(new_furl)
+        if new_furl and not new_pid:
+            return {"ok": False, "error": f"Invalid flow_project_url '{new_furl}' (expected flow.google.com/.../project/<id>)"}
+        if new_pid:
+            for other in pages:
+                opk = str(other.get("page_key") or "").strip().lower()
+                if opk != pk and extract_flow_project_id(str(other.get("flow_project_url") or "")) == new_pid:
+                    return {
+                        "ok": False,
+                        "error": f"Flow project isolation violation: project '{new_pid}' is already assigned to '{opk}'",
+                    }
+        target["flow_project_url"] = new_furl
+    if "flow_project_name" in updates and str(updates.get("flow_project_name") or "").strip():
+        target["flow_project_name"] = str(updates["flow_project_name"]).strip()[:80]
+    if "flow_assets" in updates and isinstance(updates["flow_assets"], list):
+        clean_assets = list(dict.fromkeys(str(a).strip()[:120] for a in updates["flow_assets"] if str(a).strip()))
+        other_personas = _other_persona_assets_for(pk, pages)
+        for a in clean_assets:
+            owner = other_personas.get(a.lower())
+            if owner:
+                return {
+                    "ok": False,
+                    "error": f"Cross-persona asset leak blocked: '{a}' belongs to '{owner}', not '{pk}'",
+                }
+        if clean_assets:
+            target["flow_assets"] = clean_assets
+    if "flow_assets_synced" in updates and isinstance(updates["flow_assets_synced"], list):
+        target["flow_assets_synced"] = list(
+            dict.fromkeys(str(a).strip()[:120] for a in updates["flow_assets_synced"] if str(a).strip())
+        )
+    if "flow_setting_anchor" in updates and updates["flow_setting_anchor"] is not None:
+        target["flow_setting_anchor"] = str(updates["flow_setting_anchor"]).strip()[:240]
+    if "flow_wardrobe_anchor" in updates and updates["flow_wardrobe_anchor"] is not None:
+        target["flow_wardrobe_anchor"] = str(updates["flow_wardrobe_anchor"]).strip()[:200]
     if "mode" in updates and str(updates["mode"]) in ("exploit", "crazy_lab"):
         target["mode"] = str(updates["mode"])
     if "enabled" in updates:
@@ -639,12 +836,26 @@ def create_page(payload: dict[str, Any], pages_file: Path | None = None) -> dict
         "mode": mode,
         "enabled": enabled,
         "persona_asset": str(payload.get("persona_asset") or "").strip()[:80],
+        "flow_project_url": str(payload.get("flow_project_url") or "").strip()[:240],
+        "flow_project_name": str(payload.get("flow_project_name") or f"Rootation · {raw_name}").strip()[:80],
+        "flow_assets": list(payload["flow_assets"]) if isinstance(payload.get("flow_assets"), list) else [],
+        "flow_assets_synced": [],
+        "flow_setting_anchor": str(payload.get("flow_setting_anchor") or "").strip()[:240],
+        "flow_wardrobe_anchor": str(payload.get("flow_wardrobe_anchor") or "").strip()[:200],
         "voice_style": voice_style,
         "daily_reel_cap": daily_reel_cap,
         "limits_v28_migrated": True,
         "created_at": now,
         "updated_at": now,
     }
+    new_pid = extract_flow_project_id(new_pg["flow_project_url"])
+    if new_pg["flow_project_url"] and not new_pid:
+        return {"ok": False, "error": "Invalid flow_project_url (expected flow.google.com/.../project/<id>)"}
+    if new_pid:
+        for other in pages:
+            opk = str(other.get("page_key") or "").strip().lower()
+            if extract_flow_project_id(str(other.get("flow_project_url") or "")) == new_pid:
+                return {"ok": False, "error": f"Flow project isolation violation: project '{new_pid}' already belongs to '{opk}'"}
     _backfill_page_v28(new_pg)
     pages.append(new_pg)
     save_pages(pages, pages_file)

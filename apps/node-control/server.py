@@ -2356,6 +2356,11 @@ class NodeControlHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, block2_ai.collect_block2_status())
             return
+        if path == "/api/v1/block2/flow-projects":
+            if not self._require_auth():
+                return
+            self._send_json(HTTPStatus.OK, block2_ai.collect_flow_projects_overview())
+            return
         if path == "/api/v1/block3/status":
             if not self._require_auth():
                 return
@@ -3174,13 +3179,29 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/block2/open-flow":
             browser = str(body.get("browser") or "chrome")
-            res = block2_ai.open_flow_on_phone(browser=browser)
+            pk = str(body.get("page_key") or "").strip().lower()
+            res = block2_ai.open_flow_on_phone(browser=browser, page_key=pk)
             if res.get("ok"):
                 _WATCHDOG_STATE["flow_grace_until"] = time.time() + 600.0
-                append_event("ok", f"Block 2 opened Google Flow in {res.get('browser')} ({res.get('latency_ms')} ms)")
+                append_event("ok", f"Block 2 opened Google Flow ({pk or 'default'}) in {res.get('browser')} ({res.get('latency_ms')} ms)")
             else:
-                append_event("warn", f"Block 2 failed to open Google Flow in {res.get('browser')}: {res.get('error')}")
+                append_event("warn", f"Block 2 failed to open Google Flow ({pk or 'default'}) in {res.get('browser')}: {res.get('error')}")
             self._send_json(HTTPStatus.OK, {"result": res, "block2": block2_ai.collect_block2_status()})
+            return
+        if path == "/api/v1/block2/provision-flow-project":
+            pk = str(body.get("page_key") or "").strip().lower()
+            force_new = bool(body.get("force_new", False))
+            upload_assets = bool(body.get("upload_assets", True))
+            browser = str(body.get("browser") or "chrome")
+            _WATCHDOG_STATE["flow_grace_until"] = time.time() + 600.0
+            res = block2_ai.provision_flow_project_for_page(
+                pk,
+                force_new=force_new,
+                upload_assets=upload_assets,
+                browser=browser,
+                on_event=append_event,
+            )
+            self._send_json(HTTPStatus.OK, {"result": res, "flow_projects": block2_ai.collect_flow_projects_overview()})
             return
         if path == "/api/v1/block2/generate-flow":
             _WATCHDOG_STATE["flow_grace_until"] = time.time() + 600.0

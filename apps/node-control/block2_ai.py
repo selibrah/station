@@ -566,10 +566,172 @@ def inspect_product_lock() -> dict[str, Any]:
     }
 
 
+def _flow_home_url_for_node() -> str:
+    """Return Google Flow home URL preserving any /u/<n>/ account slot configured on this node."""
+    env_url = os.environ.get("FLOW_PROJECT_URL", "").strip()
+    if not env_url:
+        try:
+            env_url = str(inspect_flow_ledger().get("project_url") or "").strip()
+        except Exception:
+            env_url = ""
+    m = re.search(r"(https?://flow\.google\.com/u/\d+/)", env_url, re.I)
+    if m:
+        return m.group(1)
+    return "https://flow.google.com/"
+
+
+def validate_flow_assets_for_page(
+    page_key: str,
+    req_assets: list[str],
+    *,
+    pages_file: Path | None = None,
+) -> tuple[bool, str]:
+    """Fail-closed check ensuring a page's Flow request NEVER attaches another character's persona asset."""
+    pk = (page_key or PAGE_KEY or "sofia").strip().lower()
+    try:
+        import pages_registry as _pr
+        pages = _pr.load_pages(pages_file)
+        other_personas = _pr._other_persona_assets_for(pk, pages)
+    except Exception:
+        other_personas = {
+            fn.strip().lower(): k
+            for k, fn in PERSONA_FLOW_ASSETS.items()
+            if k != pk and fn
+        }
+    for asset in (req_assets or []):
+        low = str(asset or "").strip().lower()
+        if not low:
+            continue
+        owner = other_personas.get(low)
+        if owner:
+            return False, f"Cross-persona Flow asset blocked: '{asset}' belongs to '{owner}', not '{pk}'"
+    return True, ""
+
+
+def resolve_flow_project_for_page(
+    page_key: str = "",
+    *,
+    pages_file: Path | None = None,
+) -> dict[str, Any]:
+    """Resolve the dedicated Google Flow workspace, assets, and isolation state for one account."""
+    pk = (page_key or PAGE_KEY or "sofia").strip().lower()
+    fallback_persona = PERSONA_FLOW_ASSETS.get(pk, FLOW_PERSONA_ASSET)
+    default_assets = [FLOW_JAR_ASSET] + ([fallback_persona] if fallback_persona else [])
+    try:
+        import pages_registry as _pr
+        iso = _pr.validate_flow_project_isolation(pages_file)
+        proj = next((p for p in (iso.get("projects") or []) if p.get("page_key") == pk), None)
+        collisions_for_pk = [
+            c for c in (iso.get("collisions") or []) if pk in (c.get("pages") or [])
+        ]
+        leaks_for_pk = [
+            lk for lk in (iso.get("asset_leaks") or []) if lk.get("page_key") == pk
+        ]
+    except Exception:
+        proj = None
+        collisions_for_pk = []
+        leaks_for_pk = []
+
+    if proj is None:
+        missing = [fn for fn in default_assets if not ((FLOW_REF_DIR / fn).is_file() and (FLOW_REF_DIR / fn).stat().st_size > 10_000)]
+        return {
+            "ok": True,
+            "page_key": pk,
+            "page_name": pk,
+            "flow_project_url": "",
+            "flow_project_id": "",
+            "flow_project_name": f"Rootation · {pk}",
+            "persona_asset": fallback_persona,
+            "flow_assets": default_assets,
+            "flow_assets_synced": [],
+            "missing_local_assets": missing,
+            "is_dedicated": False,
+            "collision_with": [],
+            "asset_leaks": [],
+            "error": "",
+        }
+
+    furl = str(proj.get("flow_project_url") or "").strip()
+    fpid = str(proj.get("flow_project_id") or "").strip()
+    persona = str(proj.get("persona_asset") or fallback_persona).strip()
+    assets = list(proj.get("flow_assets") or default_assets)
+    if FLOW_JAR_ASSET not in assets:
+        assets.insert(0, FLOW_JAR_ASSET)
+    if persona and persona not in assets:
+        assets.append(persona)
+    missing = [fn for fn in assets if not ((FLOW_REF_DIR / fn).is_file() and (FLOW_REF_DIR / fn).stat().st_size > 10_000)]
+    coll_pages = [p for c in collisions_for_pk for p in (c.get("pages") or []) if p != pk]
+    err = ""
+    if coll_pages:
+        err = f"FLOW ISOLATION BLOCKED: '{pk}' shares Flow project '{fpid}' with {', '.join(coll_pages)}"
+    elif leaks_for_pk:
+        err = f"FLOW ASSET ISOLATION BLOCKED: '{pk}' contains cross-persona assets ({leaks_for_pk})"
+
+    return {
+        "ok": not bool(err),
+        "page_key": pk,
+        "page_name": str(proj.get("page_name") or pk),
+        "flow_project_url": furl,
+        "flow_project_id": fpid,
+        "flow_project_name": str(proj.get("flow_project_name") or f"Rootation · {proj.get('page_name') or pk}"),
+        "persona_asset": persona,
+        "flow_assets": assets,
+        "flow_assets_synced": list(proj.get("flow_assets_synced") or []),
+        "flow_setting_anchor": str(proj.get("flow_setting_anchor") or ""),
+        "flow_wardrobe_anchor": str(proj.get("flow_wardrobe_anchor") or ""),
+        "missing_local_assets": missing,
+        "is_dedicated": bool(furl and fpid and not coll_pages),
+        "collision_with": coll_pages,
+        "asset_leaks": leaks_for_pk,
+        "error": err,
+    }
+
+
+def collect_flow_projects_overview(pages_file: Path | None = None) -> dict[str, Any]:
+    """Return full per-account Google Flow workspace isolation status across all registered pages."""
+    try:
+        import pages_registry as _pr
+        iso = _pr.validate_flow_project_isolation(pages_file)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:180], "projects": []}
+
+    rows: list[dict[str, Any]] = []
+    for p in (iso.get("projects") or []):
+        info = resolve_flow_project_for_page(str(p.get("page_key") or ""), pages_file=pages_file)
+        synced = set(info.get("flow_assets_synced") or [])
+        req = list(info.get("flow_assets") or [])
+        rows.append({
+            "page_key": info["page_key"],
+            "page_name": info["page_name"],
+            "enabled": bool(p.get("enabled")),
+            "flow_project_url": info["flow_project_url"],
+            "flow_project_id": info["flow_project_id"],
+            "flow_project_name": info["flow_project_name"],
+            "persona_asset": info["persona_asset"],
+            "flow_assets": req,
+            "flow_assets_synced": list(info.get("flow_assets_synced") or []),
+            "missing_local_assets": info["missing_local_assets"],
+            "all_assets_synced": bool(req) and all(a in synced for a in req),
+            "is_dedicated": info["is_dedicated"],
+            "isolated": info["ok"],
+            "error": info["error"],
+        })
+    return {
+        "ok": bool(iso.get("ok")),
+        "all_enabled_provisioned": bool(iso.get("all_enabled_provisioned")),
+        "flow_home_url": _flow_home_url_for_node(),
+        "collisions": iso.get("collisions") or [],
+        "asset_leaks": iso.get("asset_leaks") or [],
+        "unprovisioned_pages": iso.get("unprovisioned_pages") or [],
+        "projects": rows,
+    }
+
+
 def collect_block2_status() -> dict[str, Any]:
     pocket = inspect_pocket_ai()
     flow = inspect_flow_ledger()
     product_lock = inspect_product_lock()
+    flow_projects = collect_flow_projects_overview()
     humanized = build_block2_humanized(pocket, flow)
     return {
         "ok": True,
@@ -578,6 +740,7 @@ def collect_block2_status() -> dict[str, Any]:
         "pocket_ai": pocket,
         "flow": flow,
         "product_lock": product_lock,
+        "flow_projects": flow_projects,
         "flow_job": get_flow_job(),
         "presets": {k: {"label": v["label"]} for k, v in PRESET_PROMPTS.items()},
         "humanized": humanized,
@@ -646,9 +809,22 @@ def run_live_ai_prompt(prompt: str = "", preset: str = "") -> dict[str, Any]:
     }
 
 
-def open_flow_on_phone(browser: str = "chrome") -> dict[str, Any]:
-    flow = inspect_flow_ledger()
-    url = flow.get("project_url") or DEFAULT_FLOW_PROJECT_URL
+def open_flow_on_phone(
+    browser: str = "chrome",
+    *,
+    page_key: str = "",
+    project_url: str = "",
+) -> dict[str, Any]:
+    url = (project_url or "").strip()
+    pk = (page_key or "").strip().lower()
+    if not url and pk:
+        proj_info = resolve_flow_project_for_page(pk)
+        if not proj_info.get("ok"):
+            return {"ok": False, "browser": CHROME_PKG, "url": "", "latency_ms": 0, "error": proj_info.get("error", "Flow isolation error")}
+        url = str(proj_info.get("flow_project_url") or "").strip()
+    if not url:
+        flow = inspect_flow_ledger()
+        url = flow.get("project_url") or DEFAULT_FLOW_PROJECT_URL
     pkg = BRAVE_PKG if browser == "brave" else CHROME_PKG
 
     # Use native Android ACTION_VIEW deep-link intent via Phone Station open_app(package, url)
@@ -665,6 +841,7 @@ def open_flow_on_phone(browser: str = "chrome") -> dict[str, Any]:
     return {
         "ok": act_ok,
         "browser": pkg,
+        "page_key": pk,
         "url": url,
         "latency_ms": ms,
         "error": err,
@@ -1062,11 +1239,18 @@ def _ensure_flow_editor_ready(
     snap_fn: Any = None,
     act_fn: Any = None,
     ledger_path: Path | str | None = None,
+    *,
+    expected_project_url: str = "",
+    allow_generic_recovery: bool = True,
 ) -> tuple[str | None, dict[str, Any]]:
-    """Verify Flow editor is ready (`Settings trigger`/`Settings`/`Ajustes`); wait for hydration & recover cleanly."""
+    """Verify Flow editor is ready (`Settings trigger`/`Settings`/`Ajustes`); wait for hydration & enforce strict project URL lock."""
     snap = snap_fn or _phone_snap
     act = act_fn or _phone_act
     lp = Path(ledger_path) if ledger_path is not None else LEDGER_PATH
+    expected_pid = ""
+    if expected_project_url:
+        m_exp = re.search(r"/project/([A-Za-z0-9_-]{6,80})", expected_project_url, re.I)
+        expected_pid = m_exp.group(1).strip().lower() if m_exp else ""
 
     def _find_settings_ref(elements: list[dict[str, Any]]) -> str | None:
         exact = next(("@" + str(e["ref"]) for e in elements if e.get("label") == "Settings trigger"), None)
@@ -1108,6 +1292,14 @@ def _ensure_flow_editor_ready(
             or ("flow.google.com" in url_low and "/project/" not in url_low)
         )
 
+    def _url_matches_expected(url_str: str) -> bool:
+        if not expected_pid:
+            return True
+        m_live = re.search(r"/project/([A-Za-z0-9_-]{6,80})", url_str or "", re.I)
+        if not m_live:
+            return False
+        return m_live.group(1).strip().lower() == expected_pid
+
     s = snap()
     els = s.get("elements") or []
     if _dismiss_banner(els):
@@ -1115,10 +1307,27 @@ def _ensure_flow_editor_ready(
         s = snap()
         els = s.get("elements") or []
     st_ref = _find_settings_ref(els)
-    if st_ref:
+    url_low = _extract_url_low(els)
+    if st_ref and _url_matches_expected(url_low):
         return st_ref, s
 
-    url_low = _extract_url_low(els)
+    # Dedicated project URL mismatch -> actively re-open the exact target project (NEVER fall back to another account's project!)
+    if expected_pid and expected_project_url and url_low and not _url_matches_expected(url_low):
+        act({"action": "open_app", "package": CHROME_PKG, "url": expected_project_url})
+        for _ in range(3):
+            time.sleep(3.0)
+            s = snap()
+            els = s.get("elements") or []
+            if _dismiss_banner(els):
+                time.sleep(1.0)
+                s = snap()
+                els = s.get("elements") or []
+            st_ref = _find_settings_ref(els)
+            url_low = _extract_url_low(els)
+            if st_ref and _url_matches_expected(url_low):
+                return st_ref, s
+        return None, s
+
     needs_recovery = _needs_recovery(els, url_low)
     if not needs_recovery:
         # Chrome may still be hydrating flow.google.com/project/...; wait up to 2 x 3.0s
@@ -1131,16 +1340,20 @@ def _ensure_flow_editor_ready(
                 s = snap()
                 els = s.get("elements") or []
             st_ref = _find_settings_ref(els)
-            if st_ref:
-                return st_ref, s
             url_low = _extract_url_low(els)
+            if st_ref and _url_matches_expected(url_low):
+                return st_ref, s
             needs_recovery = _needs_recovery(els, url_low)
             if needs_recovery:
                 break
         if not needs_recovery:
             return None, s
 
-    act({"action": "open_app", "package": CHROME_PKG, "url": "https://flow.google.com/"})
+    # STRICT ISOLATION: When a dedicated project URL is locked, NEVER click a generic 'Open project' from home!
+    if expected_pid or not allow_generic_recovery:
+        return None, s
+
+    act({"action": "open_app", "package": CHROME_PKG, "url": _flow_home_url_for_node()})
     time.sleep(4.5)
     s = snap()
     els = s.get("elements") or []
@@ -1242,6 +1455,309 @@ def _find_flow_more_button(d_els: list[dict[str, Any]]) -> str | None:
     )
 
 
+def provision_flow_project_for_page(
+    page_key: str,
+    *,
+    force_new: bool = False,
+    upload_assets: bool = True,
+    browser: str = "chrome",
+    on_event: Any = None,
+    pages_file: Path | None = None,
+    snap_fn: Any = None,
+    act_fn: Any = None,
+    _lock_already_held: bool = False,
+) -> dict[str, Any]:
+    """Create (or verify) a 100% isolated Google Flow project for a single account and pre-upload all its locked assets (0 credits)."""
+    import pages_registry as _pr
+
+    pk = (page_key or "").strip().lower()
+    if not pk:
+        return {"ok": False, "error": "page_key is required"}
+
+    pages = _pr.load_pages(pages_file)
+    pg = next((p for p in pages if str(p.get("page_key") or "").strip().lower() == pk), None)
+    if pg is None:
+        return {"ok": False, "error": f"Unknown page_key '{pk}'"}
+
+    info = resolve_flow_project_for_page(pk, pages_file=pages_file)
+    assets_to_sync = list(info["flow_assets"])
+    ok_assets, err_assets = validate_flow_assets_for_page(pk, assets_to_sync, pages_file=pages_file)
+    if not ok_assets:
+        return {"ok": False, "error": err_assets}
+    if upload_assets and info["missing_local_assets"]:
+        return {
+            "ok": False,
+            "error": f"Missing local Flow reference assets in {FLOW_REF_DIR}: {', '.join(info['missing_local_assets'])}",
+            "missing_local_assets": info["missing_local_assets"],
+        }
+
+    snap = snap_fn or _phone_snap
+    act = act_fn or _phone_act
+    pkg = BRAVE_PKG if browser == "brave" else CHROME_PKG
+    flow_home = _flow_home_url_for_node()
+    project_name = str(pg.get("flow_project_name") or f"Rootation · {pg.get('page_name') or pk}").strip()
+
+    taken_pids = {
+        _pr.extract_flow_project_id(str(p.get("flow_project_url") or ""))
+        for p in pages
+        if str(p.get("page_key") or "").strip().lower() != pk
+    }
+    taken_pids.discard("")
+    existing_url = str(pg.get("flow_project_url") or "").strip()
+    existing_pid = _pr.extract_flow_project_id(existing_url)
+    if force_new and existing_pid:
+        taken_pids.add(existing_pid)
+
+    def _log(lvl: str, msg: str) -> None:
+        if callable(on_event):
+            try:
+                on_event(lvl, msg)
+            except Exception:
+                pass
+
+    def _extract_live_url(elements: list[dict[str, Any]]) -> str:
+        raw_u = next(
+            (
+                str(e.get("label") or e.get("text") or e.get("value") or "").strip()
+                for e in elements
+                if e.get("resource_id") == "url_bar"
+            ),
+            "",
+        )
+        if raw_u and "flow.google.com" in raw_u.lower() and not raw_u.lower().startswith(("http://", "https://")):
+            return "https://" + raw_u.lstrip("/")
+        return raw_u
+
+    def _find_new_project_btn(elements: list[dict[str, Any]]) -> str | None:
+        for e in elements:
+            lbl = str(e.get("label") or "").strip().lower()
+            if any(k in lbl for k in ("new project", "nuevo proyecto", "create project", "crear proyecto")):
+                return "@" + str(e["ref"])
+        return None
+
+    def _try_rename_project(cur_els: list[dict[str, Any]], desired_name: str) -> bool:
+        for e in cur_els:
+            lbl = str(e.get("label") or "").strip()
+            low = lbl.lower()
+            if e.get("role") in ("button", "input", "text") and any(
+                k in low for k in ("untitled project", "proyecto sin título", "proyecto sin titulo", "edit project title", "rename project", "project title")
+            ):
+                act({"action": "tap", "target": "@" + str(e["ref"])})
+                time.sleep(0.9)
+                sr = snap()
+                r_els = sr.get("elements") or []
+                inp = next(
+                    (
+                        "@" + str(x["ref"])
+                        for x in r_els
+                        if x.get("role") == "input"
+                        and x.get("resource_id") != "url_bar"
+                        and (x.get("bounds") or [0, 9999])[1] < 450
+                    ),
+                    None,
+                )
+                if inp:
+                    act({"action": "type", "target": inp, "value": desired_name, "submit": True})
+                    time.sleep(0.9)
+                    return True
+                break
+        return False
+
+    screen_lock = None
+    acquired = False
+    if node_platform.IS_ANDROID and snap_fn is None and act_fn is None and not _lock_already_held:
+        try:
+            import block3_closer as _b3
+            screen_lock = _b3._BRAVE_LOCK
+        except Exception:
+            screen_lock = None
+    if screen_lock is not None:
+        acquired = screen_lock.acquire(timeout=90.0)
+        if not acquired:
+            return {"ok": False, "error": "Screen busy with Brave sweep (90s timeout)"}
+
+    try:
+        live_url = existing_url if (existing_url and existing_pid and not force_new) else ""
+        created_new = False
+
+        if live_url:
+            _log("ok", f"Opening existing dedicated Flow project for '{pk}' to verify & sync assets...")
+            act({"action": "open_app", "package": pkg, "url": live_url})
+            time.sleep(4.0)
+            st_ref, s = _ensure_flow_editor_ready(
+                snap_fn=snap,
+                act_fn=act,
+                expected_project_url=live_url,
+                allow_generic_recovery=False,
+            )
+            if not st_ref:
+                return {"ok": False, "error": f"Could not verify dedicated Flow project '{live_url}' for '{pk}'"}
+        else:
+            _log("ok", f"Creating brand-new dedicated Google Flow project for '{pk}' ({project_name})...")
+            act({"action": "open_app", "package": pkg, "url": flow_home})
+            time.sleep(4.5)
+            s = snap()
+            els = s.get("elements") or []
+
+            # Dismiss welcome/cookie banners if shown
+            for e in els:
+                if e.get("role") == "button" and str(e.get("label") or "").strip().lower() in ("got it", "continue", "dismiss", "accept", "accept all", "entendido", "continuar"):
+                    act({"action": "tap", "target": "@" + str(e["ref"])})
+                    time.sleep(1.2)
+                    s = snap()
+                    els = s.get("elements") or []
+                    break
+
+            new_btn = _find_new_project_btn(els)
+            if not new_btn:
+                # Try waiting one hydration tick
+                time.sleep(3.0)
+                s = snap()
+                els = s.get("elements") or []
+                new_btn = _find_new_project_btn(els)
+            if not new_btn:
+                return {"ok": False, "error": f"'+ New project' button not found on {flow_home} — check Flow login in {pkg}"}
+
+            act({"action": "tap", "target": new_btn})
+            deadline = time.time() + 18.0
+            new_url = ""
+            new_pid = ""
+            while time.time() < deadline:
+                time.sleep(2.0)
+                s = snap()
+                els = s.get("elements") or []
+                cand_url = _extract_live_url(els)
+                cand_pid = _pr.extract_flow_project_id(cand_url)
+                if cand_pid and cand_pid not in taken_pids:
+                    new_url = cand_url
+                    new_pid = cand_pid
+                    break
+            if not new_url or not new_pid:
+                return {"ok": False, "error": f"New Flow project URL did not appear after tapping {new_btn} (taken={len(taken_pids)})"}
+
+            # Preserve /u/<n>/ slot if url_bar stripped it or vice versa
+            if "/u/" in flow_home and "/u/" not in new_url:
+                slot = re.search(r"/u/\d+/", flow_home)
+                if slot:
+                    new_url = re.sub(r"(https?://flow\.google\.com)/project/", rf"\1{slot.group(0)}project/", new_url, flags=re.I)
+
+            live_url = new_url
+            created_new = True
+
+            st_ref, s = _ensure_flow_editor_ready(
+                snap_fn=snap,
+                act_fn=act,
+                expected_project_url=live_url,
+                allow_generic_recovery=False,
+            )
+            if not st_ref:
+                return {"ok": False, "error": f"New Flow project '{live_url}' created but editor did not become ready"}
+
+            renamed = _try_rename_project(s.get("elements") or [], project_name)
+            _log("ok", f"Created Flow project for '{pk}': {live_url} (renamed={renamed})")
+
+        # Ensure Ingredients mode and pre-upload ALL dedicated assets for this account
+        synced_assets: list[str] = list(pg.get("flow_assets_synced") or []) if not created_new else []
+        if upload_assets:
+            s_cur = snap()
+            c_els = s_cur.get("elements") or []
+            # Open Ingredients drawer (or switch from Frames -> Ingredients)
+            if not any(e.get("label") == "Upload media" for e in c_els):
+                ing_btn = next(("@" + str(e["ref"]) for e in c_els if e.get("label") == "Add ingredients"), None)
+                if not ing_btn:
+                    st_b = next(
+                        (
+                            "@" + str(e["ref"])
+                            for e in c_els
+                            if e.get("label") == "Settings trigger"
+                            or (e.get("role") == "button" and str(e.get("label") or "").strip().lower() in ("settings", "ajustes"))
+                        ),
+                        None,
+                    )
+                    if st_b:
+                        act({"action": "tap", "target": st_b})
+                        time.sleep(0.9)
+                        sm = snap()
+                        m_els = sm.get("elements") or []
+                        for mlbl in ("Video", "Ingredients", "9:16", "720p", "8s", "x1"):
+                            mref = next(("@" + str(e["ref"]) for e in m_els if e.get("label") == mlbl), None)
+                            if mref:
+                                act({"action": "tap", "target": mref})
+                                time.sleep(0.35)
+                        act({"action": "tap", "target": st_b})
+                        time.sleep(0.9)
+                        s_cur = snap()
+                        c_els = s_cur.get("elements") or []
+                        ing_btn = next(("@" + str(e["ref"]) for e in c_els if e.get("label") == "Add ingredients"), None)
+                if ing_btn:
+                    act({"action": "tap", "target": ing_btn})
+                    time.sleep(1.5)
+                    s_cur = snap()
+                    c_els = s_cur.get("elements") or []
+
+            for fname in assets_to_sync:
+                already_there = any(
+                    fname in (e.get("label") or "")
+                    and "Image" in (e.get("label") or "")
+                    and "Uploading" not in (e.get("label") or "")
+                    for e in c_els
+                )
+                if not already_there:
+                    _log("ok", f"Uploading '{fname}' into dedicated Flow project for '{pk}'...")
+                    if not _upload_ingredient_from_phone(fname):
+                        return {
+                            "ok": False,
+                            "created_new": created_new,
+                            "flow_project_url": live_url,
+                            "synced_assets": synced_assets,
+                            "error": f"Failed uploading asset '{fname}' into '{pk}' Flow project",
+                        }
+                    s_cur = snap()
+                    c_els = s_cur.get("elements") or []
+                if fname not in synced_assets:
+                    synced_assets.append(fname)
+
+            # Close drawer cleanly
+            cls = next(("@" + str(e["ref"]) for e in c_els if e.get("label") == "Close"), None)
+            if cls:
+                act({"action": "tap", "target": cls})
+                time.sleep(0.7)
+
+        upd = _pr.update_page(
+            pk,
+            {
+                "flow_project_url": live_url,
+                "flow_project_name": project_name,
+                "flow_assets": assets_to_sync,
+                "flow_assets_synced": synced_assets,
+            },
+            pages_file=pages_file,
+        )
+        if not upd.get("ok"):
+            return {"ok": False, "error": f"Created project '{live_url}' but failed saving registry: {upd.get('error')}"}
+
+        _log("ok", f"Flow project locked for '{pk}': {live_url} (assets={synced_assets})")
+        return {
+            "ok": True,
+            "page_key": pk,
+            "page_name": str(pg.get("page_name") or pk),
+            "created_new": created_new,
+            "flow_project_url": live_url,
+            "flow_project_id": _pr.extract_flow_project_id(live_url),
+            "flow_project_name": project_name,
+            "flow_assets": assets_to_sync,
+            "flow_assets_synced": synced_assets,
+        }
+    finally:
+        if node_platform.IS_ANDROID and snap_fn is None and act_fn is None and not _lock_already_held:
+            try:
+                act({"action": "open_app", "package": BRAVE_PKG})
+            except Exception:
+                pass
+        if acquired and screen_lock is not None:
+            screen_lock.release()
+
+
 def _flow_generate_worker(
     full_prompt: str,
     on_event: Any = None,
@@ -1275,16 +1791,40 @@ def _flow_generate_worker(
             log("warn", "Flow deferred cleanly: Brave sweep held screen lock >90s (0 credits spent)")
             return
 
-    req_assets = required_assets if required_assets is not None else [FLOW_JAR_ASSET, FLOW_PERSONA_ASSET]
+    pk = (page_key or PAGE_KEY or "sofia").strip().lower()
+    req_assets = required_assets if required_assets is not None else [FLOW_JAR_ASSET, PERSONA_FLOW_ASSETS.get(pk, FLOW_PERSONA_ASSET)]
     try:
+        # FAIL-CLOSED ISOLATION GATE: verify no cross-persona assets and no Flow project URL collision!
+        ok_assets, err_assets = validate_flow_assets_for_page(pk, req_assets)
+        if not ok_assets:
+            raise RuntimeError(f"{err_assets} — 0 credits spent")
+        proj_info = resolve_flow_project_for_page(pk)
+        if not proj_info.get("ok"):
+            raise RuntimeError(f"{proj_info.get('error')} — 0 credits spent")
+        target_project_url = str(proj_info.get("flow_project_url") or "").strip()
+
+        # On live Android, auto-provision a dedicated clean Flow project if this account doesn't have one yet!
+        if not target_project_url and node_platform.IS_ANDROID:
+            _set_flow_job(stage=f"Provisioning dedicated Google Flow project for '{pk}' (first-time isolation)...")
+            prov = provision_flow_project_for_page(pk, upload_assets=True, on_event=on_event, _lock_already_held=True)
+            if not prov.get("ok"):
+                raise RuntimeError(f"Auto-provision dedicated Flow project for '{pk}' failed: {prov.get('error')} — 0 credits spent")
+            target_project_url = str(prov.get("flow_project_url") or "").strip()
+
         before_files = _list_download_mp4s()
-        _set_flow_job(stage="Opening Google Flow project in Chrome (screen locked)...")
-        res = open_flow_on_phone(browser="chrome")
+        _set_flow_job(
+            stage=f"Opening dedicated Google Flow project for '{pk}'...",
+            flow_project_url=target_project_url,
+        )
+        res = open_flow_on_phone(browser="chrome", page_key=pk, project_url=target_project_url)
         if not res.get("ok"):
             raise RuntimeError(f"Could not open Flow in Chrome: {res.get('error')}")
         time.sleep(4.0)
 
-        st_ref, s = _ensure_flow_editor_ready()
+        st_ref, s = _ensure_flow_editor_ready(
+            expected_project_url=target_project_url,
+            allow_generic_recovery=not bool(target_project_url),
+        )
         els = s.get("elements") or []
         if not st_ref:
             raise RuntimeError("Flow editor not ready (Settings trigger not found — check Chrome login)")
@@ -1473,8 +2013,14 @@ def start_flow_generate_job(
         return {"ok": False, "error": "Pre-flight lint failed — 0 credits spent", "lint": lint}
 
     pk = (page_key or PAGE_KEY or "sofia").strip().lower()
-    persona_asset = PERSONA_FLOW_ASSETS.get(pk, FLOW_PERSONA_ASSET)
+    proj_info = resolve_flow_project_for_page(pk)
+    if not proj_info.get("ok"):
+        return {"ok": False, "error": f"{proj_info.get('error')} — 0 credits spent", "lint": lint}
+    persona_asset = str(proj_info.get("persona_asset") or PERSONA_FLOW_ASSETS.get(pk, FLOW_PERSONA_ASSET)).strip()
     req_assets = [FLOW_JAR_ASSET, persona_asset] if include_jar else [persona_asset]
+    ok_assets, err_assets = validate_flow_assets_for_page(pk, req_assets)
+    if not ok_assets:
+        return {"ok": False, "error": f"{err_assets} — 0 credits spent", "lint": lint}
 
     with _FLOW_JOB_LOCK:
         if _FLOW_JOB["running"]:
