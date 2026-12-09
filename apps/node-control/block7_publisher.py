@@ -1529,6 +1529,49 @@ def _wait_for_reels_composer_upload(
     return False, last_signal
 
 
+def _poll_reels_create_redirect(
+    snap_fn: Any,
+    *,
+    max_wait_sec: float = 36.0,
+    poll_interval_sec: float = 3.0,
+    stage_cb: Any = None,
+) -> tuple[dict[str, Any], str, bool]:
+    """
+    Poll Brave after tapping Publish/Post on facebook.com/reels/create/ until Facebook
+    finishes its dimmed '• • •' spinner and redirects off /reels/create/ (up to 36s).
+    Returns (last_snap, last_url_lower, redirected_ok).
+    """
+    start_ts = time.monotonic()
+    last_snap: dict[str, Any] = {}
+    last_url = ""
+    attempts = 0
+    while True:
+        attempts += 1
+        last_snap = snap_fn()
+        block3_closer.assert_brave_valid(last_snap)
+        last_url = block3_closer.extract_url_bar(last_snap).lower()
+        els = last_snap.get("elements") or []
+        still_on_create = "/reels/create" in last_url or (
+            not last_url
+            and bool(
+                _find_ref(els, role="button", exact="Publish")
+                or _find_ref(els, role="button", exact="Post")
+                or _find_ref(els, role="button", exact="Share reel")
+            )
+        )
+        if not still_on_create:
+            return last_snap, last_url, True
+        elapsed = time.monotonic() - start_ts
+        if elapsed >= max_wait_sec or attempts >= max(1, int(max_wait_sec / max(poll_interval_sec, 0.5)) + 2):
+            return last_snap, last_url, False
+        if callable(stage_cb):
+            try:
+                stage_cb(f"Waiting for Facebook to finish publishing Reel ({int(elapsed) + 5}s)...")
+            except Exception:
+                pass
+        time.sleep(poll_interval_sec)
+
+
 def start_publish_job(
     *,
     filename: str,
@@ -1623,33 +1666,59 @@ def start_publish_job(
                 if not node_platform.IS_PC and mode != "draft_only":
                     # Android Live Reels Publish via proven https://www.facebook.com/reels/create/
                     # Step 0: STRICT PAGE-LOCK via profile.php?id=<target_page_id> (since /reels/create/ modal hides active Page name)
+                    def _find_use_page_btn(elements: list[dict[str, Any]]) -> str | None:
+                        return (
+                            _find_ref(elements, role="button", exact="Use Page")
+                            or _find_ref(elements, role="button", exact="Usar página")
+                            or _find_ref(elements, role="button", exact="Continue as Page")
+                        )
+
                     def _is_acting_as_page(elements: list[dict[str, Any]], page_name: str) -> bool:
                         lbls = [(e.get("label") or "").strip().lower() for e in elements]
                         has_name = any(page_name.lower() in l for l in lbls)
                         has_manage = any(
                             k in l
                             for l in lbls
-                            for k in ("manage page", "edit profile", "business dashboard", "share a thought")
+                            for k in (
+                                "manage page",
+                                "edit profile",
+                                "business dashboard",
+                                "creator dashboard",
+                                "professional dashboard",
+                                "share a thought",
+                                "administrar página",
+                                "panel para profesionales",
+                            )
                         )
                         has_switch = bool(
                             _find_ref(elements, role="button", exact="Switch")
                             or _find_ref(elements, role="button", exact="Switch Now")
+                            or _find_use_page_btn(elements)
                         )
                         return has_name and has_manage and not has_switch
 
-                    def _wait_profile_hydrated(expected_name: str, max_wait: float = 14.0) -> list[dict[str, Any]]:
+                    def _wait_profile_hydrated(expected_name: str, max_wait: float = 20.0) -> list[dict[str, Any]]:
                         deadline = time.time() + max_wait
                         last_els: list[dict[str, Any]] = []
+                        dismissed_welcome = False
                         while time.time() < deadline:
                             s_cur = _snap()
                             block3_closer.assert_brave_valid(s_cur)
                             last_els = s_cur.get("elements") or []
+                            # Auto-dismiss one-time Facebook "Welcome to your new Page!" -> "Use Page" onboarding modal
+                            use_ref = _find_use_page_btn(last_els)
+                            if use_ref and not dismissed_welcome:
+                                dismissed_welcome = True
+                                _PUB_JOB["stage"] = f"Dismissing Facebook 'Use Page' onboarding modal for {expected_name}..."
+                                _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": use_ref}, timeout=10.0)
+                                time.sleep(4.0)
+                                deadline = max(deadline, time.time() + 14.0)
+                                continue
                             if (
                                 _is_acting_as_page(last_els, expected_name)
                                 or _find_ref(last_els, role="button", exact="Switch")
                                 or _find_ref(last_els, role="button", exact="Switch Now")
                                 or _find_ref(last_els, role="button", contains="Switch")
-                                or (len(last_els) > 15 and any(expected_name.lower() in (e.get("label") or "").lower() for e in last_els))
                             ):
                                 return last_els
                             time.sleep(1.5)
@@ -1810,12 +1879,16 @@ def start_publish_job(
                     _PUB_JOB["stage"] = "Publishing Reel on Facebook..."
                     submit_tapped = True
                     _http_json("POST", f"{PHONE_STATION_URL}/act", {"action": "tap", "target": pub_ref}, timeout=10.0)
-                    time.sleep(8.0)
+                    time.sleep(5.0)
 
-                    fin_snap = _snap()
-                    block3_closer.assert_brave_valid(fin_snap)
-                    fin_url = block3_closer.extract_url_bar(fin_snap).lower()
-                    if "/reels/create" in fin_url or (not fin_url and _find_ref(fin_snap.get("elements") or [], role="button", exact="Publish")):
+                    # Adaptive post-submit polling (up to 36s total): Facebook shows dimmed '• • •' spinner for 10-25s on 4G
+                    fin_snap, fin_url, redirected_ok = _poll_reels_create_redirect(
+                        _snap,
+                        max_wait_sec=36.0,
+                        poll_interval_sec=3.0,
+                        stage_cb=lambda s: _PUB_JOB.__setitem__("stage", s),
+                    )
+                    if not redirected_ok:
                         raise RuntimeError(f"Reel publish remained on /reels/create/ ('{fin_url}') — aborted fail-closed")
 
                     conn = init_publish_db(db_path)
