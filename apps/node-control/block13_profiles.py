@@ -1147,8 +1147,7 @@ def collect_local_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
     import block15_account_qa
 
     pages = pages_registry.load_pages(pages_file)
-    node_id = block15_account_qa._local_node_id()
-    node_label = block15_account_qa._local_node_label()
+    node_id, node_label = block15_account_qa._node_identity()
     try:
         b8 = block8_insights.collect_block8_status()
     except Exception:

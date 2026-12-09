@@ -118,7 +118,22 @@ class TestBrick17ReelsInspector(unittest.TestCase):
         self.assertTrue(elena["videos"][0]["video_url"].startswith("/api/v1/reels/peer-video?"))
         self.assertTrue(elena["videos"][0]["thumb_url"].startswith("/api/v1/reels/peer-thumb?"))
 
-    def test_04_reels_frontend_assets_exist_and_zero_xss_sinks(self):
+    def test_04_collect_local_reels_bundle_uses_real_node_identity(self):
+        with (
+            mock.patch.object(block13_profiles.block8_insights, "collect_block8_status", return_value={"top_reels": [], "per_account": []}),
+            mock.patch.object(block13_profiles.block5_links, "collect_block5_status", return_value={"slug_clicks": {}}),
+            mock.patch.object(block13_profiles, "_load_published_rows", return_value=[]),
+            mock.patch.object(block13_profiles.block7_publisher, "load_schedule", return_value=[]),
+            mock.patch.object(block13_profiles, "_scan_playable_media_index", return_value=[]),
+            mock.patch.object(block13_profiles, "engagement_ledger", None),
+        ):
+            local = block13_profiles.collect_local_reels_bundle()
+        self.assertTrue(local["ok"])
+        self.assertTrue(bool(local["node_id"]))
+        self.assertTrue(bool(local["node_label"]))
+        self.assertGreaterEqual(len(local["accounts"]), 1)
+
+    def test_05_reels_frontend_assets_exist_and_zero_xss_sinks(self):
         rdir = NODE_CTRL / "static" / "reels"
         for fn in ("index.html", "reels.css", "reels.js"):
             self.assertTrue((rdir / fn).is_file(), f"Missing {fn}")
