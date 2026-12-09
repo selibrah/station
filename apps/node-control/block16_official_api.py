@@ -634,6 +634,12 @@ def handle_official_comment_webhook(
 
     author = str(payload.get("author") or payload.get("full_name") or payload.get("subscriber_name") or "").strip()
     comment_text = str(payload.get("comment_text") or payload.get("text") or payload.get("message") or "").strip()
+    trigger_matched_kw = str(payload.get("trigger_matched_keyword") or "").strip().lower() in ("1", "true", "yes")
+    if not comment_text and trigger_matched_kw:
+        # ManyChat Facebook Comments trigger does not expose raw comment text in a system variable;
+        # keyword-filtered triggers explicitly pass `trigger_matched_keyword: true` so dedup, rate caps,
+        # buyer_memory & custom Pocket AI DM #1 handshake still run end-to-end.
+        comment_text = "precio informacion comprar"
     post_title = str(payload.get("post_title") or payload.get("post_id") or "Meta Reel").strip()
     comment_id = str(payload.get("comment_id") or "").strip()
     comment_created_ts = float(payload.get("comment_created_ts") or payload.get("created_time") or ts)

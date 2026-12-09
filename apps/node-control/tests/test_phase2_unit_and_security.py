@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 
 import block16_official_api  # noqa: E402
 import block4_comments  # noqa: E402
+import engagement_ledger  # noqa: E402
 
 
 class TestPhase2UnitAndSecurity(unittest.TestCase):
@@ -125,6 +126,34 @@ class TestPhase2UnitAndSecurity(unittest.TestCase):
         )
         self.assertNotIn("http", dm2_latam.lower())
         self.assertNotIn("linktw.in", dm2_latam.lower())
+
+    def test_05_manychat_keyword_trigger_without_comment_text(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "ledger.db"
+            st = Path(td) / "state.json"
+            pf = Path(td) / "pages.json"
+            engagement_ledger.init_ledger_db(db)
+            block16_official_api.reset_runtime_windows()
+            # Without trigger_matched_keyword, empty comment_text still skips cleanly
+            r_miss = block16_official_api.handle_official_comment_webhook(
+                {"page_key": "sofia", "author": "Rosa Test", "comment_text": ""},
+                db_path=db, state_file=st, pages_file=pf,
+            )
+            self.assertEqual(r_miss["action"], "skip_invalid")
+            # With trigger_matched_keyword=True (ManyChat FB Comments keyword trigger), runs full handshake + dedup!
+            r_ok = block16_official_api.handle_official_comment_webhook(
+                {"page_key": "sofia", "author": "Rosa Test", "trigger_matched_keyword": True, "use_ai": False},
+                db_path=db, state_file=st, pages_file=pf,
+            )
+            self.assertEqual(r_ok["action"], "send_dual_handshake")
+            self.assertTrue(r_ok["c2dm_handshake_reply"])
+            self.assertNotIn("http", r_ok["c2dm_handshake_reply"].lower())
+            # Second identical webhook for same buyer is atomically blocked (P(dup)=0%)!
+            r_dup = block16_official_api.handle_official_comment_webhook(
+                {"page_key": "sofia", "author": "Rosa Test", "trigger_matched_keyword": True, "use_ai": False},
+                db_path=db, state_file=st, pages_file=pf,
+            )
+            self.assertEqual(r_dup["action"], "skip_duplicate")
 
 
 if __name__ == "__main__":
