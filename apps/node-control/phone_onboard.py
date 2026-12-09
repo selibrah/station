@@ -82,11 +82,11 @@ export DEBIAN_FRONTEND=noninteractive
 echo "============================================"
 echo "  Station v2 · Cable-Free Phone Bootstrap"
 echo "============================================"
-echo "[1/4] Upgrading base libs (fixes libc++/ffmpeg) & installing openssh + python..."
-pkg update -y || true
-yes "" | pkg upgrade -y -o Dpkg::Options::="--force-confold" || true
-pkg install -y openssh python curl termux-tools || true
-pkg install -y ffmpeg || dpkg --configure -a || true
+echo "[1/4] Upgrading base libs (fixes libc++/openssl/ffmpeg) & installing openssh + python..."
+apt update -y || true
+yes "" | apt full-upgrade -y -o Dpkg::Options::="--force-confold" || true
+apt install -y openssh python curl termux-tools || true
+apt install -y ffmpeg || dpkg --configure -a || true
 
 echo "[2/4] Requesting storage permission (tap Allow if prompted)..."
 termux-setup-storage || true
@@ -123,7 +123,7 @@ def render_onboard_html(public_base: str, token: str) -> str:
     tok_esc = html.escape(token, quote=True)
     apk_ready = resolve_onboard_apk() is not None
     apk_href = f"{base}/onboard/phone-station-v13.apk?t={tok_esc}"
-    boot_cmd = f'curl -fsSL "{base}/onboard/bootstrap.sh?t={token}" | bash'
+    boot_cmd = f'apt update -y && yes "" | apt full-upgrade -y -o Dpkg::Options::="--force-confold" && curl -fsSL "{base}/onboard/bootstrap.sh?t={token}" | bash'
     boot_cmd_esc = html.escape(boot_cmd, quote=True)
     apk_btn_label = "3. Download Phone Station v2 (v13) APK" if apk_ready else "3. Phone Station APK (not staged yet)"
     apk_btn_extra = "" if apk_ready else ' style="opacity:0.5;pointer-events:none"'
@@ -249,7 +249,7 @@ def render_onboard_html(public_base: str, token: str) -> str:
 
     <div class="card">
       <h2>Step 2 · Phone Station v2 (v13 Pipe-Shield)</h2>
-      <p>Direct download from your main phone. Tap Install (allow unknown apps if asked), then turn ON <strong>Settings → Accessibility → Installed services → Phone Station v2 Engine</strong>.</p>
+      <p>Direct download from your fleet. If <strong>Google Play Protect</strong> blocks install: open <em>Play Store → Profile → Play Protect → ⚙️ → turn OFF "Scan apps with Play Protect"</em>, then tap Install. After install, enable <strong>Settings → Accessibility → Installed services → Phone Station v2 Engine</strong>.</p>
       <a class="btn btn-primary" href="{apk_href}"{apk_btn_extra}>{apk_btn_label}</a>
     </div>
 
