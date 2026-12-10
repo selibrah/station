@@ -1481,3 +1481,81 @@ def fetch_peer_media_bytes(endpoint: str, media_path: str, *, timeout: float = 1
             return resp.read(8 * 1024 * 1024), ctype
     except Exception:
         return None
+
+
+def detect_account_sandbox(
+    page_key: str,
+    reels: list[dict[str, Any]],
+    *,
+    min_streak: int = 3,
+    max_sandbox_views: int = 5,
+    min_hold_3s_pct: float = 12.0,
+    auto_freeze: bool = False,
+    pages_file: Path | None = None,
+) -> dict[str, Any]:
+    """Detect Meta distribution sandbox / shadowban stalls (e.g., Marisol 0/0/0v or <12% 3s hold).
+
+    Flags `sandboxed=True` when the most recent `min_streak` (>=3) published Reels either:
+      1. ALL have `views <= max_sandbox_views` (default <= 5 views), OR
+      2. Have average `hold_3s_pct < min_hold_3s_pct` (default < 12.0%) AND max views < 50.
+    When `auto_freeze=True`, pauses `publish` for `page_key` via `pages_registry` to protect trust score.
+    """
+    pk = str(page_key or "").strip().lower()
+    clean = [r for r in (reels or []) if isinstance(r, dict)]
+    if len(clean) < min_streak:
+        return {
+            "page_key": pk,
+            "sandboxed": False,
+            "reel_count": len(clean),
+            "low_view_streak": 0,
+            "avg_hold_3s_pct": None,
+            "auto_frozen": False,
+            "reason": "insufficient_reels",
+        }
+
+    window = clean[:min_streak]
+    views = [int(r.get("views") or r.get("plays") or 0) for r in window]
+    holds = [float(r["hold_3s_pct"]) for r in window if r.get("hold_3s_pct") is not None]
+    avg_hold = round(sum(holds) / len(holds), 1) if holds else None
+
+    low_view_streak = 0
+    for v in views:
+        if v <= max_sandbox_views:
+            low_view_streak += 1
+        else:
+            break
+
+    hit_zero_streak = low_view_streak >= min_streak
+    hit_low_hold = (avg_hold is not None) and (avg_hold < float(min_hold_3s_pct)) and (max(views) < 50)
+    sandboxed = bool(hit_zero_streak or hit_low_hold)
+    reasons: list[str] = []
+    if hit_zero_streak:
+        reasons.append(f"{low_view_streak} consecutive Reels with <= {max_sandbox_views} views ({views})")
+    if hit_low_hold:
+        reasons.append(f"avg 3s hold {avg_hold}% < {min_hold_3s_pct}% across last {min_streak} Reels")
+
+    auto_frozen = False
+    if sandboxed and auto_freeze and pk:
+        try:
+            res_pause = pages_registry.set_page_block_pause(
+                pk,
+                "publish",
+                True,
+                pages_file=pages_file,
+                reason="; ".join(reasons) or "sandbox_detected",
+                actor="sandbox_detector",
+            )
+            auto_frozen = bool(res_pause.get("ok"))
+        except Exception:
+            auto_frozen = False
+
+    return {
+        "page_key": pk,
+        "sandboxed": sandboxed,
+        "reel_count": len(clean),
+        "recent_views": views,
+        "low_view_streak": low_view_streak,
+        "avg_hold_3s_pct": avg_hold,
+        "auto_frozen": auto_frozen,
+        "reason": "; ".join(reasons) if reasons else "healthy",
+    }

@@ -232,8 +232,13 @@ def get_publish_rates(
         last_pub_ts = float(last_pub_row[0] or 0.0) if last_pub_row else 0.0
         grouped = conn.execute(
             "SELECT asset_id, page_name, COUNT(*) FROM published_reels "
-            "WHERE mode='publish_now' AND ts>=? GROUP BY asset_id, page_name",
+            "WHERE mode IN ('publish_now', 'publish_attempt') AND ts>=? GROUP BY asset_id, page_name",
             (now - 86400,),
+        ).fetchall()
+        last_by_group = conn.execute(
+            "SELECT asset_id, page_name, COALESCE(MAX(ts), 0.0) FROM published_reels "
+            "WHERE mode IN ('publish_now', 'publish_attempt') AND ts<=? GROUP BY asset_id, page_name",
+            (now,),
         ).fetchall()
         rows = conn.execute(
             "SELECT ts, filename, caption, mode, ai_label_set FROM published_reels ORDER BY ts DESC LIMIT 15"
@@ -252,7 +257,20 @@ def get_publish_rates(
         if n:
             by_name_cnt[n] = by_name_cnt.get(n, 0) + c
 
+    by_asset_last_ts: dict[str, float] = {}
+    by_name_last_ts: dict[str, float] = {}
+    for aid_row, pname_row, lts in last_by_group:
+        a = str(aid_row or "").strip()
+        n = str(pname_row or "").strip().lower()
+        t_val = float(lts or 0.0)
+        if a and t_val > by_asset_last_ts.get(a, 0.0):
+            by_asset_last_ts[a] = t_val
+        if n and t_val > by_name_last_ts.get(n, 0.0):
+            by_name_last_ts[n] = t_val
+
     sim_limits = pages_registry.get_fleet_sim_limits(pages_file=pages_file)
+    min_page_gap = int(sim_limits.get("min_page_publish_gap_sec") or 14400)
+    min_fleet_stagger = int(sim_limits.get("min_reel_stagger_sec") or 1800)
     active_pages = pages_registry.get_active_pages(pages_file=pages_file)
     by_page: dict[str, dict[str, Any]] = {}
     for pg in active_pages:
@@ -260,16 +278,29 @@ def get_publish_rates(
         aid_item = str(pg.get("asset_id") or "").strip()
         pname_item = str(pg.get("page_name") or pk_item).strip()
         pg_lim = pages_registry.get_effective_page_limits(
-            pk_item, views_total=_page_views_total(pk_item), pages_file=pages_file
+            pk_item, views_total=_page_views_total(pk_item), now_ts=now, pages_file=pages_file
         )
         pg_day = by_asset_cnt.get(aid_item, 0) if aid_item else by_name_cnt.get(pname_item.lower(), 0)
         if pg_day == 0 and pname_item:
             pg_day = by_name_cnt.get(pname_item.lower(), 0)
+        pg_last_ts = max(
+            by_asset_last_ts.get(aid_item, 0.0) if aid_item else 0.0,
+            by_name_last_ts.get(pname_item.lower(), 0.0) if pname_item else 0.0,
+            by_name_last_ts.get(pk_item, 0.0),
+        )
+        pg_cooldown_rem = (
+            max(0.0, float(min_page_gap) - (now - pg_last_ts))
+            if (min_page_gap > 0 and pg_last_ts > 0.0 and now >= pg_last_ts)
+            else 0.0
+        )
         pg_cap = int(pg_lim.get("daily_reel_cap") or 2)
         by_page[pk_item] = {
             "day_count": pg_day,
             "max_day": pg_cap,
             "allowed": pg_day < pg_cap,
+            "last_publish_ts": pg_last_ts,
+            "cooldown_remaining_sec": round(pg_cooldown_rem, 1),
+            "cooldown_ok": pg_cooldown_rem <= 0.0,
             "ramp_label": str(pg_lim.get("ramp_label") or "Mature"),
             "ramp_stage": str(pg_lim.get("ramp_stage") or "steady"),
             "asset_id": aid_item,
@@ -294,7 +325,7 @@ def get_publish_rates(
         allowed = fleet_allowed and bool(by_page[req_pk]["allowed"])
     elif req_pk:
         pg_lim = pages_registry.get_effective_page_limits(
-            req_pk, views_total=_page_views_total(req_pk), pages_file=pages_file
+            req_pk, views_total=_page_views_total(req_pk), now_ts=now, pages_file=pages_file
         )
         pg_name_low = str(pg_lim.get("page_name") or "").strip().lower()
         pg_day = by_name_cnt.get(pg_name_low, 0)
@@ -311,13 +342,38 @@ def get_publish_rates(
         pg_day = by_asset_cnt.get(req_aid, 0)
         allowed = fleet_allowed and (pg_day < int(pg_lim.get("daily_reel_cap") or 2))
 
+    req_page_last_ts = 0.0
+    if req_pk and req_pk in by_page:
+        req_page_last_ts = float(by_page[req_pk].get("last_publish_ts") or 0.0)
+    elif req_aid:
+        req_page_last_ts = float(by_asset_last_ts.get(req_aid, 0.0))
+    elif req_pk:
+        req_page_last_ts = float(by_name_last_ts.get(req_pk, 0.0))
+
+    page_cooldown_rem = (
+        max(0.0, float(min_page_gap) - (now - req_page_last_ts))
+        if (min_page_gap > 0 and req_page_last_ts > 0.0 and now >= req_page_last_ts)
+        else 0.0
+    )
+    fleet_stagger_rem = (
+        max(0.0, float(min_fleet_stagger) - (now - last_pub_ts))
+        if (min_fleet_stagger > 0 and last_pub_ts > 0.0 and now >= last_pub_ts)
+        else 0.0
+    )
+
     return {
         "day_count": day_cnt,
         "max_day": cap,
         "fleet_max_day": fleet_max_day,
         "total_published": total_cnt,
         "last_publish_ts": last_pub_ts,
-        "min_reel_stagger_sec": int(sim_limits.get("min_reel_stagger_sec") or 0),
+        "page_last_publish_ts": req_page_last_ts,
+        "min_reel_stagger_sec": min_fleet_stagger,
+        "min_page_publish_gap_sec": min_page_gap,
+        "page_cooldown_remaining_sec": round(page_cooldown_rem, 1),
+        "page_cooldown_ok": page_cooldown_rem <= 0.0,
+        "fleet_stagger_remaining_sec": round(fleet_stagger_rem, 1),
+        "fleet_stagger_ok": fleet_stagger_rem <= 0.0,
         "allowed": allowed,
         "by_page": by_page,
         "recent_publishes": [
@@ -380,13 +436,46 @@ def save_config(updates: dict[str, Any], cfg_file: Path | None = None) -> dict[s
 
 
 _COMMERCIAL_MENTION_RE = re.compile(
-    r"\b(rootation|berberin\w*|gomit\w*|gumm\w*|enlace|link|bio|precio|amazon|suplement\w*|supplement\w*|descuento|promo|shop|compra\w*)\b",
+    r"\b(rootation|berberin\w*|gomit\w*|gumm\w*|enlace|link|bio|precio|amazon|suplement\w*|supplement\w*|descuento|promo|shop|c[oó]mpra(?:r\w*|l[oa]s?))\b",
     re.I,
 )
 
 
+_UNANCHORED_STORE_RE = re.compile(r"\b(costco|walmart|s[uú]per|supermercado)\b", re.I)
+_US_GEO_ANCHOR_RE = re.compile(
+    r"(🇺🇸|\bee\.?\s*uu\.?\b|\bestados\s+unidos\b|\busa\b|\busd\b|d[oó]lares|\bamazon\s+ee|\blatin[oa]senusa\b|\bhispanosenusa\b|\bamazonusa\b|\bbienestarusa\b|\bwalgreens\b|\bcvs\b|\btarget\b|\bh-e-b\b|\btexas\b|\bmiami\b|\bhouston\b|\bcalifornia\b|\bflorida\b|\bdallas\b|\borlando\b)",
+    re.I,
+)
+_US_GEO_HASHTAG_RE = re.compile(
+    r"#(?:latin[oa]senusa|hispanosenusa|amazonusa|bienestarusa|texas|miami|houston|florida|dallas|orlando)\b",
+    re.I,
+)
+
+
+def ensure_us_geo_caption(caption: str, *, require_ad_disclosure: bool = True) -> str:
+    """Ensure commercial Spanish Reel captions carry explicit US geo-signals (🇺🇸 + US-Hispanic hashtags)."""
+    clean = (caption or "").strip()
+    if not clean:
+        return clean
+    if require_ad_disclosure and "#ad" not in clean.lower():
+        clean = f"{clean} #ad".strip()
+    if not require_ad_disclosure:
+        return clean
+    has_flag = "🇺🇸" in clean
+    has_geo_tag = bool(_US_GEO_HASHTAG_RE.search(clean))
+    if not has_flag:
+        if "#ad" in clean.lower():
+            clean = re.sub(r"(?i)(#ad\b)", "🇺🇸 \\1", clean, count=1)
+        else:
+            clean = f"{clean} 🇺🇸"
+    if not has_geo_tag:
+        # Replace generic pan-LATAM tags if room is tight, otherwise append US geo-tags
+        clean = f"{clean} #LatinosEnUSA #AmazonUSA".strip()
+    return clean
+
+
 def lint_reel_caption(caption: str, *, require_ad_disclosure: bool = True) -> tuple[bool, list[str], list[str]]:
-    """Enforce 150% Bio reach + FTC #ad (on commercial Reels) + zero medical claims on Facebook Reel captions."""
+    """Enforce 150% Bio reach + FTC #ad (on commercial Reels) + zero medical claims + US geo-anchor checks."""
     clean = (caption or "").strip()
     errors: list[str] = []
     warnings: list[str] = []
@@ -402,6 +491,8 @@ def lint_reel_caption(caption: str, *, require_ad_disclosure: bool = True) -> tu
     med = block6_factory.FORBIDDEN_MEDICAL_RE.findall(clean)
     if med:
         errors.append(f"Blocked medical claim word(s): {', '.join(sorted(set(m.lower() for m in med)))}")
+    if require_ad_disclosure and _UNANCHORED_STORE_RE.search(clean) and not _US_GEO_ANCHOR_RE.search(clean):
+        warnings.append("Store mention (Costco/Walmart) lacks explicit US anchor (EE. UU. / 🇺🇸 / USD) — risk of Mexico spillover")
 
     return len(errors) == 0, errors, warnings
 
@@ -498,6 +589,11 @@ def preflight_reel_for_publish(
     rates = get_publish_rates(db_path, page_key=pk, pages_file=pages_file, now_ts=now_ts)
     if not rates["allowed"]:
         warnings.append(f"Daily publish cap reached ({rates['day_count']}/{rates['max_day']} today)")
+    if not rates.get("page_cooldown_ok", True):
+        rem_min = int(round(float(rates.get("page_cooldown_remaining_sec") or 0.0) / 60.0))
+        warnings.append(
+            f"Per-page 4h publish cooldown active for '{pk}' ({rem_min} min remaining; min_gap={rates.get('min_page_publish_gap_sec', 14400)}s)"
+        )
 
     return {
         "ok": len(errors) == 0,
@@ -510,24 +606,39 @@ def preflight_reel_for_publish(
         "lufs": measured_lufs,
         "rates_allowed": rates["allowed"],
         "rates_max_day": rates["max_day"],
+        "page_cooldown_ok": bool(rates.get("page_cooldown_ok", True)),
+        "page_cooldown_remaining_sec": float(rates.get("page_cooldown_remaining_sec") or 0.0),
+        "min_page_publish_gap_sec": int(rates.get("min_page_publish_gap_sec") or 14400),
     }
 
 
 _FALLBACK_REEL_CAPTIONS: dict[str, tuple[str, ...]] = {
     "sofia": (
-        "Dos gomitas sin azúcar de berberina con canela de Ceilán junto con tu cena. Así mantengo mi rutina diaria fácil en EE. UU. Encuéntralas en Amazon tocando el enlace azul en mi bio. #ad #bienestar #rutinadiaria",
-        "¿Buscas un hábito sencillo después de cenar? Dos gomitas sin azúcar de berberina y canela cada noche hacen la diferencia en tu día a día. Toca el enlace azul en mi perfil para verlas en Amazon EE. UU. #ad #vidasana #habitos",
-        "Cero complicaciones: solo 2 gomitas sin azúcar con berberina y canela de Ceilán en tu cena. Calidad disponible en Amazon EE. UU. Mira todos los detalles en el enlace azul de mi bio. #ad #bienestar #saludable",
+        "2 gomitas sin azúcar de berberina con canela de Ceilán en mi cena aquí en EE. UU. 🍓🇺🇸 Disponibles solo en Amazon EE. UU. (en dólares) — toca el enlace azul en mi bio. #ad #LatinosEnUSA #AmazonUSA #BienestarUSA",
+        "¿Buscas un hábito sencillo después de cenar en Estados Unidos? 🇺🇸 2 gomitas sin azúcar de berberina y canela cada noche — toca el enlace azul en mi perfil para verlas en Amazon EE. UU. #ad #HispanosEnUSA #AmazonUSA",
+        "Cero complicaciones y 0g de azúcar: 2 gomitas con berberina y canela de Ceilán en tu cena 🇺🇸 Solo envíos por Amazon EE. UU. Mira los detalles en el enlace azul de mi bio. #ad #LatinosEnUSA #BienestarUSA",
     ),
     "carlos": (
-        "Sin cuentos largos: 2 gomitas sin azúcar de berberina y canela de Ceilán con la cena y listo. Práctico, sin pastillas gigantes y directo por Amazon EE. UU. Toca el enlace azul en mi bio para verlas. #ad #rutinareal #bienestar",
-        "Mi rutina de cada noche en casa: dos gomitas sin azúcar con berberina y canela después de cenar. Disponibles en Amazon EE. UU. Revisa la etiqueta completa en el enlace azul de mi perfil. #ad #habitos #estilodevida",
-        "Para quienes prefieren lo práctico y sin azúcar añadida: 2 gomitas de berberina con canela de Ceilán en tu cena. Consíguelas en Amazon EE. UU. tocando el enlace azul en mi bio. #ad #rutinadiaria #bienestar",
+        "Sin cuentos largos, compa: en vez de gastar $100 USD en farmacias de EE. UU., 2 gomitas sin azúcar de berberina y canela con la cena 🇺🇸 Solo en Amazon EE. UU. — toca el enlace azul en mi bio. #ad #LatinosEnUSA #AmazonUSA",
+        "Mi rutina cada noche aquí en USA: 2 gomitas sin azúcar con berberina y canela de Ceilán después de cenar 🇺🇸 Disponibles solo en Amazon EE. UU. (en dólares) — enlace azul en mi perfil. #ad #HispanosEnUSA #AmazonUSA",
+        "Práctico, sin pastillas gigantes y 0g de azúcar: 2 gomitas de berberina con canela de Ceilán en tu cena 🇺🇸 Pídelas en Amazon EE. UU. tocando el enlace azul en mi bio. #ad #LatinosEnUSA #BienestarUSA",
     ),
     "lupita": (
-        "¡Ojo con esto! Nada de cápsulas enormes ni azúcar extra: solo 2 gomitas de berberina con canela de Ceilán con tu cena. Búscalas en Amazon EE. UU. tocando el enlace azul en mi bio. #ad #rutina #bienestar",
-        "Te lo digo sin filtro: lo constante es lo que cuenta. Dos gomitas sin azúcar de berberina y canela cada noche con tu cena. Están en Amazon EE. UU., entra al enlace azul en mi perfil. #ad #vidasana #consejos",
-        "Sin tanto rodeo: 2 gomitas sin azúcar de berberina con canela de Ceilán junto a tu cena y a seguir con fuerza. Encuéntralas en Amazon EE. UU. en el enlace azul de mi bio. #ad #habitos #bienestar",
+        "¡Ojo mija! Nada de gastar cien dólares en frascos enormes en Walgreens o CVS: 2 gomitas sin azúcar de berberina y canela con tu cena 🇺🇸 Solo en Amazon EE. UU. — enlace azul en mi bio. #ad #LatinosEnUSA #AmazonUSA",
+        "Te lo digo sin filtro: lo constante es lo que cuenta aquí en EE. UU. 🇺🇸 2 gomitas sin azúcar de berberina y canela cada noche — están en Amazon EE. UU., entra al enlace azul en mi perfil. #ad #HispanosEnUSA #BienestarUSA",
+        "Sin tanto rodeo y 0g de azúcar: 2 gomitas de berberina con canela de Ceilán junto a tu cena 🇺🇸 Encuéntralas solo en Amazon EE. UU. tocando el enlace azul en mi bio. #ad #LatinosEnUSA #AmazonUSA",
+    ),
+    "elena": (
+        "Después de un turno largo aquí en EE. UU., necesito algo práctico: 2 gomitas sin azúcar de berberina y canela con mi cena 🇺🇸 Solo en Amazon EE. UU. — enlace azul en mi bio. #ad #LatinosEnUSA #AmazonUSA",
+        "Cero cápsulas amargas en mi bolso de turno: 2 gomitas sin azúcar con berberina y canela de Ceilán cada noche 🇺🇸 Disponibles en Amazon EE. UU. (en dólares) — enlace azul en mi perfil. #ad #HispanosEnUSA #BienestarUSA",
+    ),
+    "hector": (
+        "En la ruta por EE. UU. no cargo cuatro botes caros en dólares: solo 2 gomitas sin azúcar de berberina y canela con la cena 🇺🇸 Solo en Amazon EE. UU. — enlace azul en mi bio. #ad #LatinosEnUSA #AmazonUSA",
+        "Práctico para la cabina y 0g de azúcar: 2 gomitas de berberina con canela de Ceilán cada noche 🇺🇸 Encuéntralas en Amazon EE. UU. tocando el enlace azul en mi perfil. #ad #HispanosEnUSA #BienestarUSA",
+    ),
+    "marisol": (
+        "Entre el salón y la casa aquí en EE. UU., me quedo con lo práctico: 2 gomitas sin azúcar de berberina y canela en mi cena 🇺🇸 Solo en Amazon EE. UU. — enlace azul en mi bio. #ad #LatinosEnUSA #AmazonUSA",
+        "Sin gastar de más en dólares en Target o Walgreens: 60 gomitas sin azúcar con canela de Ceilán para todo el mes 🇺🇸 Solo en Amazon EE. UU. — enlace azul en mi perfil. #ad #HispanosEnUSA #BienestarUSA",
     ),
 }
 
@@ -572,9 +683,10 @@ def draft_reel_caption_ai(filename: str, angle: str = "", page_key: str = "") ->
         "STRICT RULES:\n"
         "1. NEVER include ANY URL, link, or domain (ZERO links in Facebook Reel captions!).\n"
         "2. NEVER use medical words (medicina, medicamento, cura, diabetes, insulina, presión).\n"
-        "3. Mention the daily sugar-free berberine + Ceylon cinnamon gummies routine (2 with dinner, Amazon EE. UU.) and invite viewers to tap the blue link in your bio/profile ('toca el enlace azul en mi bio / perfil') — NEVER ask viewers to comment 'PRECIO' or DM.\n"
-        "4. MUST end with `#ad` and 2-3 clean Spanish wellness hashtags.\n"
-        "5. Output ONLY the exact caption text (no quotes, no intro)."
+        "3. Anchor explicitly for US Hispanics ONLY: include 🇺🇸, 'solo en Amazon EE. UU.', and US-only cues ('en dólares', 'aquí en EE. UU.', Walgreens/CVS/Target — NEVER mention Costco/Walmart without 'de EE. UU.' / 'en dólares').\n"
+        "4. Mention the daily sugar-free berberine + Ceylon cinnamon gummies routine (2 with dinner, Amazon EE. UU.) and invite viewers to tap the blue link in your bio/profile ('toca el enlace azul en mi bio / perfil') — NEVER ask viewers to comment 'PRECIO' or DM.\n"
+        "5. MUST end with `#ad` and 2-3 US-Hispanic geo hashtags (`#LatinosEnUSA`, `#HispanosEnUSA`, `#AmazonUSA`, `#BienestarUSA`).\n"
+        "6. Output ONLY the exact caption text (no quotes, no intro)."
     )
     ok, code, ms, data = _http_json("POST", f"{POCKET_AI_URL}/generate", {"prompt": prompt, "max_tokens": 160}, timeout=45.0)
     if (not ok or not isinstance(data, dict) or not data.get("ok")) and not _is_pocket_ai_hard_code(code, data):
@@ -584,8 +696,7 @@ def draft_reel_caption_ai(filename: str, angle: str = "", page_key: str = "") ->
     fallback_reason = ""
     if ok and isinstance(data, dict) and data.get("ok"):
         text = block2_ai.sanitize_plain_text(str(data.get("text") or ""))
-        if "#ad" not in text.lower():
-            text = (text + " #ad").strip()
+        text = ensure_us_geo_caption(text, require_ad_disclosure=True)
         lint_ok, errs, warns = lint_reel_caption(text)
         if lint_ok:
             return {
@@ -1572,6 +1683,31 @@ def _poll_reels_create_redirect(
         time.sleep(poll_interval_sec)
 
 
+def record_publish_write_ahead(
+    *,
+    filename: str,
+    caption: str,
+    asset_id: str,
+    page_name: str,
+    file_sha256: str = "",
+    db_path: Path | None = None,
+    now_ts: float | None = None,
+) -> int:
+    """Write-ahead ledger record BEFORE tapping Share so ambiguous/crashed submits still count toward spacing & caps."""
+    conn = init_publish_db(db_path)
+    try:
+        ts = time.time() if now_ts is None else float(now_ts)
+        cur = conn.execute(
+            "INSERT INTO published_reels(ts, filename, caption, mode, ai_label_set, asset_id, page_name, file_sha256) "
+            "VALUES (?, ?, ?, 'publish_attempt', 0, ?, ?, ?)",
+            (ts, str(filename), str(caption), str(asset_id), str(page_name), str(file_sha256)),
+        )
+        conn.commit()
+        return int(cur.lastrowid or 0)
+    finally:
+        conn.close()
+
+
 def start_publish_job(
     *,
     filename: str,
@@ -1579,9 +1715,11 @@ def start_publish_job(
     mode: str = "draft_only",
     page_key: str = "",
     allow_duplicate: bool = False,
+    allow_burst_override: bool = False,
     db_path: Path | None = None,
     sched_file: Path | None = None,
     pages_file: Path | None = None,
+    now_ts: float | None = None,
     on_event: Any = None,
 ) -> dict[str, Any]:
     """Launch background Brave Reels job (`draft_only` or `publish_now`) under shared _BRAVE_LOCK."""
@@ -1610,6 +1748,7 @@ def start_publish_job(
         sched_file=sched_file,
         check_schedule_dup=False,
         pages_file=pages_file,
+        now_ts=now_ts,
     )
     if not pre["ok"]:
         return {
@@ -1622,6 +1761,16 @@ def start_publish_job(
         return {
             "ok": False,
             "error": f"Daily publish cap reached ({pre.get('rates_max_day', MAX_REELS_PER_DAY)}/day)",
+            "error_stage": "pre_publish",
+        }
+    if mode == "publish_now" and not allow_burst_override and not pre.get("page_cooldown_ok", True):
+        rem_sec = float(pre.get("page_cooldown_remaining_sec") or 0.0)
+        rem_min = int(round(rem_sec / 60.0))
+        return {
+            "ok": False,
+            "burst_blocked": True,
+            "cooldown_remaining_sec": rem_sec,
+            "error": f"Anti-ban 4h per-page publish cooldown active for '{pk}' ({rem_min} min remaining)",
             "error_stage": "pre_publish",
         }
 
@@ -2218,6 +2367,8 @@ def run_due_scheduled_reels(
                 now_ts=now,
             )
             if not rates["allowed"]:
+                continue
+            if not rates.get("page_cooldown_ok", True):
                 continue
             min_gap = int(rates.get("min_reel_stagger_sec") or 0)
             last_pub_ts = float(rates.get("last_publish_ts") or 0.0)

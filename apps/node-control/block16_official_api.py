@@ -142,19 +142,19 @@ _HANDSHAKE_DM1_TEMPLATES: list[str] = [
 ]
 
 _HANDSHAKE_DM2_LINK_TEMPLATES: list[str] = [
-    "{hi}, ¡claro que sí! Aquí tienes el enlace directo en Amazon EE. UU. para las Rootation Berberine Gummies (60 gomitas sin azúcar): {link}",
-    "{hi}, con mucho gusto. Este es el enlace directo de Amazon EE. UU. (Rootation Berberine Gummies, 60 gomitas sin azúcar): {link}",
-    "{hi}, aquí lo tienes directo para pedir en Amazon EE. UU. (Rootation Berberine Gummies, 1 mes / 60 gomitas): {link}",
+    "{hi}, aquí tienes el enlace oficial en Amazon EE. UU. (0g azúcar + canela de Ceilán, 60 gomitas; nota: abre en inglés, toca Add to Cart): {link}",
+    "{hi}, con gusto. Enlace directo de Amazon EE. UU. (Rootation Berberine Gummies, 0g azúcar + canela de Ceilán; la página sale en inglés, envío Prime): {link}",
+    "{hi}, aquí lo tienes para Amazon EE. UU. (60 gomitas 0g azúcar con canela de Ceilán; sale en inglés, solo toca Add to Cart): {link}",
 ]
 
 # Compliant 0-URL, 0-DM-bait, <=160-char Pinned FAQ comments per persona (zero API action conversion!)
 _PINNED_FAQ_TEMPLATES: dict[str, str] = {
-    "sofia": "Info rápida: Rootation Berberine Gummies (60 gomitas sin azúcar con canela, 1 mes, ~$32-$40), disponibles solo en Amazon EE. UU. ¡Aquí respondo dudas!",
-    "carlos": "Dato rápido: son Rootation Berberine Gummies (60 gomitas sin azúcar, 1 mes, ~$32-$40), venta exclusiva en Amazon EE. UU. Cualquier duda aquí andamos.",
-    "lupita": "Para quienes preguntan: se llaman Rootation Berberine Gummies (60 gomitas sin azúcar, ~$32-$40), solo en Amazon EE. UU. Con gusto respondo sus dudas.",
-    "elena": "Info rápida: Rootation Berberine Gummies (60 gomitas sin azúcar con canela, ~$32-$40, 1 mes), disponibles solo en Amazon EE. UU. ¡Aquí respondo dudas!",
-    "hector": "Dato claro: Rootation Berberine Gummies (60 gomitas sin azúcar, 1 mes, ~$32-$40), solo en Amazon EE. UU. Cualquier pregunta la respondo por aquí.",
-    "marisol": "Info rápida: Rootation Berberine Gummies (60 gomitas sin azúcar, 1 mes, ~$32-$40), disponibles solo en Amazon EE. UU. ¡Con gusto te ayudo aquí!",
+    "sofia": "Info: Rootation Berberine Gummies (60 gomitas, 0g azúcar + canela de Ceilán, ~$32-$40), solo Amazon EE. UU. (sale en inglés). ¡Respondo dudas!",
+    "carlos": "Dato: Rootation Berberine Gummies (60 gomitas, 0g azúcar + canela de Ceilán, ~$32-$40), solo Amazon EE. UU. (ficha en inglés). Aquí respondo.",
+    "lupita": "Dato rápido: Rootation Berberine Gummies (60 gomitas, 0g azúcar + canela de Ceilán, ~$32-$40), solo Amazon EE. UU. (sale en inglés). ¡Pregunten!",
+    "elena": "Info: Rootation Berberine Gummies (60 gomitas, 0g azúcar + canela de Ceilán, ~$32-$40), solo Amazon EE. UU. (sale en inglés). ¡Respondo dudas!",
+    "hector": "Dato claro: Rootation Berberine Gummies (60 gomitas, 0g azúcar + canela de Ceilán, ~$32-$40), solo Amazon EE. UU. (ficha en inglés). ¡Pregunten!",
+    "marisol": "Info: Rootation Berberine Gummies (60 gomitas, 0g azúcar + canela de Ceilán, ~$32-$40), solo Amazon EE. UU. (sale en inglés). ¡Aquí ayudo!",
 }
 
 

@@ -15,11 +15,11 @@
       if (base === '/') base = '';
       var css = document.createElement('link');
       css.rel = 'stylesheet';
-      css.href = base + '/static/reels/reels.css?v=1';
+      css.href = base + '/static/reels/reels.css?v=2';
       document.head.appendChild(css);
       var js = document.createElement('script');
       js.defer = true;
-      js.src = base + '/static/reels/reels.js?v=1';
+      js.src = base + '/static/reels/reels.js?v=2';
       document.head.appendChild(js);
     })();
   </script>
@@ -58,29 +58,98 @@
       <div id="nodesBar" class="nodes-bar"></div>
       <section id="summaryGrid" class="summary-grid" aria-label="Account summary"></section>
 
-      <section class="controls-bar" aria-label="Filter and sort videos">
-        <input id="searchInput" class="search-input" type="search" placeholder="Search caption, hook, filename…">
-        <div class="controls-row">
-          <div id="filterPills" class="pill-group" role="group" aria-label="Filter"></div>
-          <label class="sort-wrap">
-            <span class="sr-only">Sort by</span>
-            <select id="sortSelect" class="sort-select">
-              <option value="views">Top Views</option>
-              <option value="clicks">Most Clicks</option>
-              <option value="comments">Most Comments</option>
-              <option value="revenue">Est. Revenue</option>
-              <option value="playable">Playable First</option>
-            </select>
-          </label>
+      <div class="view-tabs">
+        <div id="viewTablist" class="view-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Inspector views">
+          <button type="button" id="tab-charts" class="view-tab" role="tab" data-tab="charts" aria-selected="true" focusgroupstart>Charts &amp; Funnel</button>
+          <button type="button" id="tab-reels" class="view-tab" role="tab" data-tab="reels" aria-selected="false">Reels &amp; Videos</button>
+          <button type="button" id="tab-ops" class="view-tab" role="tab" data-tab="ops" aria-selected="false">Health &amp; Ops</button>
         </div>
-      </section>
 
-      <section id="videoList" class="video-list" aria-label="Videos"></section>
+        <section id="panel-charts" class="view-panel" role="tabpanel" aria-labelledby="tab-charts" tabindex="0">
+          <div class="tab-panel-body">
+            <div class="charts-grid">
+              <article class="chart-card">
+                <header class="chart-head">
+                  <div>
+                    <h2>Views &amp; Clicks by Account</h2>
+                    <p class="chart-sub">Tap any bar to focus that account</p>
+                  </div>
+                  <span id="chartViewsBadge" class="chip chip-cyan">6 accounts</span>
+                </header>
+                <div id="chartAccountBars" class="chart-body"></div>
+              </article>
 
-      <details id="unmatchedWrap" class="unmatched-wrap hidden">
-        <summary id="unmatchedSummary">Other Account Comments</summary>
-        <div id="unmatchedList" class="comments-stack"></div>
-      </details>
+              <article class="chart-card">
+                <header class="chart-head">
+                  <div>
+                    <h2>Views vs Comment Rate %</h2>
+                    <p class="chart-sub">Log views × comment-to-view % · tap bubble to open Reel</p>
+                  </div>
+                  <span id="chartScatterBadge" class="chip chip-emerald">0.15% target</span>
+                </header>
+                <div id="chartScatter" class="chart-body"></div>
+              </article>
+
+              <article class="chart-card">
+                <header class="chart-head">
+                  <div>
+                    <h2>Comments &amp; DM Reply Funnel</h2>
+                    <p class="chart-sub">Verified sends across C2DM, Public, Direct DM &amp; Nudges</p>
+                  </div>
+                  <span id="chartFunnelBadge" class="chip chip-amber">0 sent</span>
+                </header>
+                <div id="chartFunnel" class="chart-body"></div>
+              </article>
+
+              <article class="chart-card">
+                <header class="chart-head">
+                  <div>
+                    <h2>LinkTw.in Geo &amp; Amazon Funnel</h2>
+                    <p class="chart-sub">US+PR share vs 70% floor · Morocco dev clicks · Lens ATC/Buys</p>
+                  </div>
+                  <span id="chartGeoBadge" class="chip">US —</span>
+                </header>
+                <div id="chartGeo" class="chart-body"></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <section id="panel-reels" class="view-panel" role="tabpanel" aria-labelledby="tab-reels" hidden="until-found">
+          <div class="tab-panel-body">
+            <section class="controls-bar" aria-label="Filter and sort videos">
+              <input id="searchInput" class="search-input" type="search" placeholder="Search caption, hook, filename…">
+              <div class="controls-row">
+                <div id="filterPills" class="pill-group" role="group" aria-label="Filter"></div>
+                <label class="sort-wrap">
+                  <span class="sr-only">Sort by</span>
+                  <select id="sortSelect" class="sort-select">
+                    <option value="views">Top Views</option>
+                    <option value="comment_rate">Highest Comment Rate %</option>
+                    <option value="clicks">Most Clicks</option>
+                    <option value="comments">Most Comments</option>
+                    <option value="revenue">Est. Revenue</option>
+                    <option value="playable">Playable First</option>
+                  </select>
+                </label>
+              </div>
+            </section>
+
+            <section id="videoList" class="video-list" aria-label="Videos"></section>
+
+            <details id="unmatchedWrap" class="unmatched-wrap hidden">
+              <summary id="unmatchedSummary">Other Account Comments</summary>
+              <div id="unmatchedList" class="comments-stack"></div>
+            </details>
+          </div>
+        </section>
+
+        <section id="panel-ops" class="view-panel" role="tabpanel" aria-labelledby="tab-ops" hidden="until-found">
+          <div class="tab-panel-body">
+            <div id="opsGrid" class="ops-grid"></div>
+          </div>
+        </section>
+      </div>
     </section>
   </main>
 

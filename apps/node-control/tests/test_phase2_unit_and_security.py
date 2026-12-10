@@ -132,7 +132,7 @@ class TestPhase2UnitAndSecurity(unittest.TestCase):
             db = Path(td) / "ledger.db"
             st = Path(td) / "state.json"
             pf = Path(td) / "pages.json"
-            engagement_ledger.init_ledger_db(db)
+            engagement_ledger.init_ledger_db(db).close()
             block16_official_api.reset_runtime_windows()
             # Without trigger_matched_keyword, empty comment_text still skips cleanly
             r_miss = block16_official_api.handle_official_comment_webhook(

@@ -173,14 +173,14 @@ def _ledger_is_blocked(
 ) -> tuple[bool, str]:
     fn = getattr(engagement_ledger, "is_permanently_blocked", None) if engagement_ledger is not None else None
     if not callable(fn):
-        return False, ""
+        return True, "ledger_unavailable_fail_closed"
     try:
         res = fn(asset_id, channel, actor_name, post_key=post_key, inbound_text=inbound_text, db_path=db_path)
         if isinstance(res, tuple) and len(res) >= 2:
             return bool(res[0]), str(res[1] or "")
         return bool(res), ""
-    except Exception:
-        return False, ""
+    except Exception as exc:
+        return True, f"ledger_error_fail_closed: {str(exc)[:100]}"
 
 
 def _ledger_begin_send_intent(
@@ -201,7 +201,7 @@ def _ledger_begin_send_intent(
 ) -> dict[str, Any]:
     fn = getattr(engagement_ledger, "begin_send_intent", None) if engagement_ledger is not None else None
     if not callable(fn):
-        return {"allowed": True, "reason": "", "item_id": None, "attempt_id": None, "idem_key": ""}
+        return {"allowed": False, "reason": "ledger_unavailable_fail_closed", "item_id": None, "attempt_id": None, "idem_key": ""}
     try:
         res = fn(
             page_key=page_key,
@@ -220,9 +220,9 @@ def _ledger_begin_send_intent(
         )
         if isinstance(res, dict):
             return res
-    except Exception:
-        pass
-    return {"allowed": True, "reason": "", "item_id": None, "attempt_id": None, "idem_key": ""}
+        return {"allowed": False, "reason": "ledger_invalid_response_fail_closed", "item_id": None, "attempt_id": None, "idem_key": ""}
+    except Exception as exc:
+        return {"allowed": False, "reason": f"ledger_error_fail_closed: {str(exc)[:100]}", "item_id": None, "attempt_id": None, "idem_key": ""}
 
 
 def _ledger_finalize_confirmed(
@@ -2466,11 +2466,13 @@ def enforce_concise_closer_copy(
     # 5. Progressive lossless compression if still over budget
     if len(body) > budget:
         compressions = [
-            (r"(?i)\bun\s+suplemento\s+diario\s+sin\s+az[uú]car\s+de\s+berberina\s+con\s+canela(?:\s+de\s+Ceil[aá]n)?\b", "gomitas sin azúcar de berberina y canela"),
-            (r"(?i)\bsuplemento\s+diario\s+sin\s+az[uú]car\s+de\s+berberina\s+con\s+canela(?:\s+de\s+Ceil[aá]n)?\b", "gomitas sin azúcar de berberina y canela"),
+            (r"(?i)\bun\s+suplemento\s+diario\s+sin\s+az[uú]car\s+de\s+berberina\s+con\s+canela\s+de\s+Ceil[aá]n\b", "gomitas sin azúcar de berberina y canela de Ceilán"),
+            (r"(?i)\bsuplemento\s+diario\s+sin\s+az[uú]car\s+de\s+berberina\s+con\s+canela\s+de\s+Ceil[aá]n\b", "gomitas sin azúcar de berberina y canela de Ceilán"),
+            (r"(?i)\bun\s+suplemento\s+diario\s+sin\s+az[uú]car\s+de\s+berberina\s+con\s+canela\b", "gomitas sin azúcar de berberina y canela"),
+            (r"(?i)\bsuplemento\s+diario\s+sin\s+az[uú]car\s+de\s+berberina\s+con\s+canela\b", "gomitas sin azúcar de berberina y canela"),
             (r"(?i)\s*para\s+apoyar\s+tu\s+rutina(?:\s+diaria)?(?:\s+de\s+bienestar)?\b", ""),
             (r"(?i)\s*para\s+que\s+la[s]?\s+(?:reconozcas|ubiques)\s+f[aá]cil\b", ""),
-            (r"(?i)\bcanela\s+de\s+Ceil[aá]n\b", "canela"),
+            # NEVER strip "de Ceilán" — 44.6% of buyers specifically verify Ceylon Cinnamon + 0g sugar!
             (r"(?i)\bpuedes\s+verlas\s+y\s+pedirlas\s+en\b", "en"),
             (r"(?i)\b(?:salen|aparece(?:n)?)\s+en\s+ingl[eé]s\s+como\b", "en inglés:"),
             (r"(?i)\(\s*2\s+gomitas\s+(?:en\s+la\s+cena|al\s+d[ií]a\s+con\s+(?:la\s+)?comida(?:\s+fuerte|\s+principal)?)\s*\)", "(2 al día)"),
@@ -3097,8 +3099,18 @@ def _classify_dm_intent(inbound_text: str) -> str:
     )):
         return "no_card_cash"
     if any(k in norm for k in (
+        "en ingles", "pagina en ingles", "add to cart", "envio gratis", "cuanto tarda",
+        "envio", "prime", "no entiendo amazon", "como pido en amazon",
+    )):
+        return "amazon_envio"
+    if any(k in norm for k in (
+        "etiqueta", "tabla nutricional", "carbohidratos", "edulcorante", "stevia",
+        "ceilan", "ceylon", "0g", "cuanta azucar", "tiene azucar", "sin azucar",
+    )):
+        return "azucar_ingredientes"
+    if any(k in norm for k in (
         "como se toma", "cuantas", "dosis", "horario", "cena", "comida",
-        "desayuno", "instrucciones", "ingredientes", "sin azucar", "azucar",
+        "desayuno", "instrucciones", "ingredientes", "azucar",
     )):
         return "dosage_how"
     if any(k in norm for k in (
@@ -3225,6 +3237,34 @@ def draft_deterministic_fallback(
                 f"{hi}, directo de Amazon EE. UU. como Rootation Berberine Gummies: 60 gomitas sin azúcar (1 mes, ~$32-$40). ¿Las buscas para ti? {link}",
             ],
         },
+        "amazon_envio": {
+            "sofia": [
+                f"{hi}, se pide directo en Amazon EE. UU. con envío Prime rápido (nota: la página abre en inglés, solo toca 'Add to Cart'): {link}",
+                f"{hi}, llega directo por Amazon EE. UU. (Prime 1-2 días). La ficha sale en inglés como Rootation Berberine Gummies; toca 'Add to Cart': {link}",
+            ],
+            "carlos": [
+                f"{hi}, envío directo por Amazon EE. UU. (Prime). Ojo: la página sale en inglés como Rootation Berberine Gummies, solo dale 'Add to Cart': {link}",
+                f"{hi}, llega rápido por Amazon EE. UU. (la ficha abre en inglés, toca el botón amarillo 'Add to Cart'): {link}",
+            ],
+            "lupita": [
+                f"{hi}, con gusto: se pide en Amazon EE. UU. con envío Prime. La página aparece en inglés, solo presiona 'Add to Cart': {link}",
+                f"{hi}, llegan directo de Amazon EE. UU. (sale en inglés como Rootation Berberine Gummies; toca 'Add to Cart'): {link}",
+            ],
+        },
+        "azucar_ingredientes": {
+            "sofia": [
+                f"{hi}, la etiqueta marca 0g azúcar añadida con berberina y canela de Ceilán (60 gomitas / 1 mes) en Amazon EE. UU.: {link}",
+                f"{hi}, traen 0g de azúcar y canela de Ceilán (puedes ver la tabla nutricional en las fotos de Amazon EE. UU.): {link}",
+            ],
+            "carlos": [
+                f"{hi}, son 0g azúcar añadida con berberina y canela de Ceilán (60 gomitas / 1 mes). Aquí ves la etiqueta en Amazon EE. UU.: {link}",
+                f"{hi}, 0g azúcar y canela de Ceilán; la tabla nutricional completa está en la ficha oficial de Amazon EE. UU.: {link}",
+            ],
+            "lupita": [
+                f"{hi}, traen 0g azúcar añadida con berberina y canela de Ceilán (60 gomitas, 1 mes). Aquí ves la etiqueta en Amazon EE. UU.: {link}",
+                f"{hi}, sin azúcar añadida (0g) y con canela de Ceilán; revisa la tabla nutricional directo en Amazon EE. UU.: {link}",
+            ],
+        },
         "price_info": {
             "sofia": [
                 f"{hi}, salen ~$32-$40 por 60 gomitas sin azúcar (1 mes), solo en Amazon EE. UU. como Rootation Berberine Gummies. {city_q} {link}",
@@ -3298,6 +3338,34 @@ def draft_deterministic_fallback(
             "lupita": [
                 f"Aquí tienes a la mano el enlace de Amazon EE. UU.{fn_comma}; salen como Rootation Berberine Gummies (60 gomitas) para tu pedido: {link}",
                 f"Con gusto te dejo de nuevo el enlace oficial de Amazon EE. UU.{fn_comma} para pedir Rootation Berberine Gummies (60 gomitas): {link}",
+            ],
+        },
+        "amazon_envio": {
+            "sofia": [
+                f"{hi}, se pide directo en Amazon EE. UU. con envío Prime rápido (nota: la página abre en inglés, solo toca 'Add to Cart'): {link}",
+                f"{hi}, llega directo por Amazon EE. UU. (Prime 1-2 días). La ficha sale en inglés como Rootation Berberine Gummies; toca 'Add to Cart': {link}",
+            ],
+            "carlos": [
+                f"{hi}, envío directo por Amazon EE. UU. (Prime). Ojo: la página sale en inglés como Rootation Berberine Gummies, solo dale 'Add to Cart': {link}",
+                f"{hi}, llega rápido por Amazon EE. UU. (la ficha abre en inglés, toca el botón amarillo 'Add to Cart'): {link}",
+            ],
+            "lupita": [
+                f"{hi}, con gusto: se pide en Amazon EE. UU. con envío Prime. La página aparece en inglés, solo presiona 'Add to Cart': {link}",
+                f"{hi}, llegan directo de Amazon EE. UU. (sale en inglés como Rootation Berberine Gummies; toca 'Add to Cart'): {link}",
+            ],
+        },
+        "azucar_ingredientes": {
+            "sofia": [
+                f"{hi}, la etiqueta marca 0g azúcar añadida con berberina y canela de Ceilán (60 gomitas / 1 mes) en Amazon EE. UU.: {link}",
+                f"{hi}, traen 0g de azúcar y canela de Ceilán (puedes ver la tabla nutricional en las fotos de Amazon EE. UU.): {link}",
+            ],
+            "carlos": [
+                f"{hi}, son 0g azúcar añadida con berberina y canela de Ceilán (60 gomitas / 1 mes). Aquí ves la etiqueta en Amazon EE. UU.: {link}",
+                f"{hi}, 0g azúcar y canela de Ceilán; la tabla nutricional completa está en la ficha oficial de Amazon EE. UU.: {link}",
+            ],
+            "lupita": [
+                f"{hi}, traen 0g azúcar añadida con berberina y canela de Ceilán (60 gomitas, 1 mes). Aquí ves la etiqueta en Amazon EE. UU.: {link}",
+                f"{hi}, sin azúcar añadida (0g) y con canela de Ceilán; revisa la tabla nutricional directo en Amazon EE. UU.: {link}",
             ],
         },
         "price_info": {

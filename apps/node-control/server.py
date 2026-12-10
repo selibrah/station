@@ -1926,6 +1926,116 @@ def apply_wake_lock(enabled: bool) -> None:
     node_platform.set_wake_lock(enabled)
 
 
+_WEBHOOK_TELEMETRY_LOCK = threading.Lock()
+_WEBHOOK_TELEMETRY: dict[str, Any] = {
+    "webhook_401_count": 0,
+    "webhook_401_streak": 0,
+    "webhook_401_timestamps": [],
+    "last_401_path": "",
+    "last_401_error": "",
+    "last_401_ts": 0.0,
+    "webhook_ok_count": 0,
+    "last_webhook_ok_ts": 0.0,
+    "last_webhook_ok_path": "",
+}
+
+
+def record_webhook_auth_failure(
+    path: str,
+    auth_code: int,
+    auth_msg: str,
+    *,
+    now_ts: float | None = None,
+    emit_alerts: bool = True,
+) -> dict[str, Any]:
+    """Track Phase 2 webhook 401/403 auth failures and escalate to P0 qa_alerts on streak >= 2 or missing secret."""
+    now = float(now_ts if now_ts is not None else time.time())
+    with _WEBHOOK_TELEMETRY_LOCK:
+        _WEBHOOK_TELEMETRY["webhook_401_count"] += 1
+        _WEBHOOK_TELEMETRY["webhook_401_streak"] += 1
+        ts_list = [t for t in _WEBHOOK_TELEMETRY["webhook_401_timestamps"] if (now - t) <= 900.0]
+        ts_list.append(now)
+        _WEBHOOK_TELEMETRY["webhook_401_timestamps"] = ts_list[-50:]
+        _WEBHOOK_TELEMETRY["last_401_path"] = str(path)
+        _WEBHOOK_TELEMETRY["last_401_error"] = str(auth_msg)[:200]
+        _WEBHOOK_TELEMETRY["last_401_ts"] = now
+    snap = get_webhook_telemetry(now_ts=now)
+
+    if emit_alerts and (snap["webhook_401_streak"] >= 2 or "missing x-webhook-secret" in str(auth_msg).lower()):
+        try:
+            qa_alerts.emit_alert(
+                tier="P0",
+                dedup_key=f"webhook_401:{path}",
+                title=f"Phase 2 Webhook {auth_code} Rejected ({path})",
+                body=f"Auth failure #{snap['webhook_401_count']} (streak={snap['webhook_401_streak']}): {auth_msg}",
+                page_key="sofia",
+                now_ts=now,
+            )
+        except Exception:
+            pass
+    return snap
+
+
+def record_webhook_success(path: str, *, now_ts: float | None = None) -> dict[str, Any]:
+    now = float(now_ts if now_ts is not None else time.time())
+    with _WEBHOOK_TELEMETRY_LOCK:
+        _WEBHOOK_TELEMETRY["webhook_401_streak"] = 0
+        _WEBHOOK_TELEMETRY["webhook_ok_count"] += 1
+        _WEBHOOK_TELEMETRY["last_webhook_ok_ts"] = now
+        _WEBHOOK_TELEMETRY["last_webhook_ok_path"] = str(path)
+    return get_webhook_telemetry(now_ts=now)
+
+
+def get_webhook_telemetry(*, now_ts: float | None = None) -> dict[str, Any]:
+    now = float(now_ts if now_ts is not None else time.time())
+    with _WEBHOOK_TELEMETRY_LOCK:
+        recent = [t for t in _WEBHOOK_TELEMETRY["webhook_401_timestamps"] if (now - t) <= 900.0]
+        return {
+            "webhook_401_count": int(_WEBHOOK_TELEMETRY["webhook_401_count"]),
+            "webhook_401_streak": int(_WEBHOOK_TELEMETRY["webhook_401_streak"]),
+            "webhook_401_recent_15m": len(recent),
+            "last_401_path": _WEBHOOK_TELEMETRY["last_401_path"],
+            "last_401_error": _WEBHOOK_TELEMETRY["last_401_error"],
+            "last_401_ts": float(_WEBHOOK_TELEMETRY["last_401_ts"]),
+            "webhook_ok_count": int(_WEBHOOK_TELEMETRY["webhook_ok_count"]),
+            "last_webhook_ok_ts": float(_WEBHOOK_TELEMETRY["last_webhook_ok_ts"]),
+            "last_webhook_ok_path": _WEBHOOK_TELEMETRY["last_webhook_ok_path"],
+        }
+
+
+def reset_webhook_telemetry() -> None:
+    with _WEBHOOK_TELEMETRY_LOCK:
+        _WEBHOOK_TELEMETRY.update({
+            "webhook_401_count": 0,
+            "webhook_401_streak": 0,
+            "webhook_401_timestamps": [],
+            "last_401_path": "",
+            "last_401_error": "",
+            "last_401_ts": 0.0,
+            "webhook_ok_count": 0,
+            "last_webhook_ok_ts": 0.0,
+            "last_webhook_ok_path": "",
+        })
+
+
+def _probe_lens_connection_status() -> bool | None:
+    try:
+        ls_path = DATA_DIR / "last_sync.json"
+        if not ls_path.is_file():
+            return None
+        raw = json.loads(ls_path.read_text(encoding="utf-8", errors="replace"))
+        if not isinstance(raw, dict):
+            return None
+        if raw.get("fb_connected") is False or raw.get("lens_connected") is False:
+            return False
+        err = str(raw.get("error") or raw.get("warning") or "").lower()
+        if "lost its connection" in err or "stopped updating" in err:
+            return False
+        return True
+    except Exception:
+        return None
+
+
 def watchdog_loop() -> None:
     """24/7 on-phone self-healing loop (runs every 30s with zero Mac dependency)."""
     time.sleep(5.0)
@@ -1946,6 +2056,11 @@ def watchdog_loop() -> None:
                 if tick_count % 2 == 1:
                     qa_alerts.evaluate_watchdog_alerts(
                         hw_gates=collect_hw_gates(force=False),
+                        node_label=NODE_NAME,
+                    )
+                    qa_alerts.evaluate_silent_failure_alerts(
+                        webhook_telemetry=get_webhook_telemetry(),
+                        lens_sync={"lens_connected": _probe_lens_connection_status()},
                         node_label=NODE_NAME,
                     )
             except Exception:
@@ -2329,18 +2444,27 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(apk_bytes)
             return
-        if path == "/api/v1/health":
+        if path in ("/api/v1/health", "/health"):
             hw = collect_hw_gates()
+            wt = get_webhook_telemetry()
+            lens_ok = _probe_lens_connection_status()
+            degraded = bool(hw.get("degraded_reasons")) or (wt.get("webhook_401_streak", 0) >= 2) or (lens_ok is False)
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "ok": True,
-                    "status": "degraded" if hw.get("degraded_reasons") else "ok",
+                    "status": "degraded" if degraded else "ok",
                     "service": "station-node-control",
                     "version": APP_VERSION,
                     "device_type": node_platform.DEVICE_TYPE,
                     "os_label": node_platform.os_summary(),
                     "blocks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+                    "db_path": str(block3_closer.STATE_DB),
+                    "lens_connected": lens_ok,
+                    "webhook_401_count": wt["webhook_401_count"],
+                    "webhook_401_streak": wt["webhook_401_streak"],
+                    "last_webhook_ok_ts": wt["last_webhook_ok_ts"],
+                    "webhook_telemetry": wt,
                     "hw_gates": hw,
                 },
             )
@@ -3135,8 +3259,10 @@ class NodeControlHandler(BaseHTTPRequestHandler):
             auth_ok, auth_code, auth_msg = block16_official_api.verify_webhook_auth(hdrs, raw_bytes)
             if not auth_ok:
                 append_event("warn", f"Phase 2 webhook rejected ({auth_code}) on {path}: {auth_msg}")
+                record_webhook_auth_failure(path, int(auth_code), str(auth_msg))
                 self._send_json(auth_code, {"ok": False, "error": auth_msg})
                 return
+            record_webhook_success(path)
             try:
                 payload = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else {}
                 if not isinstance(payload, dict):

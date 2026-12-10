@@ -1099,6 +1099,20 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
         if _is_noise_meta_row(clean_cap):
             if _PROFILE_PHOTO_UPDATE_RE.search(clean_cap) or r_views < 5000:
                 continue
+            # Suppress synthetic mirror rows when a real captioned Reel for this page already matches views within +-10%
+            has_real_twin = any(
+                isinstance(other, dict)
+                and (
+                    str(other.get("page_key") or "").strip().lower() == pk
+                    or str(other.get("page") or "").strip().lower() == page_name_low
+                )
+                and not _is_noise_meta_row(_clean_meta_caption(str(other.get("caption") or "").strip()))
+                and int(other.get("views") or 0) > 0
+                and abs(int(other.get("views") or 0) - r_views) <= max(500, int(r_views * 0.10))
+                for other in top_reels
+            )
+            if has_real_twin:
+                continue
             clean_cap = f"{page_name} Top Viral Reel"
         dedupe_key = _fold_text(clean_cap)[:64]
         if dedupe_key and dedupe_key in seen_meta_keys:
@@ -1277,6 +1291,14 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
     # d) Per-video comments & replies from engagement_ledger.db
     comment_rows: list[dict[str, Any]] = []
     dm_count = 0
+    dm_replied_count = 0
+    dm_nudge_count = 0
+    dm_nudge_replied_count = 0
+    dm_waiting_count = 0
+    dm_skipped_count = 0
+    replied_24h = 0
+    dm_replied_24h = 0
+    cutoff_24h = time.time() - 86400.0
     init_db_fn = getattr(engagement_ledger, "init_ledger_db", None) if engagement_ledger is not None else None
     if callable(init_db_fn):
         try:
@@ -1297,12 +1319,32 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
             explain_fn = getattr(engagement_ledger, "explain_skip_reason", None)
             for r in rows:
                 ch = str(r["channel"] or "").strip().lower()
+                st_val = str(r["status"] or "").strip().lower()
+                upd_ts = float(r["updated_ts"] or r["first_seen_ts"] or 0.0)
                 if ch in ("direct_dm", "dm"):
                     dm_count += 1
+                    if st_val == "replied":
+                        dm_replied_count += 1
+                        if upd_ts >= cutoff_24h:
+                            replied_24h += 1
+                            dm_replied_24h += 1
+                    elif st_val == "waiting":
+                        dm_waiting_count += 1
+                    elif st_val == "skipped":
+                        dm_skipped_count += 1
+                    continue
+                if ch == "direct_dm_nudge":
+                    dm_nudge_count += 1
+                    if st_val == "replied":
+                        dm_nudge_replied_count += 1
+                        if upd_ts >= cutoff_24h:
+                            replied_24h += 1
+                            dm_replied_24h += 1
                     continue
                 if ch in ("public_comment", "c2dm", "comment"):
                     raw_reason = str(r["reason"] or "")
-                    st_val = str(r["status"] or "")
+                    if st_val == "replied" and upd_ts >= cutoff_24h:
+                        replied_24h += 1
                     skip_info = (
                         explain_fn(reason=raw_reason, status=st_val, channel=ch)
                         if callable(explain_fn) and st_val in ("skipped", "unconfirmed_locked", "locked_never", "failed_before_send")
@@ -1380,6 +1422,8 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
         v["hook_gene"] = _infer_hook_gene_label(v.get("caption") or "", v.get("filename") or "")
 
         v_views = int(v.get("views") or 0)
+        v_cm_eff = max(int(v.get("comments") or 0), len(matched))
+        v["comment_rate_pct"] = round((v_cm_eff / v_views) * 100.0, 2) if (v_views > 0 and v_cm_eff > 0) else 0.0
         v["views_vs_avg"] = round(v_views / avg_views, 2) if (v_views > 0 and avg_views > 0) else 0.0
 
         if v.get("est_clicks") is None:
@@ -1401,10 +1445,18 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
             v["est_revenue_usd"] = round(float(v["est_revenue_usd"] or 0.0), 2)
 
     replied_count = sum(1 for c in comment_rows if c["status"] == "replied")
+    public_replied_count = sum(
+        1 for c in comment_rows if c["status"] == "replied" and c["channel"] in ("public_comment", "comment")
+    )
+    c2dm_replied_count = sum(
+        1 for c in comment_rows if c["status"] == "replied" and c["channel"] == "c2dm"
+    )
     waiting_count = sum(1 for c in comment_rows if c["status"] == "waiting")
+    skipped_count = sum(1 for c in comment_rows if c["status"] == "skipped")
     locked_count = sum(
         1 for c in comment_rows if c["status"] in ("unconfirmed_locked", "locked_never", "sending")
     )
+    total_replies_sent = replied_count + dm_replied_count + dm_nudge_replied_count
 
     est_clicks_sum = sum(int(v.get("est_clicks") or 0) for v in videos)
     est_rev_sum = round(sum(float(v.get("est_revenue_usd") or 0.0) for v in videos), 2)
@@ -1415,9 +1467,20 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
         "total_comments_meta": sum(int(v.get("comments") or 0) for v in videos),
         "total_comments_ledger": len(comment_rows),
         "dm_count": dm_count,
+        "dm_replied_count": dm_replied_count,
+        "dm_nudge_count": dm_nudge_count,
+        "dm_nudge_replied_count": dm_nudge_replied_count,
+        "dm_waiting_count": dm_waiting_count,
+        "dm_skipped_count": dm_skipped_count,
+        "public_replied_count": public_replied_count,
+        "c2dm_replied_count": c2dm_replied_count,
         "replied_count": replied_count,
-        "waiting_count": waiting_count,
+        "total_replies_sent": total_replies_sent,
+        "waiting_count": waiting_count + dm_waiting_count,
+        "skipped_count": skipped_count + dm_skipped_count,
         "locked_count": locked_count,
+        "replied_24h": replied_24h,
+        "dm_replied_24h": dm_replied_24h,
         "est_clicks": est_clicks_sum if est_clicks_sum > 0 else page_lens_clicks,
         "est_revenue_usd": est_rev_sum if est_rev_sum > 0 else round(page_sales_usd, 2),
     }
@@ -1428,6 +1491,98 @@ def collect_profile_videos(page_key: str, pages_file: Path | None = None) -> dic
         "videos": videos,
         "unmatched_comments": unmatched_comments,
     }
+
+
+def _collect_node_runtime_telemetry() -> dict[str, Any]:
+    """Read-only 24h flight-recorder + buyer-inbox health telemetry (zero side effects)."""
+    import sqlite3
+
+    out: dict[str, Any] = {
+        "p2_401_24h": 0,
+        "p2_ok_24h": 0,
+        "brave_sends_24h": 0,
+        "turn_blocks_24h": 0,
+        "buyer_profiles_total": 0,
+        "inbound_msgs_total": 0,
+        "outbound_msgs_total": 0,
+        "inbound_msgs_24h": 0,
+        "outbound_msgs_24h": 0,
+        "recent_warnings": [],
+    }
+    cutoff = time.time() - 86400.0
+
+    try:
+        import block12_chronicle
+
+        chron_db = getattr(block12_chronicle, "CHRONICLE_DB", None)
+        if chron_db and Path(chron_db).is_file():
+            conn = sqlite3.connect(f"file:{chron_db}?mode=ro", uri=True, timeout=1.5)
+            conn.row_factory = sqlite3.Row
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT event_code, severity, title, summary, occurrences, COALESCE(last_seen_ts, ts) AS ev_ts
+                    FROM chronicle_events
+                    WHERE COALESCE(last_seen_ts, ts) >= ?
+                    ORDER BY ev_ts DESC
+                    LIMIT 400
+                    """,
+                    (cutoff,),
+                ).fetchall()
+                for r in rows:
+                    code = str(r["event_code"] or "").upper()
+                    sev = str(r["severity"] or "").lower()
+                    occ = max(1, int(r["occurrences"] or 1))
+                    txt = f"{r['title'] or ''} {r['summary'] or ''}".strip()
+                    low = txt.lower()
+                    if code == "BRAVE_SEND":
+                        out["brave_sends_24h"] += occ
+                    if ("phase2" in low or "manychat" in low):
+                        if "401" in low or sev in ("error", "critical"):
+                            out["p2_401_24h"] += occ
+                        elif sev == "ok":
+                            out["p2_ok_24h"] += occ
+                    if ("turn ownership" in low or "header-lock" in low or "already replied" in low or "duplicate" in low) and sev == "warn":
+                        out["turn_blocks_24h"] += occ
+                    elif sev in ("warn", "error", "critical") and len(out["recent_warnings"]) < 4:
+                        short_txt = txt[:140]
+                        if short_txt and short_txt not in out["recent_warnings"]:
+                            out["recent_warnings"].append(short_txt)
+            finally:
+                conn.close()
+
+        brave_db = getattr(block12_chronicle, "BRAVE_DB", None)
+        if brave_db and Path(brave_db).is_file():
+            conn = sqlite3.connect(f"file:{brave_db}?mode=ro", uri=True, timeout=1.5)
+            try:
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "buyer_profiles" in tables:
+                    row = conn.execute("SELECT COUNT(*) FROM buyer_profiles").fetchone()
+                    out["buyer_profiles_total"] = int(row[0] or 0) if row else 0
+                if "buyer_messages" in tables:
+                    cols = {r[1] for r in conn.execute("PRAGMA table_info(buyer_messages)").fetchall()}
+                    ts_col = "created_at" if "created_at" in cols else ("ts" if "ts" in cols else "")
+                    dir_col = "direction" if "direction" in cols else ""
+                    if dir_col:
+                        for d_val, cnt in conn.execute(f"SELECT LOWER({dir_col}), COUNT(*) FROM buyer_messages GROUP BY LOWER({dir_col})").fetchall():
+                            if d_val in ("in", "inbound"):
+                                out["inbound_msgs_total"] += int(cnt or 0)
+                            elif d_val in ("out", "outbound"):
+                                out["outbound_msgs_total"] += int(cnt or 0)
+                        if ts_col:
+                            for d_val, cnt in conn.execute(
+                                f"SELECT LOWER({dir_col}), COUNT(*) FROM buyer_messages WHERE CAST({ts_col} AS REAL) >= ? GROUP BY LOWER({dir_col})",
+                                (cutoff,),
+                            ).fetchall():
+                                if d_val in ("in", "inbound"):
+                                    out["inbound_msgs_24h"] += int(cnt or 0)
+                                elif d_val in ("out", "outbound"):
+                                    out["outbound_msgs_24h"] += int(cnt or 0)
+            finally:
+                conn.close()
+    except Exception:
+        pass
+    return out
 
 
 def collect_local_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]:
@@ -1444,7 +1599,19 @@ def collect_local_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
         b5 = block5_links.collect_block5_status()
     except Exception:
         b5 = {}
-    slug_clicks = (b5.get("slug_clicks") or {}) if isinstance(b5, dict) else {}
+    slug_clicks: dict[str, int] = {}
+    if isinstance(b5, dict):
+        if isinstance(b5.get("slug_clicks"), dict):
+            for sk, sv in b5["slug_clicks"].items():
+                slug_clicks[str(sk)] = int(sv or 0)
+        for row in (b5.get("links") or []):
+            if isinstance(row, dict) and row.get("slug"):
+                sk = str(row["slug"]).strip()
+                sc = int(row.get("linktwin_clicks") or 0)
+                if sc > slug_clicks.get(sk, 0):
+                    slug_clicks[sk] = sc
+    b5_geo = (b5.get("geo") or {}) if isinstance(b5, dict) and isinstance(b5.get("geo"), dict) else {}
+    b5_totals = (b5.get("totals") or {}) if isinstance(b5, dict) and isinstance(b5.get("totals"), dict) else {}
     per_acc_map = {
         str(a.get("page_key") or "").strip().lower(): a
         for a in (b8.get("per_account") or [])
@@ -1473,7 +1640,9 @@ def collect_local_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
         summary["follows_30d"] = int(acc_b8.get("follows") or 0)
         summary["orders_30d"] = int(acc_b8.get("orders") or 0)
         summary["sales_usd_30d"] = round(float(acc_b8.get("sales_usd") or summary.get("est_revenue_usd") or 0.0), 2)
-        summary["us_pct"] = b8.get("totals", {}).get("us_pct") if isinstance(b8.get("totals"), dict) else None
+        summary["us_pct"] = b5_geo.get("us_pct_external") if b5_geo.get("us_pct_external") is not None else (
+            b8.get("totals", {}).get("us_pct") if isinstance(b8.get("totals"), dict) else None
+        )
 
         vids = pv.get("videos") or []
         vids.sort(key=lambda x: (-int(x.get("views") or 0), -(1 if x.get("video_url") else 0), str(x.get("filename") or "")))
@@ -1490,12 +1659,29 @@ def collect_local_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
             "unmatched_comments": pv.get("unmatched_comments") or [],
         })
 
+    linktwin_telemetry = {
+        "synced_at": str(b5.get("linktwin_synced_at") or "") if isinstance(b5, dict) else "",
+        "period_total": int(b5_totals.get("linktwin_period_clicks") or b5_geo.get("total_parsed") or 0),
+        "external_total": int(b5_geo.get("external_total") or 0),
+        "us_clicks": int(b5_geo.get("us_clicks") or 0),
+        "us_pct_external": b5_geo.get("us_pct_external"),
+        "morocco_dev_clicks": int(b5_geo.get("morocco_dev_clicks") or 0),
+        "countries": b5_geo.get("countries") if isinstance(b5_geo.get("countries"), dict) else {},
+        "purchases": int(b5_totals.get("purchases") or 0),
+        "added_to_cart": int(b5_totals.get("added_to_cart") or 0),
+        "sales_usd": round(float(b5_totals.get("sales_usd") or 0.0), 2),
+    }
+
     return {
         "ok": True,
         "ts": time.time(),
         "node_id": node_id,
         "node_label": node_label,
         "meta_synced_at": str((b8.get("meta") or {}).get("synced_at_human") or b8.get("meta_synced_at") or ""),
+        "telemetry": {
+            "linktwin": linktwin_telemetry,
+            "runtime": _collect_node_runtime_telemetry(),
+        },
         "accounts": accounts,
     }
 
@@ -1509,6 +1695,13 @@ def collect_fleet_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
 
     local = collect_local_reels_bundle(pages_file=pages_file)
     accounts: list[dict[str, Any]] = list(local.get("accounts") or [])
+    local_node_id = str(local.get("node_id") or "").strip().lower()
+    seen_node_ids: set[str] = {local_node_id} if local_node_id else set()
+    seen_page_keys: set[str] = {
+        str(a.get("page_key") or "").strip().lower()
+        for a in accounts
+        if isinstance(a, dict) and str(a.get("page_key") or "").strip()
+    }
     nodes: list[dict[str, Any]] = [
         {
             "node_id": local.get("node_id"),
@@ -1517,6 +1710,10 @@ def collect_fleet_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
             "accounts_count": len(accounts),
         }
     ]
+    local_tel = local.get("telemetry") if isinstance(local.get("telemetry"), dict) else {}
+    merged_lt = dict(local_tel.get("linktwin") or {})
+    merged_rt = dict(local_tel.get("runtime") or {})
+    merged_warnings: list[str] = list(merged_rt.get("recent_warnings") or [])
 
     peers = block15_account_qa._safe_peer_endpoints()
     peer_key = block15_account_qa.ensure_qa_peer_key()
@@ -1543,8 +1740,23 @@ def collect_fleet_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
             for peer, pdata, perr in ex.map(_fetch_peer, peers):
                 ep = str(peer.get("endpoint") or "").rstrip("/")
                 if pdata and isinstance(pdata.get("accounts"), list):
-                    p_accs = pdata["accounts"]
-                    for acc in p_accs:
+                    peer_nid = str(pdata.get("node_id") or "").strip().lower()
+                    if peer_nid and peer_nid in seen_node_ids:
+                        continue
+                    raw_accs = [a for a in pdata["accounts"] if isinstance(a, dict)]
+                    dedup_accs = [
+                        a for a in raw_accs
+                        if str(a.get("page_key") or "").strip().lower() not in seen_page_keys
+                    ]
+                    # Self-federation echo guard (e.g., Phone #2 calling itself under alias node_id)
+                    if raw_accs and not dedup_accs:
+                        continue
+                    if peer_nid:
+                        seen_node_ids.add(peer_nid)
+                    for acc in dedup_accs:
+                        pk_norm = str(acc.get("page_key") or "").strip().lower()
+                        if pk_norm:
+                            seen_page_keys.add(pk_norm)
                         acc["peer_endpoint"] = ep
                         if peer.get("label"):
                             acc["node_label"] = peer["label"]
@@ -1561,13 +1773,28 @@ def collect_fleet_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
                                         f"/api/v1/reels/peer-thumb?endpoint={quote(ep, safe='')}"
                                         f"&file={quote(pf, safe='')}"
                                     )
-                    accounts.extend(p_accs)
+                    accounts.extend(dedup_accs)
                     nodes.append({
                         "node_id": pdata.get("node_id") or ep,
                         "node_label": peer.get("label") or pdata.get("node_label") or ep,
                         "ok": True,
-                        "accounts_count": len(p_accs),
+                        "accounts_count": len(dedup_accs),
                     })
+                    ptel = pdata.get("telemetry") if isinstance(pdata.get("telemetry"), dict) else {}
+                    plt = ptel.get("linktwin") if isinstance(ptel.get("linktwin"), dict) else {}
+                    if int(plt.get("period_total") or 0) > int(merged_lt.get("period_total") or 0):
+                        merged_lt = dict(plt)
+                    prt = ptel.get("runtime") if isinstance(ptel.get("runtime"), dict) else {}
+                    for rk in (
+                        "p2_401_24h", "p2_ok_24h", "brave_sends_24h", "turn_blocks_24h",
+                        "buyer_profiles_total", "inbound_msgs_total", "outbound_msgs_total",
+                        "inbound_msgs_24h", "outbound_msgs_24h",
+                    ):
+                        merged_rt[rk] = int(merged_rt.get(rk) or 0) + int(prt.get(rk) or 0)
+                    for w in (prt.get("recent_warnings") or []):
+                        ws = str(w or "").strip()
+                        if ws and ws not in merged_warnings and len(merged_warnings) < 6:
+                            merged_warnings.append(ws)
                 else:
                     nodes.append({
                         "node_id": ep,
@@ -1577,6 +1804,24 @@ def collect_fleet_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
                         "accounts_count": 0,
                     })
 
+    merged_rt["recent_warnings"] = merged_warnings
+    sum_views_dedup = sum(int((a.get("summary") or {}).get("total_views") or 0) for a in accounts)
+    meta_comments_sum = sum(int((a.get("summary") or {}).get("total_comments_meta") or 0) for a in accounts)
+    dm_total = sum(int((a.get("summary") or {}).get("dm_count") or 0) for a in accounts)
+    dm_replied = sum(int((a.get("summary") or {}).get("dm_replied_count") or 0) for a in accounts)
+    dm_nudges = sum(int((a.get("summary") or {}).get("dm_nudge_count") or 0) for a in accounts)
+    public_replied = sum(int((a.get("summary") or {}).get("public_replied_count") or 0) for a in accounts)
+    c2dm_replied = sum(int((a.get("summary") or {}).get("c2dm_replied_count") or 0) for a in accounts)
+    waiting_sum = sum(int((a.get("summary") or {}).get("waiting_count") or 0) for a in accounts)
+    skipped_sum = sum(int((a.get("summary") or {}).get("skipped_count") or 0) for a in accounts)
+    locked_sum = sum(int((a.get("summary") or {}).get("locked_count") or 0) for a in accounts)
+    total_replies_sent = sum(
+        int((a.get("summary") or {}).get("total_replies_sent") or (a.get("summary") or {}).get("replied_count") or 0)
+        for a in accounts
+    )
+    replied_24h_sum = sum(int((a.get("summary") or {}).get("replied_24h") or 0) for a in accounts)
+    dm_replied_24h_sum = sum(int((a.get("summary") or {}).get("dm_replied_24h") or 0) for a in accounts)
+
     fleet_totals = {
         "accounts": len(accounts),
         "videos": sum(int((a.get("summary") or {}).get("total_videos") or 0) for a in accounts),
@@ -1584,9 +1829,27 @@ def collect_fleet_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
             1 for a in accounts for v in (a.get("videos") or []) if str(v.get("video_url") or "").strip()
         ),
         "views": sum(int((a.get("summary") or {}).get("page_views_30d") or (a.get("summary") or {}).get("total_views") or 0) for a in accounts),
+        "video_views_sum": sum_views_dedup,
         "clicks": sum(int((a.get("summary") or {}).get("linktwin_clicks") or 0) for a in accounts),
         "comments_ledger": sum(int((a.get("summary") or {}).get("total_comments_ledger") or 0) for a in accounts),
+        "meta_comments": meta_comments_sum,
+        "dm_total": dm_total,
+        "dm_replied": dm_replied,
+        "dm_nudges": dm_nudges,
+        "public_replied": public_replied,
+        "c2dm_replied": c2dm_replied,
+        "waiting": waiting_sum,
+        "skipped": skipped_sum,
+        "locked": locked_sum,
+        "total_replies_sent": total_replies_sent,
+        "replied_24h": replied_24h_sum,
+        "dm_replied_24h": dm_replied_24h_sum,
         "sales_usd": round(sum(float((a.get("summary") or {}).get("sales_usd_30d") or 0.0) for a in accounts), 2),
+        "us_pct_external": merged_lt.get("us_pct_external"),
+        "external_clicks": int(merged_lt.get("external_total") or 0),
+        "morocco_dev_clicks": int(merged_lt.get("morocco_dev_clicks") or 0),
+        "purchases": int(merged_lt.get("purchases") or 0),
+        "added_to_cart": int(merged_lt.get("added_to_cart") or 0),
     }
     return {
         "ok": True,
@@ -1594,5 +1857,9 @@ def collect_fleet_reels_bundle(pages_file: Path | None = None) -> dict[str, Any]
         "meta_synced_at": local.get("meta_synced_at") or "",
         "nodes": nodes,
         "totals": fleet_totals,
+        "telemetry": {
+            "linktwin": merged_lt,
+            "runtime": merged_rt,
+        },
         "accounts": accounts,
     }

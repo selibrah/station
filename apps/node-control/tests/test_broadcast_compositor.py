@@ -9,7 +9,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from PIL import Image, ImageDraw
+try:
+    from PIL import Image, ImageDraw
+    HAS_PIL = True
+except ImportError:  # pragma: no cover - Termux / bare stdlib Python
+    Image = None  # type: ignore[assignment]
+    ImageDraw = None  # type: ignore[assignment]
+    HAS_PIL = False
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -56,6 +62,7 @@ def _make_synthetic_video(
     subprocess.run(cmd, capture_output=True, check=True)
 
 
+@unittest.skipUnless(HAS_PIL, "Pillow (PIL) not installed in this Python runtime")
 class TestBroadcastCompositor(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="test_bc_")

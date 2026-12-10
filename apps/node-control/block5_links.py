@@ -51,6 +51,7 @@ DEFAULT_ASIN = "B0GSP9ZCBF"
 
 CANONICAL_PAGE_BIO_SLUGS: dict[str, str] = {
     "sofia": "lpsneg",
+    "sofia_ig": "bqwnqy",
     "carlos": "slgfhg",
     "lupita": "zrpgtq",
     "elena": "npgjdi",
@@ -59,6 +60,7 @@ CANONICAL_PAGE_BIO_SLUGS: dict[str, str] = {
 }
 CANONICAL_PAGE_BIO_URLS: dict[str, str] = {
     "sofia": "https://linktw.in/lpsneg",
+    "sofia_ig": "https://linktwin.co/bqwnqy",
     "carlos": "https://linktwin.co/slgfhg",
     "lupita": "https://linktwin.co/zrpgtq",
     "elena": "https://linktwin.co/npgjdi",
@@ -151,9 +153,17 @@ def infer_owner(link_name: str, ownership_links: dict[str, Any] | None = None) -
 def infer_page_key(link_name: str, shorturl: str = "", ownership_links: dict[str, Any] | None = None) -> str:
     own = (ownership_links or {}).get(link_name) or {}
     pid = str(own.get("profile_id") or "").strip().lower()
-    if pid in ("sofia", "carlos", "lupita", "maya", "mateo"):
+    if pid in ("sofia", "sofia_ig", "carlos", "lupita", "elena", "hector", "marisol", "maya", "mateo"):
         return pid
     hay = f"{link_name or ''} {shorturl or ''}".lower()
+    if "bqwnqy" in hay or "sofia_ig" in hay or "sofia-ig" in hay or "sofiabienestar-es-ig" in hay:
+        return "sofia_ig"
+    if "elena" in hay or "npgjdi" in hay:
+        return "elena"
+    if "hector" in hay or "cmgowu" in hay:
+        return "hector"
+    if "marisol" in hay or "eluxqf" in hay:
+        return "marisol"
     if "lupita" in hay or "donalupita" in hay or "zrpgtq" in hay or "dfmzia" in hay or "ajgvfa" in hay:
         return "lupita"
     if "carlos" in hay or "slgfhg" in hay or "pjciir" in hay:
@@ -184,12 +194,36 @@ def extract_asin(long_url: str) -> str:
     return m.group(1) if m else DEFAULT_ASIN
 
 
-def verify_shortlink_health(shorturl: str, timeout: float = 10.0) -> dict[str, Any]:
-    """Probe a LinkTw.in shortlink live over HTTPS to confirm 200/3xx availability and Amazon deep-link payload."""
+def verify_shortlink_health(
+    shorturl: str,
+    timeout: float = 10.0,
+    *,
+    allow_live_linktwin_get: bool = False,
+) -> dict[str, Any]:
+    """Probe a shortlink over HTTPS.
+
+    SAFETY INVARIANT: Production LinkTw.in / LinkTwin.co URLs are NEVER probed with live HTTP GETs
+    by default because live GETs from operator devices manufacture phantom Morocco/dev clicks
+    (12.2% attribution noise). Use `verify_shortlink_via_api()` with a LinkTw.in API key instead,
+    or explicitly pass `allow_live_linktwin_get=True` / `ALLOW_LIVE_LINKTWIN_PROBE=1` for manual diagnostics.
+    """
     t0 = time.monotonic()
     url = (shorturl or "").strip()
     if not url.startswith("http"):
         return {"url": url, "ok": False, "status": 0, "latency_ms": 0.0, "has_amazon_target": False, "error": "Invalid URL"}
+    low = url.lower()
+    is_linktwin = ("linktw.in/" in low) or ("linktwin.co/" in low)
+    if is_linktwin and not allow_live_linktwin_get and os.environ.get("ALLOW_LIVE_LINKTWIN_PROBE", "").strip() != "1":
+        return {
+            "url": url,
+            "ok": False,
+            "status": 0,
+            "latency_ms": 0.0,
+            "has_amazon_target": False,
+            "method": "blocked_phantom_click_guard",
+            "checked_at": time.time(),
+            "error": "Blocked live HTTP GET on LinkTw.in shortlink to prevent phantom dev clicks; use LinkTw.in REST API",
+        }
     req = urllib.request.Request(
         url,
         method="GET",
@@ -295,6 +329,38 @@ def sync_linktwin_live(*, api_key: str = "", cache_file: Path | None = None) -> 
         us_clicks = countries.get("United States", 0) + countries.get("Puerto Rico", 0)
         us_pct = round(100.0 * us_clicks / external_total, 1) if external_total > 0 else None
 
+        # Per-slug geo breakdown for top active shortlinks (so watchdog isolates which page drifted)
+        per_slug_geo: dict[str, dict[str, Any]] = {}
+        top_active = sorted(
+            [(sl, info) for sl, info in slug_urls.items() if int(info.get("clicks") or 0) >= 5 and info.get("id")],
+            key=lambda kv: -int(kv[1].get("clicks") or 0),
+        )[:6]
+        for sl, info in top_active:
+            try:
+                u_resp = _lt_request(f"/url/{info['id']}", api_key=key)
+                u_data = u_resp.get("data") if isinstance(u_resp.get("data"), dict) else u_resp
+                u_det = u_data.get("details") if isinstance(u_data.get("details"), dict) else u_data
+                tc = u_det.get("topCountries") if isinstance(u_det, dict) else None
+                if isinstance(tc, dict) and tc:
+                    c_map = {str(k): int(v or 0) for k, v in tc.items() if int(v or 0) > 0}
+                    tot_s = sum(c_map.values())
+                    ma_s = c_map.get("Morocco", 0)
+                    ext_s = max(0, tot_s - ma_s)
+                    us_s = c_map.get("United States", 0) + c_map.get("Puerto Rico", 0)
+                    us_pct_s = round(100.0 * us_s / ext_s, 1) if ext_s > 0 else None
+                    non_ma = [(k, v) for k, v in c_map.items() if k != "Morocco"]
+                    top_c = max(non_ma, key=lambda kv: kv[1])[0] if non_ma else ""
+                    per_slug_geo[sl] = {
+                        "clicks": int(info.get("clicks") or tot_s),
+                        "external_total": ext_s,
+                        "us_clicks": us_s,
+                        "morocco_dev_clicks": ma_s,
+                        "us_pct_external": us_pct_s,
+                        "top_country": top_c,
+                    }
+            except Exception:
+                continue
+
         bundle = {
             "ok": True,
             "synced_at": time.time(),
@@ -317,6 +383,7 @@ def sync_linktwin_live(*, api_key: str = "", cache_file: Path | None = None) -> 
                 "external_total": external_total,
                 "us_clicks": us_clicks,
                 "us_pct_external": us_pct,
+                "per_slug": per_slug_geo,
                 "top_cities": (det.get("topCities") or [])[:8],
                 "top_devices": (det.get("topDevices") or [])[:6],
                 "top_languages": (det.get("topLanguages") or [])[:6],
@@ -356,7 +423,7 @@ def verify_shortlink_via_api(
     expected_short = url.rstrip("/").lower()
     longurl = str(rec.get("longurl") or "").strip()
     domain_ok = (not actual_short) or (actual_short == expected_short)
-    has_amz = ("amazon.com/dp/" in longurl.lower()) and (DEFAULT_ASIN.lower() in longurl.lower())
+    has_amz = ("amazon.com/" in longurl.lower()) and ("/dp/" in longurl.lower()) and (DEFAULT_ASIN.lower() in longurl.lower())
     cid_ok = (not expected_creative_id) or (expected_creative_id in longurl)
     ok = bool(domain_ok and has_amz and cid_ok)
     err = ""

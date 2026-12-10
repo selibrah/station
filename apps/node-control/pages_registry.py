@@ -295,6 +295,7 @@ SIM_FLEET_LIMITS: dict[str, int] = {
     "max_c2dm_hr": 12,
     "max_public_hr": 30,
     "min_reel_stagger_sec": 1800,
+    "min_page_publish_gap_sec": 14400,
     "hard_max_reels_day": 14,
 }
 
@@ -676,6 +677,7 @@ def get_fleet_sim_limits(
         "max_c2dm_hr": SIM_FLEET_LIMITS["max_c2dm_hr"],
         "max_public_hr": SIM_FLEET_LIMITS["max_public_hr"],
         "min_reel_stagger_sec": SIM_FLEET_LIMITS["min_reel_stagger_sec"],
+        "min_page_publish_gap_sec": SIM_FLEET_LIMITS["min_page_publish_gap_sec"],
         "fleet_max_reels_day": fleet_max_reels_day,
         "active_page_count": len(active),
         "per_page": per_page,

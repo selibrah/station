@@ -194,7 +194,25 @@ class TestPhone2CastAndDailyLife(unittest.TestCase):
 
         # Commercial mention STILL triggers FTC check
         self.assertTrue(bool(block7_publisher._COMMERCIAL_MENTION_RE.search("Mira mis gomitas de berberina en bio")))
+        self.assertTrue(bool(block7_publisher._COMMERCIAL_MENTION_RE.search("Cómpralas hoy mismo en Amazon")))
         self.assertFalse(bool(block7_publisher._COMMERCIAL_MENTION_RE.search("Dime que no soy la única que almuerza café helado")))
+        self.assertFalse(bool(block7_publisher._COMMERCIAL_MENTION_RE.search("Día de tienda #TJMaxx #Compras #LatinaEnUSA")))
+
+    def test_10_every_daily_life_episode_passes_organic_ftc_preflight_without_false_positive(self):
+        """Regression for Marisol 12-10 05:46Z: no DailyLife episode caption may collide with _COMMERCIAL_MENTION_RE."""
+        import block7_publisher
+        for pk, episodes in block9_strategist.DAILY_LIFE_EPISODES.items():
+            for ep in episodes:
+                cap = str(ep.get("caption") or "").strip()
+                self.assertTrue(cap, f"Empty caption on {pk}/{ep.get('episode_id')}")
+                matched = block7_publisher._COMMERCIAL_MENTION_RE.findall(cap)
+                self.assertEqual(
+                    matched,
+                    [],
+                    f"DailyLife episode {pk}/{ep.get('episode_id')} collided with _COMMERCIAL_MENTION_RE ({matched}): {cap}",
+                )
+                ok, errs, _ = block7_publisher.lint_reel_caption(cap, require_ad_disclosure=False)
+                self.assertTrue(ok, f"DailyLife episode {pk}/{ep.get('episode_id')} failed organic lint: {errs}")
 
 
 if __name__ == "__main__":

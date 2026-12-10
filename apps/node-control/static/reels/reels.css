@@ -195,7 +195,7 @@ html, body {
 }
 
 .container {
-  max-width: 780px;
+  max-width: 960px;
   margin: 0 auto;
   padding: 12px 14px 48px;
 }
@@ -684,3 +684,331 @@ html, body {
   color: var(--muted);
   line-height: 1.36;
 }
+
+/* Upgraded v2: Accessible Modern-Web-Guidance Tabs & 4 Interactive Charts */
+.view-tabs {
+  margin-top: 4px;
+}
+.view-tablist {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: inline proximity;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.view-tablist::-webkit-scrollbar { display: none; }
+.view-tab {
+  flex: none;
+  position: relative;
+  scroll-snap-align: start;
+  min-height: 42px;
+  padding: 0 14px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.view-tab:hover { color: var(--text); }
+.view-tab:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -3px;
+  border-radius: 8px;
+}
+.view-tab[aria-selected="true"] {
+  color: var(--cyan);
+}
+.view-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 8px 0;
+  border-block-end: 3px solid var(--cyan);
+}
+
+/* Keep padding/border off [role="tabpanel"] itself so hidden="until-found" leaves zero empty strip */
+.view-panel {
+  outline: none;
+}
+.tab-panel-body {
+  display: block;
+}
+
+.charts-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+@media (min-width: 720px) {
+  .charts-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.chart-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.chart-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chart-head h2 {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.chart-sub {
+  margin: 2px 0 0;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.chart-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Chart 1: Account Bars */
+.acc-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--bg);
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+  font-family: inherit;
+  width: 100%;
+}
+.acc-bar-row:hover {
+  border-color: var(--border);
+}
+.acc-bar-row.selected {
+  border-color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 9%, var(--bg));
+}
+.acc-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+.acc-bar-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+.acc-bar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.acc-bar-nums {
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  color: var(--muted);
+}
+.acc-bar-nums strong { color: var(--text); }
+.bar-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface2);
+  overflow: hidden;
+  display: flex;
+}
+.bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+/* Chart 2: SVG Scatter */
+.scatter-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.scatter-dot {
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+.scatter-dot:hover {
+  opacity: 1 !important;
+  stroke: var(--text);
+  stroke-width: 2;
+}
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.legend-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+/* Chart 3: Funnel */
+.funnel-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.funnel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 0.76rem;
+}
+.funnel-val {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.78rem;
+}
+.mini-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 4px;
+}
+.mini-kpi {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 7px 8px;
+}
+.mini-kpi .k {
+  font-size: 0.64rem;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mini-kpi .v {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+/* Chart 4: Geo Stacked Bar & Amazon Funnel */
+.geo-bar-wrap {
+  position: relative;
+  padding-top: 14px;
+}
+.geo-floor-tag {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  color: var(--amber);
+}
+.geo-stack {
+  position: relative;
+  height: 18px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  background: var(--surface2);
+}
+.geo-floor-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--amber);
+  z-index: 2;
+}
+.geo-seg { height: 100%; }
+.geo-seg.us { background: var(--emerald); }
+.geo-seg.other { background: var(--cyan); }
+.geo-seg.ma { background: var(--rose); }
+.geo-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Tab 3: Health & Ops */
+.ops-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+@media (min-width: 680px) {
+  .ops-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.ops-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ops-card h3 {
+  margin: 0;
+  font-size: 0.86rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ops-kv {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+.ops-kv:last-child { border-bottom: none; }
+.ops-kv .v {
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+.warn-item {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  line-height: 1.38;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--amber) 10%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--amber) 32%, transparent);
+  color: var(--text);
+  word-break: break-word;
+}
+.stat-val.rose { color: var(--rose); }

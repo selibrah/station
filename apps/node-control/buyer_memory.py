@@ -148,7 +148,8 @@ OBJECTION_RULES: list[tuple[str, str, re.Pattern[str]]] = [
     ("sugar_wellness_question", "Asked about sugar balance / wellness", re.compile(r"(az[uú]car|azucar|glucosa|diabetes|diabetis|diavet|insulina|regular\s+[eé]l\s+az)", re.I)),
     ("price_or_how_to_buy", "Asked price / how to order", re.compile(r"(cu[aá]nto|cuestan|pre\s*cio|price|c[oó]mo\s+(la|las)\s+(consigo|con\s*[cs]egir|tengo|compro)|conpra|compear|[bv]e[nm]den|p[aá]samelo|necesito\s+uno|nesesito\s+uno|d[oó]nde)", re.I)),
     ("wants_phone_order", "Asked for phone number / WhatsApp order", re.compile(r"(tel[eé]fono|\btlf\b|\bcel\b|llamar|whatsapp|wasap|\bwsp\b|n[uú]mero\s+para\s+pedir|por\s+tel[eé]fono)", re.I)),
-    ("english_amazon_friction", "Confused by English Amazon listing", re.compile(r"(est[aá]\s+en\s+ingl[eé]s|no\s+entiendo\s+amazon|no\s+s[eé]\s+usar\s+amazon|no\s+lo\s+encuentro)", re.I)),
+    ("english_amazon_friction", "Confused by English Amazon listing or Prime shipping", re.compile(r"(est[aá]\s+en\s+ingl[eé]s|en\s+ingl[eé]s|no\s+entiendo\s+amazon|no\s+s[eé]\s+usar\s+amazon|no\s+lo\s+encuentro|add\s+to\s+cart|env[ií]o\s+gratis|cu[aá]nto\s+tarda|\bprime\b)", re.I)),
+    ("label_ingredients_proof", "Wants 0g sugar / Ceylon Cinnamon nutrition label proof", re.compile(r"(etiqueta|tabla\s+nutricional|carbohidratos|edulcorante|stevia|ceil[aá]n|ceylon|\b0g\b|sin\s+az[uú]car)", re.I)),
 ]
 
 VIP_ALERT_RULES: list[tuple[str, re.Pattern[str]]] = [

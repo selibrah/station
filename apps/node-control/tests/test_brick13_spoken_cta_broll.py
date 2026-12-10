@@ -8,7 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from PIL import Image
+try:
+    from PIL import Image
+    HAS_PIL = True
+except ImportError:  # pragma: no cover - Termux / bare stdlib Python
+    Image = None  # type: ignore[assignment]
+    HAS_PIL = False
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -45,6 +50,7 @@ def _mean_volume_db(media_path: Path, *, ss: float, dur: float) -> float:
     return float(m.group(1)) if m else -91.0
 
 
+@unittest.skipUnless(HAS_PIL, "Pillow (PIL) not installed in this Python runtime")
 class TestBrick13SpokenCtaBroll(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -71,7 +77,8 @@ class TestBrick13SpokenCtaBroll(unittest.TestCase):
         for pk in ("sofia", "carlos", "lupita"):
             out_png = self.wd / f"cta_{pk}.png"
             bc.render_bio_cta_card_png(out_png, page_key=pk)
-            im = Image.open(out_png).convert("RGBA")
+            with Image.open(out_png) as _raw_im:
+                im = _raw_im.convert("RGBA")
             self.assertEqual(im.size, (1080, 1920))
             bbox = im.getbbox()
             self.assertIsNotNone(bbox)

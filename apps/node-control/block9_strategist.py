@@ -107,9 +107,9 @@ HOOK_GENE_CATALOG: list[dict[str, Any]] = [
         "hook_label": "Costco $100 4-in-1 Switch",
         "title_suffix": "Costco 4-in-1 Switch",
         "templates": {
-            "sofia": "Oye amiga, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar.",
-            "carlos": "Oye compa, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar.",
-            "lupita": "Oye mija, ¿sigues gastando cien dólares en Costco? Mira estas dos gomitas sin azúcar.",
+            "sofia": "Oye amiga, ¿sigues gastando cien dólares aquí en Estados Unidos? Mira estas dos gomitas sin azúcar.",
+            "carlos": "Oye compa, ¿sigues gastando cien dólares en Walgreens o Costco aquí en USA? Mira dos gomitas sin azúcar.",
+            "lupita": "Oye mija, ¿sigues gastando cien dólares en farmacias aquí en USA? Mira estas dos gomitas sin azúcar.",
             "elena": "Después de doce horas paradas no quiero cuatro frascos, dos gomitas ricas y listo. ¿Las conocías?",
             "hector": "En la calle no cargo polvos ni seis botes, dos gomitas en mi lonchera y sigo firme.",
             "marisol": "Antes tenía seis frascos gigantes ocupando la cocina, ahora dejo uno chiquito que sí termino.",
@@ -191,9 +191,222 @@ HOOK_GENE_CATALOG: list[dict[str, Any]] = [
             "lupita": "Antes del café de la mañana mija, mira por qué cambié las cápsulas por gomitas.",
         },
     },
+    # -----------------------------------------------------------------------
+    # S-TIER CREATOR-STOLEN TECHNIQUE GENES (Zero-Royalty Reverse-Engineered
+    # from Top 10 US Creators: @bobbyparrish, @katloya, @nourished_by_anne,
+    # @recetaslily, @latina.dietitian, @darrylpostelnick, @tata2fit, @costcokitchen)
+    # Every persona template is voice-unique (Jaccard < 0.55), has a proof token,
+    # ends with a binary debate/protective trigger, and passes zero-claim QA.
+    # -----------------------------------------------------------------------
+    {
+        "gene_id": "hook::label_flip_0g",
+        "hook_label": "Back-Label Flip 0g Azúcar (@bobbyparrish / RD)",
+        "title_suffix": "Back-Label Flip 0g",
+        "comment_engine_tier": "S",
+        "stolen_from": ["@bobbyparrish", "@the.bloodsugar.nutritionist", "@nourished_by_anne"],
+        "broll_cue": "flip_jar_to_supplement_facts_0g_ceylon_zoom",
+        "templates": {
+            "sofia": "Voltea el frasco: cero azúcar y canela de Ceilán en etiqueta. ¿Miras primero el azúcar o el precio?",
+            "carlos": "Revisa la tabla nutricional detrás del bote: sin azúcar y canela de Ceilán. ¿Lees etiquetas antes de comprar?",
+            "lupita": "Ojo mija, muchísimas gomitas traen jarabe; esta etiqueta marca cero azúcar real. ¿Ya checaste las tuyas?",
+            "elena": "Siempre giro la botella primero: cero azúcar añadida con canela de Ceilán. ¿Qué ingrediente te hace devolverlo?",
+            "hector": "Mi esposa revisó la tabla nutricional en Amazon: sin azúcar ni trucos. ¿Alguien más revisa el reverso?",
+            "marisol": "Mira la etiqueta real atrás: sin azúcar añadida y canela de Ceilán. ¿Prefieres sabor mora o cápsulas?",
+        },
+    },
+    {
+        "gene_id": "hook::cultural_cena_no_diet",
+        "hook_label": "Cena Latina Sin Dietas + Nunca en Ayunas (@katloya / @recetaslily)",
+        "title_suffix": "Cultural Cena Ritual",
+        "comment_engine_tier": "S",
+        "stolen_from": ["@katloya", "@latina.dietitian", "@recetaslily", "Sofia #5 (0.93% cmt)"],
+        "broll_cue": "authentic_latin_dinner_plate_plus_2_gummies",
+        "templates": {
+            "sofia": "Nunca tomes berberina en ayunas: dos gomitas sin azúcar con tu cena. ¿Mañana o noche para ti?",
+            "carlos": "Con estómago vacío muchos abandonan; disfruto mi carne asada y dos gomitas sin azúcar. ¿Desayuno o comida fuerte?",
+            "lupita": "Nadie me quita mis frijolitos, pero nunca sin comida: dos gomitas con canela de Ceilán. ¿Odias dietas tristes?",
+            "elena": "Mantengo mi plato colombiano normal y nunca en ayunas: dos gomitas sin azúcar. ¿Cuál horario te cuesta menos?",
+            "hector": "Al volver de ruta ceno comida casera, nunca en ayunas: dos gomitas sin azúcar. ¿Team cena o desayuno?",
+            "marisol": "Las dietas extremas fallan; jamás en ayunas, solo dos gomitas con canela de Ceilán. ¿Recuerdas tu dosis nocturna?",
+        },
+    },
+    {
+        "gene_id": "hook::costco_skip_amazon_swap",
+        "hook_label": "Skip en Costco -> 1 Swap Amazon (@nourished_by_anne / @costcokitchen)",
+        "title_suffix": "Costco Skip Amazon Swap",
+        "comment_engine_tier": "S",
+        "stolen_from": ["@nourished_by_anne", "@costcokitchen", "Sofia #7 (0.41% cmt)"],
+        "broll_cue": "costco_receipt_4_bottles_vs_single_rootation_jar",
+        "templates": {
+            "sofia": "Dejé cuatro botes caros en dólares aquí en USA por sesenta gomitas sin azúcar en Amazon. ¿Cuántos olvidas?",
+            "carlos": "Saqué cuenta en dólares aquí en USA: mejor un bote con canela de Ceilán en Amazon. ¿Tienda o línea?",
+            "lupita": "Mi alacena de botes caros en Walgreens acabó; ahora un frasco sin azúcar en Amazon. ¿Terminas tus frascos?",
+            "elena": "En Target saco básicos, pero mis gomitas sin azúcar llegan directo por Amazon EE. UU. ¿Qué pides en línea?",
+            "hector": "Pagar cien dólares por cuatro tarros en Costco USA sobra; prefiero sesenta gomitas sin azúcar. ¿Cuántos acumulas?",
+            "marisol": "Dejé botes jumbo en Costco USA por sesenta gomitas con canela de Ceilán en Amazon. ¿Jumbo o mensual?",
+        },
+    },
+    {
+        "gene_id": "hook::horse_pills_vs_gummies",
+        "hook_label": "4 Pastillas Gigantes vs 2 Gomitas (@darrylpostelnick / @tata2fit)",
+        "title_suffix": "4 Horse Pills vs 2 Gummies",
+        "comment_engine_tier": "S",
+        "stolen_from": ["@darrylpostelnick", "@tata2fit", "@tinamargaris"],
+        "broll_cue": "counter_drop_4_giant_capsules_sweep_to_2_gummies",
+        "templates": {
+            "sofia": "Me cansé de tragar cuatro cápsulas enormes; cambié a dos gomitas sin azúcar. ¿Te cuestan las pastillas grandes?",
+            "carlos": "A los cincuenta ya dejé esas cuatro pastillas amargas por dos gomitas sin azúcar. ¿Cápsulas o gomitas suaves?",
+            "lupita": "Esas tabletas viejas parecen piedras mija; mejor dos gomitas con canela de Ceilán. ¿Dejaste frascos por tamaño?",
+            "elena": "Si la cápsula raspa la garganta uno abandona; con gomitas sin azúcar sí cumplo. ¿Eres constante con pastillas?",
+            "hector": "En el camión tragar tabletas gigantes es tortura; llevo gomitas con canela de Ceilán. ¿Pastillas amargas o gomitas?",
+            "marisol": "Mis amigas mayores odian cápsulas polvosas; cambiar a gomitas sin azúcar facilita todo. ¿Qué formato prefieres cada noche?",
+        },
+    },
+    {
+        "gene_id": "hook::binary_state_debate",
+        "hook_label": "US State Geo-Signal + Timing Debate (ManyChat Turbo)",
+        "title_suffix": "US Geo Binary Debate",
+        "comment_engine_tier": "S",
+        "stolen_from": ["High-Velocity US Comment Creators", "Sofia #5 Geo Filter"],
+        "broll_cue": "us_prime_box_unboxing_with_jar_closeup",
+        "templates": {
+            "sofia": "Pregunta para Estados Unidos: sesenta gomitas sin azúcar con canela de Ceilán en Amazon. ¿Desde qué estado nos ves?",
+            "carlos": "En Texas y California buscan gomitas sin azúcar de canela de Ceilán en Amazon. ¿De qué ciudad escribes compa?",
+            "lupita": "Me encanta leer desde dónde saludan aquí: mi rutina de gomitas sin azúcar. ¿Ya probaste la berberina allá?",
+            "elena": "De Florida hasta Nueva York preguntan por etiqueta sin azúcar en Amazon. ¿Desde qué estado nos acompañas hoy?",
+            "hector": "Recorriendo Texas aprendí que lo simple gana: gomitas con canela de Ceilán en Amazon. ¿Desde qué estado saludas?",
+            "marisol": "Saludos a nuestra gente latina: sesenta gomitas sin azúcar con canela de Ceilán. ¿Nos ves desde Texas o California?",
+        },
+    },
+    {
+        "gene_id": "hook::english_amazon_inoculation",
+        "hook_label": "Pre-Click English Amazon Inoculation (@katloya / @teresa_hurtado)",
+        "title_suffix": "English Amazon Guide",
+        "comment_engine_tier": "S",
+        "stolen_from": ["@katloya", "@teresa_hurtado", "84.7% Click->ATC Fix"],
+        "broll_cue": "amazon_en_page_add_to_cart_visual_guide",
+        "templates": {
+            "sofia": "Ojo en Amazon: la página abre en inglés con cero azúcar, toca Add to Cart. ¿Te confunde pedir así?",
+            "carlos": "No está en Walmart, solo Amazon con ficha en inglés y sin azúcar. ¿Prefieres pedir en línea o tienda?",
+            "lupita": "No te asustes si sale en inglés mija: busca el frasco vino sin azúcar. ¿Necesitas ayuda para ubicarla?",
+            "elena": "Tip rápido contra copias: las sesenta gomitas sin azúcar salen en inglés en Amazon. ¿Revisas etiqueta antes?",
+            "hector": "Para no confundirte en el teléfono: en Amazon sale en inglés con canela de Ceilán. ¿Compras seguido allí?",
+            "marisol": "La ficha aparece en inglés porque es marca local con cero azúcar y etiqueta clara. ¿Reconoces el frasco oficial?",
+        },
+    },
 ]
 
 _GENE_CATALOG_BY_ID: dict[str, dict[str, Any]] = {g["gene_id"]: g for g in HOOK_GENE_CATALOG}
+
+CREATOR_STOLEN_GENE_IDS: tuple[str, ...] = (
+    "hook::label_flip_0g",
+    "hook::cultural_cena_no_diet",
+    "hook::costco_skip_amazon_swap",
+    "hook::horse_pills_vs_gummies",
+    "hook::binary_state_debate",
+    "hook::english_amazon_inoculation",
+)
+
+_COMMENT_TRIGGER_RE = re.compile(
+    r"(\?|¿|\bnunca\b|\bjam[aá]s\b|\bojo\b|\berror\b|\bvs\.?\b|\bprefieres\b|\bcu[aá]nt[oa]s?\b|\bdesde\s+qu[eé]\b|\bteam\b)",
+    re.I,
+)
+_PROOF_TOKEN_RE = re.compile(
+    r"(\b0g\b|sin\s+az[uú]car|cero\s+az[uú]car|canela\s+de\s+ceil[aá]n|etiqueta|tabla\s+nutricional|\bamazon\b|en\s+ingl[eé]s|add\s+to\s+cart|\bcostco\b|\b(?:60|sesenta)\s+gomitas\b)",
+    re.I,
+)
+_MEDICAL_CURE_BAN_RE = re.compile(
+    r"(\bcura\b|\bcurar\b|\bsana\s+la\s+diabetes\b|\bozempic\b|\breemplaza\s+(?:tu|la)\s+(?:insulina|metformina|medicina)\b|\btrata\s+la\s+diabetes\b|\bguarantee[ds]?\s+weight\s+loss\b)",
+    re.I,
+)
+
+
+def compute_script_jaccard(text_a: str, text_b: str) -> float:
+    """Compute normalized word-set Jaccard similarity between two scripts (anti-clone uniqueness check)."""
+    stop = {"de", "la", "el", "en", "y", "a", "los", "las", "un", "una", "por", "con", "para", "que", "es", "se", "tu", "mi", "me", "te", "lo", "al", "del"}
+    toks_a = {w for w in re.findall(r"[a-z0-9áéíóúüñ]+", (text_a or "").lower()) if len(w) >= 2 and w not in stop}
+    toks_b = {w for w in re.findall(r"[a-z0-9áéíóúüñ]+", (text_b or "").lower()) if len(w) >= 2 and w not in stop}
+    if not toks_a or not toks_b:
+        return 0.0
+    return round(len(toks_a & toks_b) / len(toks_a | toks_b), 3)
+
+
+def lint_comment_engine_script(
+    script_text: str,
+    *,
+    sibling_scripts: list[str] | None = None,
+    require_binary_trigger: bool = True,
+    max_sibling_jaccard: float = 0.55,
+) -> dict[str, Any]:
+    """Deterministic pre-render Comment-Engine & Anti-Clone Linter (0 LLM tokens).
+
+    Enforces the 4 hard lessons stolen from Top 10 US Creators & Sofia #5/#7:
+      1. Zero medical-cure / Ozempic ban violations (fail-closed)
+      2. Forced Comment Trigger (binary question or protective ritual rule)
+      3. Concrete Proof Token (0g sugar, Ceylon Cinnamon, label flip, Costco/Amazon EN cue)
+      4. Sibling Persona Uniqueness (Jaccard < 0.55 across Sofia/Carlos/Lupita/Elena/Hector/Marisol)
+    """
+    txt = (script_text or "").strip()
+    errors: list[str] = []
+    warnings: list[str] = []
+    score = 0
+
+    if len(txt) < 35:
+        errors.append("Script too short (<35 chars)")
+
+    med_hits = [m.group(0) for m in _MEDICAL_CURE_BAN_RE.finditer(txt)]
+    if med_hits:
+        errors.append(f"Banned medical/Ozempic claim detected: {med_hits}")
+    else:
+        score += 25
+
+    has_trigger = bool(_COMMENT_TRIGGER_RE.search(txt))
+    if has_trigger:
+        score += 30
+    elif require_binary_trigger:
+        errors.append("Missing Comment-Engine trigger (add binary question '?' or protective rule like 'nunca en ayunas')")
+    else:
+        warnings.append("Passive statement without debate trigger")
+
+    proof_matches = list(_PROOF_TOKEN_RE.finditer(txt))
+    has_proof = len(proof_matches) >= 1
+    if len(proof_matches) >= 2:
+        score += 25
+    elif len(proof_matches) == 1:
+        score += 18
+        warnings.append("Only 1 proof token; consider pairing 0g sugar/Ceilán with Amazon EE. UU. cue")
+    else:
+        errors.append("Missing concrete proof token (0g azúcar, canela de Ceilán, etiqueta, or Amazon EE. UU.)")
+
+    max_jacc = 0.0
+    for sib in (sibling_scripts or []):
+        j = compute_script_jaccard(txt, sib)
+        if j > max_jacc:
+            max_jacc = j
+    if sibling_scripts:
+        if max_jacc >= float(max_sibling_jaccard):
+            errors.append(f"Sibling copy-paste clone rejected (Jaccard={max_jacc:.2f} >= {max_sibling_jaccard:.2f})")
+        else:
+            score += 20
+    else:
+        score += 20
+
+    return {
+        "passed": len(errors) == 0 and score >= 75,
+        "score": min(100, score),
+        "has_comment_trigger": has_trigger,
+        "has_proof_token": has_proof,
+        "proof_count": len(proof_matches),
+        "medical_violations": med_hits,
+        "max_sibling_jaccard": max_jacc,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def get_creator_stolen_genes() -> list[dict[str, Any]]:
+    """Return the 6 S-tier Creator-Stolen technique genes ready for autopilot / Factory selection."""
+    return [_GENE_CATALOG_BY_ID[gid] for gid in CREATOR_STOLEN_GENE_IDS if gid in _GENE_CATALOG_BY_ID]
 
 # Hollywood Daily-Life Sitcom & Soft-Bridge Episode Bank (0% medical claims, 14-18w, Andromeda Set-tagged)
 DAILY_LIFE_EPISODES: dict[str, list[dict[str, Any]]] = {
@@ -299,7 +512,7 @@ DAILY_LIFE_EPISODES: dict[str, list[dict[str, Any]]] = {
             "title": "Solo Fui por una Toalla",
             "spoken_line": "Entré a TJ Maxx solo por una toalla… y salí con tres velas que ni necesitaba. ¿Me entienden?",
             "visual_prompt": "Handheld 9:16 vertical eye-level candid video walking across a sunny Orlando store parking lot holding a reusable shopping tote bag, covering her mouth laughing guiltily at camera, natural bright daylight movement.",
-            "caption": "Prometí que solo iba por una toalla y terminé adoptando tres velas y una taza 😂🛍️ ¿Qué tienda tiene ese efecto mágico en ustedes? 👇 #TJMaxx #Compras #LatinaEnUSA",
+            "caption": "Prometí que solo iba por una toalla y terminé adoptando tres velas y una taza 😂🛍️ ¿Qué tienda tiene ese efecto mágico en ustedes? 👇 #TJMaxx #VidaReal #LatinaEnUSA",
         },
         {
             "episode_id": "marisol_ep4_alacena_frascos",
@@ -782,6 +995,120 @@ def create_phone_experiment(
     return {"ok": True, "experiment": rec}
 
 
+def _hook_tokens(text: str) -> set[str]:
+    cleaned = re.sub(r"[^a-z0-9áéíóúüñ]+", " ", (text or "").lower())
+    stop = {"para", "como", "pero", "este", "esta", "esto", "aqui", "solo", "mas", "con", "sin", "por", "las", "los", "una", "que", "del"}
+    return {w for w in cleaned.split() if len(w) >= 4 and w not in stop}
+
+
+def reconcile_phone_experiments(
+    *,
+    custom_exps_file: Path | None = None,
+    meta_cache_file: Path | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Closed-loop telemetry hydrator: joins block9_experiments.json against block8_meta_cache.json
+    and published_reels so EXP-P01/EXP-P02 record real top_views, top_comments, comment_rate_pct, and variants."""
+    exp_path = custom_exps_file or CUSTOM_EXPS_FILE
+    items = _read_json(exp_path, [])
+    if not isinstance(items, list) or not items:
+        return {"ok": True, "updated": 0, "experiments": []}
+
+    mcache = _read_json(meta_cache_file or block8_insights.META_CACHE_FILE, {})
+    meta_reels = list(mcache.get("reels") or mcache.get("top_reels") or []) if isinstance(mcache, dict) else []
+
+    pub_rows: list[dict[str, Any]] = []
+    p_db = Path(db_path) if db_path else block7_publisher.STATE_DB
+    if p_db.exists():
+        try:
+            conn = sqlite3.connect(str(p_db), timeout=10.0)
+            try:
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "published_reels" in tables:
+                    for fn, cap, pname, ts_val in conn.execute(
+                        "SELECT filename, caption, page_name, ts FROM published_reels ORDER BY ts DESC LIMIT 200"
+                    ).fetchall():
+                        pub_rows.append({"filename": fn or "", "caption": cap or "", "page_name": pname or "", "ts": float(ts_val or 0.0)})
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+    updated = 0
+    for exp in items:
+        if not isinstance(exp, dict):
+            continue
+        eid = str(exp.get("exp_id") or "").lower()
+        arm_a_toks = _hook_tokens(str(exp.get("arm_a_hook") or ""))
+        arm_b_toks = _hook_tokens(str(exp.get("arm_b_hook") or ""))
+        title_toks = _hook_tokens(str(exp.get("title") or ""))
+        all_toks = arm_a_toks | arm_b_toks | title_toks
+
+        matched_variants: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for r in meta_reels:
+            if not isinstance(r, dict):
+                continue
+            cap = str(r.get("caption") or "")
+            fn = str(r.get("filename") or "")
+            hay = f"{cap} {fn}".lower()
+            cap_toks = _hook_tokens(hay)
+            overlap_a = len(arm_a_toks & cap_toks)
+            overlap_b = len(arm_b_toks & cap_toks)
+            direct_id = bool(eid and eid in hay)
+            if not (direct_id or overlap_a >= 2 or overlap_b >= 2 or len(all_toks & cap_toks) >= 3):
+                continue
+            vkey = f"{str(r.get('page_key') or '').lower()}:{cap[:48].lower()}"
+            if vkey in seen_keys:
+                continue
+            seen_keys.add(vkey)
+            views_i = int(r.get("views") or 0)
+            cmts_i = int(r.get("comments") or 0)
+            arm_label = "A" if overlap_a >= overlap_b else "B"
+            matched_variants.append({
+                "arm": arm_label,
+                "page_key": str(r.get("page_key") or ""),
+                "caption": cap[:90],
+                "filename": fn,
+                "views": views_i,
+                "comments": cmts_i,
+                "comment_rate_pct": round(100.0 * cmts_i / views_i, 3) if views_i > 0 else 0.0,
+                "hold_3s_pct": r.get("hold_3s_pct"),
+            })
+
+        # Fallback: record published_reels filenames matching exp_id even before Meta Insights syncs views
+        for pr in pub_rows:
+            hay = f"{pr['filename']} {pr['caption']}".lower()
+            if eid and eid in hay:
+                vkey = f"pub:{pr['filename'].lower()}"
+                if vkey not in seen_keys:
+                    seen_keys.add(vkey)
+                    matched_variants.append({
+                        "arm": "A",
+                        "page_key": str(pr["page_name"]).lower(),
+                        "caption": str(pr["caption"])[:90],
+                        "filename": pr["filename"],
+                        "views": 0,
+                        "comments": 0,
+                        "comment_rate_pct": 0.0,
+                        "hold_3s_pct": None,
+                    })
+
+        if matched_variants:
+            matched_variants.sort(key=lambda x: (-x["comment_rate_pct"], -x["views"]))
+            exp["variants"] = matched_variants[:12]
+            exp["variants_count"] = len(matched_variants)
+            exp["top_views"] = max(v["views"] for v in matched_variants)
+            exp["top_comments"] = max(v["comments"] for v in matched_variants)
+            exp["best_comment_rate_pct"] = max(v["comment_rate_pct"] for v in matched_variants)
+            exp["reconciled_at"] = time.time()
+            updated += 1
+
+    if updated > 0:
+        _write_json(exp_path, items)
+    return {"ok": True, "updated": updated, "experiments": items}
+
+
 def _default_visual_for_page(page_key: str) -> str:
     pk = (page_key or "sofia").strip().lower()
     if pk == "carlos":
@@ -799,19 +1126,19 @@ def _default_visual_for_page(page_key: str) -> str:
     if pk == "elena":
         return (
             "Handheld smartphone selfie in sunlit Miami kitchen, warm 52yo Colombian-American woman with tortoiseshell glasses "
-            "and dark curly low bun in soft coral blouse holding the matte-burgundy Rootation Berberine Gummies jar upright at chest level, "
+            "and dark curly low bun in soft coral blouse holding the matte-burgundy Rootation Berberine Gummies jar upright at chest-high eye-level, "
             "natural Florida morning window light, slight handheld sway."
         )
     if pk == "hector":
         return (
             "Handheld smartphone video inside a parked white Texas delivery van cab in daylight, 44yo Salvadoran-American man "
-            "in plain navy cap and charcoal polo holding the matte-burgundy Rootation Berberine Gummies jar next to his blue lunch cooler, "
+            "in plain navy cap and charcoal polo holding the matte-burgundy Rootation Berberine Gummies jar upright at chest-high eye-level next to his blue lunch cooler, "
             "bright windshield daylight, slight handheld sway."
         )
     if pk == "marisol":
         return (
             "Handheld smartphone selfie at a bright Orlando hair-stylist station, lively 41yo Puerto Rican-American woman "
-            "with voluminous chestnut-auburn curls in matte black stylist apron over terracotta top holding the matte-burgundy Rootation Berberine Gummies jar upright at chest level, "
+            "with voluminous chestnut-auburn curls in matte black stylist apron over terracotta top holding the matte-burgundy Rootation Berberine Gummies jar upright at chest-high eye-level, "
             "warm natural daylight, slight handheld sway."
         )
     return (
@@ -1567,7 +1894,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
 
             emit("ok", "smart_ready_first", f"Smart Ready-First ({pg_name}, 0 cr): Drafting #ad caption for existing PASS Reel {ready_pick['name']}...", page_key=pk)
             cap_res = block7_publisher.draft_reel_caption_ai(ready_pick["name"], angle="Smart Ready-First", page_key=pk)
-            caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else f"Descubre la rutina diaria con Rootation. Mira el enlace en mi bio #ad #Bienestar #Berberina"
+            caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else "Descubre la rutina diaria con Rootation solo en Amazon EE. UU. 🇺🇸 Mira el enlace en mi bio #ad #LatinosEnUSA #AmazonUSA"
             sched_label = "ready_to_post/ (Ready Only)"
             sched_err = ""
             if cfg["auto_publish_mode"] == "schedule_prime" and open_slot:
@@ -1878,7 +2205,7 @@ def run_autopilot_cycle(on_event: Any = None, *, force: bool = False, dry_run: b
         else:
             emit("ok", "drafting_caption", f"Stage 4/5 ({pg_name}): Drafting compliant #ad caption for {final_file} ($0)...", page_key=pk)
             cap_res = block7_publisher.draft_reel_caption_ai(final_file, angle=title, page_key=pk)
-            caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else f"{arm_a} Mira el enlace en mi bio #ad #Bienestar #Berberina"
+            caption = cap_res.get("caption") if (cap_res.get("ok") and cap_res.get("lint_ok")) else f"{arm_a} Solo en Amazon EE. UU. 🇺🇸 Mira el enlace en mi bio #ad #LatinosEnUSA #AmazonUSA"
 
         # Stage 5: Schedule for next staggered US Prime Time (or leave ready_only)
         sched_label = "ready_to_post/ (Ready Only)"
@@ -2284,7 +2611,12 @@ def mine_live_objections(db_path: Path | None = None, limit: int = 8) -> dict[st
             try:
                 tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                 if "buyer_messages" in tables:
-                    for (body,) in conn.execute("SELECT body FROM buyer_messages ORDER BY ts DESC LIMIT 300").fetchall():
+                    # Strictly inbound buyer messages ONLY — never mine our own outbound replies!
+                    for (body,) in conn.execute(
+                        "SELECT body FROM buyer_messages "
+                        "WHERE LOWER(COALESCE(direction, 'in')) IN ('in', 'inbound', 'buyer') "
+                        "ORDER BY ts DESC LIMIT 300"
+                    ).fetchall():
                         if body and str(body).strip():
                             corpus.append(str(body).strip())
                 if "buyer_profiles" in tables:
@@ -2296,10 +2628,8 @@ def mine_live_objections(db_path: Path | None = None, limit: int = 8) -> dict[st
                                     corpus.extend(str(v).strip() for v in vals if str(v).strip())
                             except Exception:
                                 pass
-                if "brave_sends" in tables:
-                    for (rtxt,) in conn.execute("SELECT reply_text FROM brave_sends ORDER BY ts DESC LIMIT 200").fetchall():
-                        if rtxt and str(rtxt).strip():
-                            corpus.append(str(rtxt).strip())
+                # NOTE: Deliberately do NOT scan outbound `brave_sends.reply_text` — scanning our own
+                # outbound LinkTwin replies previously polluted `amazon_envio` buyer objection counts!
             finally:
                 conn.close()
         except Exception:

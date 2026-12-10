@@ -30,7 +30,15 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+try:
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+    HAS_PIL = True
+except ImportError:  # pragma: no cover - bare stdlib / Termux phone runtime
+    Image = None  # type: ignore[assignment]
+    ImageDraw = None  # type: ignore[assignment]
+    ImageFilter = None  # type: ignore[assignment]
+    ImageFont = None  # type: ignore[assignment]
+    HAS_PIL = False
 
 try:
     import node_platform
@@ -1244,7 +1252,7 @@ def render_bio_cta_card_png(
     *,
     page_key: str = "sofia",
     headline: str = "ENLACE DIRECTO EN MI BIO",
-    subtext: str = "AMAZON EE. UU. · ROOTATION BERBERINE",
+    subtext: str = "0g AZÚCAR · AMAZON EE. UU. (EN INGLÉS)",
 ) -> Path:
     """Render a broadcast-grade high-contrast Bio-Pointer CTA card strictly inside Meta Reels safe zones.
 

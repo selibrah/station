@@ -96,30 +96,37 @@ def _ledger_is_blocked(
     inbound_text: str = "",
     db_path: Path | None = None,
 ) -> tuple[bool, str]:
-    fn = getattr(engagement_ledger, "is_permanently_blocked", None)
+    fn = getattr(engagement_ledger, "is_permanently_blocked", None) if engagement_ledger is not None else None
     if not callable(fn):
-        return False, ""
+        return True, "ledger_unavailable_fail_closed"
     try:
         res = fn(asset_id, channel, actor_name, post_key=post_key, inbound_text=inbound_text, db_path=db_path)
         if isinstance(res, tuple) and len(res) >= 2:
             return bool(res[0]), str(res[1] or "")
         return bool(res), ""
     except Exception as e:
-        logger.debug("engagement_ledger.is_permanently_blocked error: %s", e)
-        return False, ""
+        logger.warning("engagement_ledger.is_permanently_blocked error (fail-closed): %s", e)
+        return True, f"ledger_error_fail_closed: {str(e)[:100]}"
 
 
 def _ledger_begin_send_intent(**kwargs: Any) -> dict[str, Any]:
-    fn = getattr(engagement_ledger, "begin_send_intent", None)
+    fn = getattr(engagement_ledger, "begin_send_intent", None) if engagement_ledger is not None else None
     if not callable(fn):
-        return {"allowed": True, "reason": "", "item_id": None, "attempt_id": None, "idem_key": ""}
+        return {"allowed": False, "reason": "ledger_unavailable_fail_closed", "item_id": None, "attempt_id": None, "idem_key": ""}
     try:
         res = fn(**kwargs)
     except TypeError:
         kw2 = dict(kwargs)
         kw2.pop("post_key", None)
-        res = fn(**kw2)
-    return dict(res) if isinstance(res, dict) else {"allowed": bool(res), "reason": ""}
+        try:
+            res = fn(**kw2)
+        except Exception as e:
+            logger.warning("engagement_ledger.begin_send_intent error (fail-closed): %s", e)
+            return {"allowed": False, "reason": f"ledger_error_fail_closed: {str(e)[:100]}", "item_id": None, "attempt_id": None, "idem_key": ""}
+    except Exception as e:
+        logger.warning("engagement_ledger.begin_send_intent error (fail-closed): %s", e)
+        return {"allowed": False, "reason": f"ledger_error_fail_closed: {str(e)[:100]}", "item_id": None, "attempt_id": None, "idem_key": ""}
+    return dict(res) if isinstance(res, dict) else {"allowed": False, "reason": "ledger_invalid_response_fail_closed"}
 
 
 def _ledger_confirm(item_id: Any, attempt_id: Any, **kwargs: Any) -> None:

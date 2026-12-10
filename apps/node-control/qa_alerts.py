@@ -357,6 +357,126 @@ def flush_p1_batch(
         return {"ok": True, "flushed": len(q), "alert": rec}
 
 
+def is_us_prime_hours_est(now_ts: float | None = None) -> bool:
+    """Return True during 09:00–23:00 America/New_York active US buyer window."""
+    ts = float(now_ts if now_ts is not None else time.time())
+    try:
+        tz = ZoneInfo("America/New_York") if ZoneInfo is not None else timezone(timedelta(hours=-5))
+    except Exception:
+        tz = timezone(timedelta(hours=-5))
+    dt = datetime.fromtimestamp(ts, tz=tz)
+    return 9 <= dt.hour < 23
+
+
+def evaluate_silent_failure_alerts(
+    *,
+    webhook_telemetry: dict[str, Any] | None = None,
+    lens_sync: dict[str, Any] | None = None,
+    sandbox_reports: list[dict[str, Any]] | None = None,
+    node_label: str = "Node",
+    phase2_active: bool = True,
+    silence_threshold_sec: float = 7200.0,
+    now_ts: float | None = None,
+    state_file: Path | None = None,
+    log_file: Path | None = None,
+    alerts_file: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Fail-loud silent-failure detector for webhook 401 bursts, US-hour webhook silence,
+    Amazon Lens Facebook disconnection, and 3x-0-view account sandbox freezes."""
+    emitted: list[dict[str, Any]] = []
+    now = float(now_ts if now_ts is not None else time.time())
+    wt = webhook_telemetry or {}
+
+    # 1. Webhook 401 burst / streak (catches ManyChat header wipe like the Dec 9 4-hour silent 401 bug!)
+    streak_401 = int(wt.get("webhook_401_streak") or 0)
+    recent_401 = int(wt.get("webhook_401_recent_15m") or 0)
+    if streak_401 >= 2 or recent_401 >= 2:
+        emitted.append(
+            emit_alert(
+                tier="P0",
+                dedup_key=f"webhook_401_burst:{node_label}",
+                title=f"{node_label} · Phase 2 Webhook 401 Auth Failure",
+                body=(
+                    f"Detected {recent_401} webhook 401 rejection(s) (streak={streak_401}) on "
+                    f"{wt.get('last_401_path') or '/api/v1/webhooks/manychat/*'}: "
+                    f"{wt.get('last_401_error') or 'Missing/invalid X-Webhook-Secret'}"
+                ),
+                page_key="sofia",
+                now_ts=now,
+                state_file=state_file,
+                log_file=log_file,
+                alerts_file=alerts_file,
+            )
+        )
+
+    # 2. US-prime-hour webhook silence (> 2h with zero OK webhooks while Phase 2 is active)
+    last_ok_ts = float(wt.get("last_webhook_ok_ts") or 0.0)
+    if phase2_active and last_ok_ts > 0.0 and is_us_prime_hours_est(now):
+        silent_sec = now - last_ok_ts
+        if silent_sec >= float(silence_threshold_sec):
+            emitted.append(
+                emit_alert(
+                    tier="P0",
+                    dedup_key=f"webhook_silence:{node_label}",
+                    title=f"{node_label} · Phase 2 Webhook Silence ({round(silent_sec / 3600.0, 1)}h)",
+                    body=(
+                        f"Zero successful ManyChat/Meta webhooks for {int(silent_sec // 60)} min during US prime hours. "
+                        "Inspect ManyChat Logs & Tailscale Funnel immediately."
+                    ),
+                    page_key="sofia",
+                    now_ts=now,
+                    state_file=state_file,
+                    log_file=log_file,
+                    alerts_file=alerts_file,
+                )
+            )
+
+    # 3. Amazon Lens Facebook login disconnect detection
+    ls = lens_sync or {}
+    lens_err = str(ls.get("error") or ls.get("warning") or ls.get("fb_status") or "").lower()
+    lens_disconnected = (
+        ls.get("fb_connected") is False
+        or ls.get("lens_connected") is False
+        or ("lost its connection" in lens_err)
+        or ("facebook login" in lens_err and "disconnect" in lens_err)
+        or ("stopped updating" in lens_err)
+    )
+    if lens_disconnected:
+        emitted.append(
+            emit_alert(
+                tier="P0",
+                dedup_key=f"lens_fb_disconnected:{node_label}",
+                title=f"{node_label} · Amazon Lens Facebook Connection Lost",
+                body="Amazon Lens reports Facebook login disconnected — attribution accounts stopped updating. Reconnect FB in Lens.",
+                page_key="fleet",
+                now_ts=now,
+                state_file=state_file,
+                log_file=log_file,
+                alerts_file=alerts_file,
+            )
+        )
+
+    # 4. Account sandbox / shadowban stall (e.g., Marisol 0/0/0v on Phone #2)
+    for rep in (sandbox_reports or []):
+        if isinstance(rep, dict) and rep.get("sandboxed"):
+            pk = str(rep.get("page_key") or "unknown").lower()
+            emitted.append(
+                emit_alert(
+                    tier="P0",
+                    dedup_key=f"account_sandbox:{pk}",
+                    title=f"{node_label} · Account Sandbox Freeze ({pk})",
+                    body=str(rep.get("reason") or f"{pk} hit >=3 consecutive <=5v Reels or <12% 3s hold; posting frozen."),
+                    page_key=pk,
+                    now_ts=now,
+                    state_file=state_file,
+                    log_file=log_file,
+                    alerts_file=alerts_file,
+                )
+            )
+
+    return emitted
+
+
 def evaluate_watchdog_alerts(
     *,
     hw_gates: dict[str, Any],

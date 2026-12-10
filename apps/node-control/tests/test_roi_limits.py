@@ -151,6 +151,11 @@ class TestRoiLimitsPhase1(unittest.TestCase):
         pf = self.tmp_dir / "sim_pages.json"
         pages_registry.load_pages(pf)
         pages_registry.update_page("lupita", {"asset_id": "1538148346050856"}, pages_file=pf)
+        _pgs = pages_registry.load_pages(pf)
+        for _p in _pgs:
+            if _p.get("page_key") == "lupita":
+                _p["warmup_started_at"] = time.time()
+        pages_registry.save_pages(_pgs, pf)
 
         db_p = self.tmp_dir / "sim_rates.db"
         conn = block3_closer.init_db(db_p)
@@ -205,6 +210,11 @@ class TestRoiLimitsPhase1(unittest.TestCase):
         pf = self.tmp_dir / "sched_pages.json"
         pages_registry.load_pages(pf)
         pages_registry.update_page("lupita", {"asset_id": "1538148346050856"}, pages_file=pf)
+        _pgs = pages_registry.load_pages(pf)
+        for _p in _pgs:
+            if _p.get("page_key") == "lupita":
+                _p["warmup_started_at"] = time.time()
+        pages_registry.save_pages(_pgs, pf)
 
         now_ts = datetime(2026, 12, 7, 13, 0, tzinfo=timezone.utc).timestamp()
         with mock.patch.object(pages_registry, "PAGES_FILE", pf):
@@ -308,7 +318,7 @@ class TestRoiLimitsPhase1(unittest.TestCase):
             self.assertTrue(pre_override["ok"])
 
             block7_publisher.save_config({"max_per_day": 0}, cfg_file=cfg_f)
-            rates = block7_publisher.get_publish_rates(db_path=db_p, page_key="sofia")
+            rates = block7_publisher.get_publish_rates(db_path=db_p, page_key="sofia", now_ts=now_ts)
             self.assertEqual(rates["max_day"], 9)  # 4 + 3 + 2
             self.assertEqual(rates["by_page"]["sofia"]["day_count"], 1)
             self.assertEqual(rates["by_page"]["sofia"]["max_day"], 4)
@@ -317,6 +327,11 @@ class TestRoiLimitsPhase1(unittest.TestCase):
         pf = self.tmp_dir / "cockpit_pages.json"
         pages_registry.load_pages(pf)
         pages_registry.update_page("lupita", {"asset_id": "1538148346050856"}, pages_file=pf)
+        _pgs = pages_registry.load_pages(pf)
+        for _p in _pgs:
+            if _p.get("page_key") == "lupita":
+                _p["warmup_started_at"] = time.time()
+        pages_registry.save_pages(_pgs, pf)
 
         db_p = self.tmp_dir / "cockpit.db"
         block3_closer.init_db(db_p).close()

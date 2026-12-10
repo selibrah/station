@@ -849,9 +849,19 @@ def _check_revenue_watchdog(on_event: Any = None) -> None:
         pass
     try:
         b5 = block5_links.build_link_registry()
-        us_pct = (b5.get("geo") or {}).get("us_pct_external")
+        geo = b5.get("geo") or {}
+        us_pct = geo.get("us_pct_external")
         if us_pct is not None and float(us_pct) < 70.0:
-            on_event("warn", f"Block 8 watchdog: US external traffic dropped to {float(us_pct):.1f}% (<70%)")
+            per_slug = geo.get("per_slug") if isinstance(geo.get("per_slug"), dict) else {}
+            detail_parts: list[str] = []
+            for sl, sgeo in sorted(per_slug.items(), key=lambda kv: -int((kv[1] or {}).get("external_total") or 0))[:4]:
+                if not isinstance(sgeo, dict) or sgeo.get("us_pct_external") is None:
+                    continue
+                sp = float(sgeo["us_pct_external"])
+                tag = "OK" if sp >= 70.0 else f"LOW:{sgeo.get('top_country') or 'non-US'}"
+                detail_parts.append(f"{sl}={sp:.1f}%({tag})")
+            suffix = f" [{' · '.join(detail_parts)}]" if detail_parts else ""
+            on_event("warn", f"Block 8 watchdog: US external traffic dropped to {float(us_pct):.1f}% (<70%){suffix}")
     except Exception:
         pass
 
@@ -1263,6 +1273,12 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
             continue
         r_pk = _infer_page_key_from_name(r.get("page") or "Sofía Bienestar")
         page_reel_views[r_pk] = page_reel_views.get(r_pk, 0) + max(0, int(r.get("views") or 0))
+    page_reel_comments: dict[str, int] = {}
+    for r in raw_rows:
+        if not isinstance(r, dict):
+            continue
+        r_pk = str(r.get("page_key") or "").strip().lower() or _infer_page_key_from_name(r.get("page") or "")
+        page_reel_comments[r_pk] = page_reel_comments.get(r_pk, 0) + max(0, int(r.get("comments") or 0))
 
     top_reels: list[dict[str, Any]] = []
     for r in raw_rows:
@@ -1276,13 +1292,21 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
         shares_i = int(r.get("shares") or 0)
         saves_i = int(r.get("saves") or 0)
         eng_tot = likes_i + cmts_i + shares_i + saves_i
+        cmt_rate_pct = round(100.0 * cmts_i / views_i, 3) if views_i > 0 else 0.0
 
         acc = acc_by_pk.get(pk) or {}
         pg_views_denom = max(int(acc.get("views") or 0), page_reel_views.get(pk, 0))
+        pg_cmts_denom = page_reel_comments.get(pk, 0)
         pg_clicks = int(acc.get("linktwin_clicks") or 0) or int(acc.get("lens_clicks") or 0)
         pg_sales = float(acc.get("sales_usd") or 0.0)
         if views_i > 0 and pg_views_denom > 0:
-            pg_share = views_i / pg_views_denom
+            view_share = views_i / pg_views_denom
+            if pg_cmts_denom > 0:
+                cmt_share = cmts_i / pg_cmts_denom
+                # Comment-intent drives DM/LinkTwin conversion (93.5% of Sofia comments came from 2 Comment Engines)
+                pg_share = (0.70 * cmt_share) + (0.30 * view_share)
+            else:
+                pg_share = view_share
             est_clicks = round(pg_clicks * pg_share, 1) if pg_clicks > 0 else 0.0
             est_rev = round(pg_sales * pg_share, 2) if pg_sales > 0 else 0.0
         else:
@@ -1301,6 +1325,7 @@ def collect_block8_status(*, meta_cache_file: Path | None = None, sync_file: Pat
             "avg_watch_sec": r.get("avg_watch_sec"),
             "likes": likes_i,
             "comments": cmts_i,
+            "comment_rate_pct": cmt_rate_pct,
             "shares": shares_i,
             "saves": saves_i,
             "engagement_rate_pct": round(100.0 * eng_tot / views_i, 2) if views_i > 0 else None,
@@ -1455,7 +1480,16 @@ def _grade_hook_gene(
     clicks: int,
     rpm_per_1k_views: float,
     median_rpm: float,
+    comments: int = 0,
+    comment_rate_pct: float = 0.0,
 ) -> tuple[str, float, str]:
+    # Comment-Engine override (breaks Goodhart's Law on passive views): >=0.40% comment rate with >=20 comments
+    # (e.g., Sofia #5 0.93%/676c & #7 0.41%/279c) is a proven DM-conversion engine!
+    if comments >= 20 and comment_rate_pct >= 0.40:
+        return "WINNER", GRADE_WEIGHTS["WINNER"], (
+            f"Comment Engine ({comments} cmts, {comment_rate_pct:.2f}% cmt rate >= 0.40%, {clicks} clicks)"
+        )
+
     winner_rpm_floor = max(1.5, median_rpm * 1.25)
     if (reels_count >= 2 or clicks >= 10) and (
         rpm_per_1k_views >= winner_rpm_floor or (hold_3s_pct >= 35.0 and clicks >= 8)
@@ -1468,19 +1502,21 @@ def _grade_hook_gene(
     if (
         (reels_count >= 3 or views >= 5000)
         and (hold_3s_pct < 24.0 or clicks == 0)
+        and comment_rate_pct < 0.15
         and rpm_per_1k_views < prune_rpm_ceil
     ):
         return "PRUNE", GRADE_WEIGHTS["PRUNE"], (
-            f"Low retention ({hold_3s_pct:.1f}% hold, {clicks} clicks) & RPM ${rpm_per_1k_views:.2f} < ${prune_rpm_ceil:.2f}"
+            f"Low retention ({hold_3s_pct:.1f}% hold, {clicks} clicks, {comment_rate_pct:.2f}% cmt rate) & RPM ${rpm_per_1k_views:.2f} < ${prune_rpm_ceil:.2f}"
         )
 
     if reels_count >= 1 and (
-        hold_3s_pct >= 30.0
+        comment_rate_pct >= 0.25
+        or hold_3s_pct >= 30.0
         or clicks >= 3
         or (median_rpm > 0 and rpm_per_1k_views >= median_rpm * 0.85)
     ):
         return "SCALE", GRADE_WEIGHTS["SCALE"], (
-            f"Positive signal ({hold_3s_pct:.1f}% hold, {clicks} clicks, RPM ${rpm_per_1k_views:.2f})"
+            f"Positive signal ({hold_3s_pct:.1f}% hold, {comment_rate_pct:.2f}% cmt rate, {clicks} clicks, RPM ${rpm_per_1k_views:.2f})"
         )
 
     return "TEST", GRADE_WEIGHTS["TEST"], "Exploration sample — gather more Reels & clicks"
@@ -1884,6 +1920,9 @@ def build_hook_revenue_attribution(
         else:
             attr_mode = "page_bio_fallback"
 
+        cmts_i = int(g.get("comments") or 0)
+        cmt_rate_f = round(100.0 * cmts_i / views_i, 3) if views_i > 0 else 0.0
+
         grade, weight, grade_reason = _grade_hook_gene(
             reels_count=int(g["reels_count"]),
             views=views_i,
@@ -1891,6 +1930,8 @@ def build_hook_revenue_attribution(
             clicks=clicks_i,
             rpm_per_1k_views=rpm_f,
             median_rpm=median_rpm,
+            comments=cmts_i,
+            comment_rate_pct=cmt_rate_f,
         )
         grade_counts[grade] = grade_counts.get(grade, 0) + 1
 
@@ -1900,6 +1941,8 @@ def build_hook_revenue_attribution(
             "page_keys": sorted(g["page_keys"]),
             "reels_count": int(g["reels_count"]),
             "views": views_i,
+            "comments": cmts_i,
+            "comment_rate_pct": cmt_rate_f,
             "hold_3s_pct": hold_f,
             "clicks": clicks_i,
             "ctr_pct": ctr_f,

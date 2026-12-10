@@ -17,10 +17,37 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+_PROXY_LOCK = threading.Lock()
+_PROXY_STATS: dict[str, int | float] = {
+    "forwarded_ok": 0,
+    "upstream_401_count": 0,
+    "upstream_5xx_count": 0,
+    "last_401_ts": 0.0,
+    "last_ok_ts": 0.0,
+}
+
+
+def get_proxy_stats() -> dict[str, int | float]:
+    with _PROXY_LOCK:
+        return dict(_PROXY_STATS)
+
+
+def reset_proxy_stats() -> None:
+    with _PROXY_LOCK:
+        _PROXY_STATS.update({
+            "forwarded_ok": 0,
+            "upstream_401_count": 0,
+            "upstream_5xx_count": 0,
+            "last_401_ts": 0.0,
+            "last_ok_ts": 0.0,
+        })
 
 LISTEN_HOST = os.environ.get("WEBHOOK_EDGE_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("WEBHOOK_EDGE_PORT", "19846"))
@@ -69,19 +96,33 @@ class WebhookEdgeHandler(BaseHTTPRequestHandler):
             with urllib.request.urlopen(req, timeout=25.0) as resp:
                 data = resp.read()
                 ctype = resp.headers.get("Content-Type") or "application/json; charset=utf-8"
+                with _PROXY_LOCK:
+                    _PROXY_STATS["forwarded_ok"] = int(_PROXY_STATS["forwarded_ok"]) + 1
+                    _PROXY_STATS["last_ok_ts"] = time.time()
                 self._send_bytes(resp.status, data, ctype)
         except urllib.error.HTTPError as e:
             data = e.read()
             ctype = e.headers.get("Content-Type") or "application/json; charset=utf-8"
+            with _PROXY_LOCK:
+                if e.code == 401:
+                    _PROXY_STATS["upstream_401_count"] = int(_PROXY_STATS["upstream_401_count"]) + 1
+                    _PROXY_STATS["last_401_ts"] = time.time()
+                elif e.code >= 500:
+                    _PROXY_STATS["upstream_5xx_count"] = int(_PROXY_STATS["upstream_5xx_count"]) + 1
             self._send_bytes(e.code, data, ctype)
         except Exception as exc:
+            with _PROXY_LOCK:
+                _PROXY_STATS["upstream_5xx_count"] = int(_PROXY_STATS["upstream_5xx_count"]) + 1
             err = json.dumps({"ok": False, "error": f"Upstream unreachable: {str(exc)[:140]}"}).encode("utf-8")
             self._send_bytes(502, err)
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/webhook-health":
-            self._send_bytes(200, json.dumps({"ok": True, "edge": "phase2-webhook-only"}).encode("utf-8"))
+            self._send_bytes(
+                200,
+                json.dumps({"ok": True, "edge": "phase2-webhook-only", **get_proxy_stats()}).encode("utf-8"),
+            )
             return
         if parsed.path not in ALLOWED_GET_PATHS:
             self._send_bytes(404, b'{"ok":false,"error":"Not found"}')
