@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.station.fleet-immune</string>
+  <key>WorkingDirectory</key>
+  <string>/Users/rocket/.station</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/Users/rocket</string>
+    <key>STATION_ROOT</key>
+    <string>/Users/rocket/Downloads/Station v2</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/python3</string>
+    <string>/Users/rocket/.station/bin/fleet_immune_system.py</string>
+    <string>--once</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>600</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/station_fleet_immune.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/station_fleet_immune.log</string>
+</dict>
+</plist>

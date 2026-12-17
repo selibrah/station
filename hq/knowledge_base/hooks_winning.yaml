@@ -1,0 +1,94 @@
+# Every.to COMPOUND Knowledge Base — Verified Winning Hooks & Anti-Patterns
+schema_version: compound_kb.v1
+category: hooks_winning
+updated_at_utc: "2026-12-17T09:50:00Z"
+primary_sources:
+  - fleet-performance-viewer/data/duckdb_waterfall_report.json
+  - fleet-performance-viewer/data/dashboard_payload.json
+  - plans/rootation_coach_hooks_bank.json
+  - plans/crazy_lab_batch1_en_exp01.json
+
+economics_anchor:
+  bio_weight: 0.974
+  dm_weight: 0.0256
+  bio_commission_pct: 150.0
+  dm_commission_pct: 50.0
+  bio_payout_per_order_usd: 68.93
+  fleet_baseline_rpm_usd_per_1m: 1157.49
+  target_fixed_funnel_rpm_usd_per_1m: 3755.00
+
+winning_hooks:
+  - id: sofia_bio150_dinner_gummies
+    title: "Sofia Bio-150% Dinner Cravings Routine"
+    pillar: avatar_confessional
+    language: es-US
+    source_video_id: "sofia::41d395d15d"
+    verified_views: 251184
+    verified_comments: 3476
+    engagement_rate_pct: 1.38
+    page_hold_3s_pct: 37.5
+    page_bio_ctr_pct: 5.16
+    page_us_bio_share_pct: 83.31
+    bio_us_clicks: 494
+    dm_us_clicks: 27
+    min_duration_sec: 14.5
+    max_duration_sec: 22.0
+    opening_hook_template: "2 gomitas cero azúcar con mi cena y adiós antojos nocturnos."
+    cta_template: "Enlace directo en mi bio para ver Rootation Berberine Gummies."
+    why_it_wins: "Immediate product-in-hand clarity, 0g sugar cravings routine, 83.31% US buyer traffic, 94.8% Bio-150% click routing."
+
+  - id: mathis_1_body_n_2s_prehooks
+    title: "Mathis 1 Winning Body x N 2-Second Pre-Hooks"
+    pillar: pure_tof_hybrid
+    language: bilingual
+    recommended_prehooks_per_body: 4
+    prehook_duration_sec: 2.0
+    body_min_duration_sec: 14.5
+    andromeda_max_cosine_sim: 0.82
+    opening_hook_template: "She walked past the cookie table three times and did not touch one."
+    cta_template: "Link in bio for Rootation Berberine Gummies (0g sugar)."
+    why_it_wins: "Multiplies proven high-ATC bodies across fresh 2s visual interrupts while keeping Andromeda cosine similarity <= 0.82."
+
+  - id: crazy_lab_24cr_fooh_hook_pivot
+    title: "Crazy Lab 24-Credit Single-Clip FOOH Hook Pivot"
+    pillar: fooh_visual_shock
+    language: en-US
+    flow_credits_budget: 24
+    max_credits_hard_cap: 45
+    min_duration_sec: 14.5
+    opening_hook_template: "IMAX macro kitchen spectacle: giant sugar cube tower vs two 0g-sugar red gummies."
+    cta_template: "Tap the link in bio for Rootation Berberine Gummies."
+    why_it_wins: "Captures broad Meta Andromeda retrieval pockets at 24 Flow credits per clip instead of burning 72cr multi-shot blends."
+
+  - id: label_audit_0g_sugar_berberine
+    title: "Label Audit & Ingredient Proof (0g Sugar + 500mg Berberine)"
+    pillar: label_audit_proof
+    language: bilingual
+    min_duration_sec: 15.0
+    jar_min_visible_sec: 10.0
+    opening_hook_template: "Flip the bottle before you buy another sugary gummy: 0g sugar, 500mg Berberine + Ceylon Cinnamon."
+    cta_template: "Full ingredient label is linked right in my bio."
+    why_it_wins: "Filters out low-intent viewers early and lifts US Click-to-ATC well above the 27.5% fleet average."
+
+  - id: skeptic_to_buyer_after_five
+    title: "Skeptic-to-Buyer Nighttime Routine Story Arc"
+    pillar: skeptic_to_buyer
+    language: en-US
+    min_duration_sec: 15.5
+    opening_hook_template: "I rolled my eyes at every gummy ad until 9 PM cravings hit on a double shift."
+    cta_template: "Check the bio link for the exact red jar I keep on my counter."
+    why_it_wins: "Addresses top mined buyer objections directly with zero FDA medical claims and strong US purchase intent."
+
+anti_patterns:
+  - id: vampire_carlos_314_atc_clickbait
+    title: "Vampire Carlos 3.14% ATC / 9.3s Curiosity Clickbait"
+    source_video_id: "carlos::59c21f7300"
+    observed_views: 367235
+    page_total_views: 548200
+    page_bio_us_clicks: 93
+    page_bio_ctr_pct: 2.74
+    page_us_bio_share_pct: 51.38
+    observed_atc_pct: 3.14
+    vampire_atc_threshold_pct: 6.0
+    action: "KILL_AND_REPLACE_WITH_SOFIA_BIO150_TEMPLATE"
+    root_cause: "Short 9.3s broad-curiosity receipt hook pulled 48.6% non-US LATAM curiosity traffic and collapsed ATC to 3.14%."

@@ -1,0 +1,76 @@
+{
+  "schema_version": "hook_dna_genome.v1",
+  "genome_version": 1,
+  "updated_at_utc": "2026-12-17T09:50:00Z",
+  "lineage_parent_sha256": "genesis_wave3_baseline",
+  "objective": {
+    "primary_metric": "bio150_net_rpm_usd_per_1m_views",
+    "bio_weight": 0.974,
+    "dm_weight": 0.0256,
+    "bio_payout_per_order_usd": 68.93,
+    "baseline_fleet_rpm_usd_per_1m": 1157.49,
+    "target_fixed_funnel_rpm_usd_per_1m": 3755.0
+  },
+  "hard_locks": {
+    "morocco_dev_clicks_exact": 280,
+    "retired_personas": [
+      "maya"
+    ],
+    "frozen_personas": [
+      "marisol"
+    ],
+    "sofia_forbidden_hashtags": [
+      "#higgsfield"
+    ],
+    "andromeda_max_cosine": 0.82,
+    "min_duration_sec": 14.5,
+    "min_jar_visible_sec": 10.0,
+    "caption_above_fold_max_chars": 110
+  },
+  "active_alleles": {
+    "pre_hook_archetypes": {
+      "avatar_confessional": 0.30,
+      "label_audit_proof": 0.25,
+      "fooh_visual_shock": 0.20,
+      "skeptic_to_buyer": 0.15,
+      "pure_tof_hybrid": 0.10
+    },
+    "bio_cta_phrasings": {
+      "es-US": [
+        "2 gomitas cero azúcar con mi cena — enlace directo de Rootation en mi bio.",
+        "Revisa la etiqueta 0g azúcar de Rootation Berberine Gummies en el link de mi bio.",
+        "Mi rutina nocturna sin antojos dulces — el enlace oficial está arriba en mi bio."
+      ],
+      "en-US": [
+        "0g sugar Rootation Berberine Gummies in my evening routine — link in bio.",
+        "Check the full 500mg Berberine + Ceylon Cinnamon label via the link in my bio.",
+        "My 9 PM snack swap with zero added sugar — exact red jar linked in bio."
+      ]
+    },
+    "language_weights": {
+      "es-US": 0.65,
+      "en-US": 0.35
+    },
+    "persona_weights": {
+      "sofia": 0.56,
+      "carlos": 0.16,
+      "elena": 0.06,
+      "hector": 0.05,
+      "lupita": 0.04,
+      "denise": 0.03,
+      "grace": 0.03,
+      "ray": 0.03,
+      "marisol": 0.04
+    }
+  },
+  "bandit_hyperparams": {
+    "t6h_hold_weight": 0.35,
+    "t6h_completion_weight": 0.25,
+    "t6h_bio_intent_weight": 0.40,
+    "fatigue_decay_rate": 0.42,
+    "cooldown_hours_same_page": 72.0,
+    "recovery_tau_hours": 48.0,
+    "readmit_recovery_threshold": 0.65,
+    "vampire_atc_penalty_floor": 0.35
+  }
+}

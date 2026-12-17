@@ -1,0 +1,192 @@
+# Every.to COMPOUND Knowledge Base — Canonical 9-Page Active Roster & Persona Playbooks
+schema_version: compound_kb.v1
+category: persona_playbooks
+updated_at_utc: "2026-12-17T09:50:00Z"
+
+# Permanent retirement list — NEVER generate, schedule, or activate any entry here.
+retired_personas:
+  - maya
+
+active_roster_summary:
+  total_active_pages: 9
+  phone1_pages:
+    - sofia
+    - carlos
+    - lupita
+  phone2_pages:
+    - elena
+    - hector
+    - marisol
+  phone4_pages:
+    - grace
+    - denise
+    - ray
+
+personas:
+  - key: sofia
+    display_name: "Sofía Bienestar"
+    phone: phone1
+    language: es-US
+    is_partner_50_50: false
+    tier: tier1_champion
+    frozen: false
+    vampire_flag: false
+    baseline_views: 1100000
+    baseline_hold_3s_pct: 37.5
+    baseline_bio_us_clicks: 494
+    baseline_us_bio_share_pct: 83.31
+    forbidden_hashtags:
+      - "#higgsfield"
+    preferred_pillars:
+      - avatar_confessional
+      - label_audit_proof
+      - skeptic_to_buyer
+    cta_above_fold_template: "2 gomitas cero azúcar en mi rutina diaria — enlace directo en mi bio."
+
+  - key: carlos
+    display_name: "Carlos Rutina Real"
+    phone: phone1
+    language: es-US
+    is_partner_50_50: false
+    tier: tier1_rehab_vampire
+    frozen: false
+    vampire_flag: true
+    baseline_views: 548200
+    baseline_hold_3s_pct: 31.8
+    baseline_bio_us_clicks: 93
+    baseline_us_bio_share_pct: 51.38
+    rehab_directive: "Retire 9.3s curiosity clickbait (3.14% ATC); adopt Sofia Bio-150% >=14.5s product-intent template."
+    preferred_pillars:
+      - label_audit_proof
+      - skeptic_to_buyer
+    cta_above_fold_template: "Sin azúcar añadida y directo a mi rutina — link verificado en mi bio."
+
+  - key: lupita
+    display_name: "Doña Lupita"
+    phone: phone1
+    language: es-US
+    is_partner_50_50: false
+    tier: tier1_revive_zero_us
+    frozen: false
+    vampire_flag: false
+    baseline_views: 368
+    baseline_hold_3s_pct: 28.8
+    baseline_bio_us_clicks: 0
+    baseline_us_bio_share_pct: 0.0
+    preferred_pillars:
+      - avatar_confessional
+      - label_audit_proof
+    cta_above_fold_template: "Mi rutina de cocina sin azúcar con Rootation — mira el enlace en mi bio."
+
+  - key: elena
+    display_name: "Elena en Turno"
+    phone: phone2
+    language: es-US
+    is_partner_50_50: false
+    tier: tier1_revive_zero_us
+    frozen: false
+    vampire_flag: false
+    baseline_views: 91300
+    baseline_hold_3s_pct: 39.4
+    baseline_bio_us_clicks: 0
+    baseline_us_bio_share_pct: 0.0
+    preferred_pillars:
+      - avatar_confessional
+      - skeptic_to_buyer
+    cta_above_fold_template: "Turno largo y cero antojos dulces — el enlace de Rootation está en mi bio."
+
+  - key: hector
+    display_name: "Héctor en Ruta"
+    phone: phone2
+    language: es-US
+    is_partner_50_50: false
+    tier: tier1_revive_zero_us
+    frozen: false
+    vampire_flag: false
+    baseline_views: 22900
+    baseline_hold_3s_pct: 37.1
+    baseline_bio_us_clicks: 0
+    baseline_us_bio_share_pct: 0.0
+    preferred_pillars:
+      - avatar_confessional
+      - label_audit_proof
+    cta_above_fold_template: "En carretera prefiero 0g azúcar — Rootation Berberine Gummies en mi bio."
+
+  - key: marisol
+    display_name: "Marisol Al Día"
+    phone: phone2
+    language: es-US
+    is_partner_50_50: false
+    tier: tier1_frozen_ab_experiment
+    frozen: true
+    freeze_experiment_id: ab_es_pdp_marisol_20261214
+    freeze_reason: "Protected US Hispanic Spanish-PDP A/B test; DO NOT mutate bio link, angle, or slot allocation until experiment concludes."
+    vampire_flag: false
+    baseline_views: 123400
+    baseline_hold_3s_pct: 32.7
+    baseline_bio_us_clicks: 0
+    baseline_us_bio_share_pct: 0.0
+    preferred_pillars:
+      - avatar_confessional
+    cta_above_fold_template: "FROZEN_AB_ES_PDP_DO_NOT_MUTATE"
+
+  - key: grace
+    display_name: "Grace Daily Balance"
+    phone: phone4
+    language: en-US
+    is_partner_50_50: true
+    tier: partner_revive_zero_us
+    frozen: false
+    vampire_flag: false
+    baseline_views: 535
+    baseline_hold_3s_pct: 20.4
+    baseline_bio_us_clicks: 0
+    baseline_us_bio_share_pct: 0.0
+    preferred_pillars:
+      - label_audit_proof
+      - fooh_visual_shock
+    cta_above_fold_template: "0g sugar Berberine gummies in my evening routine — link in bio."
+
+  - key: denise
+    display_name: "Denise Real Routine"
+    phone: phone4
+    language: en-US
+    is_partner_50_50: true
+    tier: partner_revive_zero_us
+    frozen: false
+    vampire_flag: false
+    baseline_views: 854
+    baseline_hold_3s_pct: 30.2
+    baseline_bio_us_clicks: 0
+    baseline_us_bio_share_pct: 0.0
+    preferred_pillars:
+      - skeptic_to_buyer
+      - avatar_confessional
+    cta_above_fold_template: "My 9 PM snack swap with zero added sugar — check the link in my bio."
+
+  - key: ray
+    display_name: "Ray After Shift"
+    phone: phone4
+    language: en-US
+    is_partner_50_50: true
+    tier: partner_revive_zero_us
+    frozen: false
+    vampire_flag: false
+    baseline_views: 134
+    baseline_hold_3s_pct: 17.9
+    baseline_bio_us_clicks: 0
+    baseline_us_bio_share_pct: 0.0
+    preferred_pillars:
+      - avatar_confessional
+      - pure_tof_hybrid
+    cta_above_fold_template: "Late-shift routine with 0g sugar Rootation gummies — link in bio."
+
+sandbox_slots:
+  - key: claire_lab_en
+    slot: lab_slot_1
+    language: en-US
+    status: gated_creation_window
+  - key: valeria_lab_es
+    slot: lab_slot_2
+    language: es-US
+    status: staged

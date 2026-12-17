@@ -55,3 +55,24 @@ oauth_state.json*
 
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# Company OS v2 runtime ephemera, rendered vault media, logs & secrets
+scratch/
+outputs/
+logs/
+*.mp4
+*.mov
+*.wav
+*.duckdb
+*.duckdb.wal
+.env
+.env.*
+*.pem
+*.key
+*cookies*.json
+apps/node-control/data/partner_hub/.gym_hmac_secret
+plans/rendered_*/
+vision_v4/data/cutsheets/
+vision_v4/data/anatomy_zooms/
+

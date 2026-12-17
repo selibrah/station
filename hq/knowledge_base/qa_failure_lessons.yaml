@@ -1,0 +1,67 @@
+# Every.to COMPOUND Knowledge Base — Verified QA Failure Lessons & Structural Mitigations
+schema_version: compound_kb.v1
+category: qa_failure_lessons
+updated_at_utc: "2026-12-17T09:50:00Z"
+immutable_gate_notice: "NEVER weaken or edit scripts/pre_ship_media_qa_gate.py or scripts/preflight_browser_guard.py without CEO/Soufiane root countersign."
+
+lessons:
+  - id: whisper_rootation_phonetic_lesson
+    severity: P0
+    observed_failure: "10 of 14 scratch QA videos rejected with MISSING_SPOKEN_ROOTATION when Whisper transcribed 'Rootation' as 'rotation', 'rutacion', or 'rotacion'."
+    root_cause: "Fast or slurred brand pronunciation in AI voiceover without a deliberate syllabic pause before 'Berberine Gummies'."
+    upstream_fix: "Script explicit phonetic phrasing ('Root-ay-shun Berberine Gummies' in EN / crisp 'Rootation Berberine Gummies' with 150ms breath pause in ES) and pair with crisp front-facing official red jar OCR."
+    forbidden_shortcut: "Do NOT add ASR whitelists or patch pre_ship_media_qa_gate.py without root countersign."
+
+  - id: andromeda_similarity_ceiling
+    severity: P0
+    reject_code: ANDROMEDA_SIMILARITY_TOO_HIGH
+    threshold_max_cosine: 0.82
+    observed_failure: "Near-duplicate kitchen talking-head Reels collapse into one Meta Andromeda retrieval cluster, stalling reach around 1.5M-3M views/mo."
+    upstream_fix: "Enforce cosine_sim <= 0.82 across text + keyframe visual vectors before Flow credit spend and rotate across all 5 structural pillars."
+
+  - id: carlos_vampire_duration_floor
+    severity: P1
+    min_duration_sec: 14.5
+    observed_failure: "Clips around 9.3s produced high raw views (367k) with 3.14% ATC and 48.6% non-US leakage."
+    upstream_fix: "Require body duration >= 14.5s with explicit product-benefit proof and Bio-150% intent framing."
+
+  - id: red_jar_visibility_floor
+    severity: P0
+    min_jar_visible_sec: 10.0
+    official_ref_asset: "plans/flow_refs/01_Rootation_Jar_Official.jpg"
+    observed_failure: "Late or brief jar appearances drop buyer recognition and trigger PreShipMediaQAGate jar-fidelity rejects."
+    upstream_fix: "Keep official red Rootation jar clearly visible and unwarped for >= 10.0s; zero floating 2D stickers or unmasked white boxes."
+
+  - id: speech_tail_and_audio_spec
+    severity: P1
+    min_tail_pad_ms: 250
+    max_cold_start_silence_sec: 0.25
+    target_lufs: -14.0
+    sample_rate_hz: 48000
+    observed_failure: "Abrupt final-word clipping and quiet -22 LUFS openings hurt 3s hold and fail audio QA."
+    upstream_fix: "Enforce >= 250ms speech tail pad, <= 0.25s cold-start silence, 48kHz audio normalized to -14.0 LUFS."
+
+  - id: bio150_no_dm_bait_lock
+    severity: P0
+    banned_phrases:
+      - "Comenta PRECIO"
+      - "Comment LINK"
+      - "Comenta LINK"
+      - "DM me for link"
+      - "Comenta INFO"
+    observed_failure: "DM-bait routes buyers to 50% commission instead of 150% Bio Creator Connections and trips Meta engagement-bait suppression."
+    upstream_fix: "Always route CTA to Bio link above the fold (<= 110 chars, y_bottom <= 0.76)."
+
+  - id: fda_ftc_zero_medical_claims
+    severity: P0
+    banned_claim_terms:
+      - "cures diabetes"
+      - "lowers blood sugar"
+      - "burns belly fat"
+      - "guaranteed weight loss"
+      - "replaces metformin"
+      - "cura la diabetes"
+      - "baja el azucar en sangre"
+      - "quema grasa abdominal"
+    observed_failure: "Medical or weight-loss claims risk immediate Meta ad/page restriction and FDA/FTC compliance exposure."
+    upstream_fix: "Frame strictly around daily routine, 0g sugar gummy format, and managing sweet cravings."

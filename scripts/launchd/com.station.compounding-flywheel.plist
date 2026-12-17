@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.station.compounding-flywheel</string>
+  <key>WorkingDirectory</key>
+  <string>/Users/rocket/Downloads/Station v2</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/Users/rocket</string>
+    <key>ELEMENTAL_NO_CLIPBOARD</key>
+    <string>1</string>
+    <key>STATION_ROOT</key>
+    <string>/Users/rocket/Downloads/Station v2</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/python3</string>
+    <string>/Users/rocket/Downloads/Station v2/scripts/run_compounding_flywheel_daily.py</string>
+    <string>--once</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>6</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>/Users/rocket/Downloads/Station v2/logs/compounding_flywheel_daily.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/rocket/Downloads/Station v2/logs/compounding_flywheel_daily.log</string>
+</dict>
+</plist>

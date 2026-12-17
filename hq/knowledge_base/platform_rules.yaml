@@ -1,0 +1,77 @@
+# Every.to COMPOUND Knowledge Base — Hard Platform & Station v2 Safety Rules
+schema_version: compound_kb.v1
+category: platform_rules
+updated_at_utc: "2026-12-17T10:45:00Z"
+
+attribution_lag_policy:
+  amazon_orders_attribution_lag_hours: 48
+  mature_cohort_min_age_hours: 72
+  linktwin_clicks_lag_hours: 0
+  lag_window_status: PENDING_48H_LAG
+  leading_signals_0h_lag:
+    - views
+    - linktwin_us_clicks
+  forbidden_actions_in_lag_window:
+    - order_based_kill
+    - rpm_ratchet_revert
+    - raw_24h_48h_orders_over_clicks_cvr
+
+zero_click_attribution_lock:
+  morocco_dev_clicks_exact: 280
+  zero_external_http_calls: true
+  blocked_hosts:
+    - linktw.in
+    - linktwin.co
+    - amazon.com
+    - amzn.to
+    - a.co
+  approved_local_telemetry_sources:
+    - fleet-performance-viewer/data/duckdb_waterfall_report.json
+    - fleet-performance-viewer/data/dashboard_payload.json
+    - fleet-performance-viewer/data/snapshots.jsonl
+    - data/attribution_master_registry.json
+
+bio_150_economics:
+  bio_weight: 0.974
+  dm_weight: 0.0256
+  bio_commission_pct: 150.0
+  dm_commission_pct: 50.0
+  bio_payout_per_order_usd: 68.93
+  caption_above_fold_max_chars: 110
+  caption_y_bottom_max: 0.76
+  north_star_monthly_net_usd: 40000.0
+  stretch_monthly_net_usd: 100000.0
+
+andromeda_retrieval_diversity:
+  max_cosine_similarity: 0.82
+  fail_closed_reject_code: ANDROMEDA_SIMILARITY_TOO_HIGH
+  hook_decay_warning_pct: 20.0
+  required_structural_pillars:
+    - fooh_visual_shock
+    - avatar_confessional
+    - label_audit_proof
+    - skeptic_to_buyer
+    - pure_tof_hybrid
+
+device_and_publishing_locks:
+  p2_p4_cellular_only: true
+  p2_p4_required_wifi_state: 0
+  meta_ai_label_required: true
+  ig_crosspost_default: false
+  credential_isolated_publisher: apps/node-control/block7_publisher.py
+  refinery_lock_cli: scripts/station_refinery.py
+
+persona_and_experiment_locks:
+  retired_personas:
+    - maya
+  marisol_freeze_active: true
+  marisol_experiment_id: ab_es_pdp_marisol_20261214
+  sofia_forbidden_hashtags:
+    - "#higgsfield"
+
+operational_safety:
+  cash_budget_usd: 0.0
+  clipboard_lock_env: ELEMENTAL_NO_CLIPBOARD
+  clipboard_lock_flag: "--no-clipboard"
+  allow_push_origin_main: false
+  max_ralph_repair_rounds: 2
