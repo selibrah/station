@@ -1,0 +1,84 @@
+{
+  "schema_version": "1.0.0",
+  "compiled_at_utc": "2026-12-17T23:38:13Z",
+  "directives_count": 3,
+  "active_count": 3,
+  "expired_count": 0,
+  "active_ids": [
+    "2026-12-17_6h_full_auto_authorization",
+    "2026-12-17_fp_council_p0_p2_countersign",
+    "2026-12-17_remotion_native_flow_gemini_audit_law"
+  ],
+  "directives": [
+    {
+      "id": "2026-12-17_6h_full_auto_authorization",
+      "path": "ops/ceo_directives/2026-12-17_6h_full_auto_authorization.md",
+      "title": "CEO 6-Hour Full-Auto Sovereign Creative Authorization (2026-12-17 17:50Z -> 23:50Z)",
+      "status": "ACTIVE",
+      "issued_at_utc": "2026-12-17T17:50:00Z",
+      "expires_at_utc": "2026-12-17T23:50:00Z",
+      "scopes": [
+        "ceo",
+        "p1",
+        "p2",
+        "p4",
+        "remotion",
+        "flow",
+        "block7",
+        "preship_qa",
+        "bio_plumbing",
+        "multimodal_audit"
+      ],
+      "countersign_scopes": [],
+      "supersedes": null,
+      "sha256": "4622c27c8e3148eb1644929a7be11fdd476b6d4b85140e6ef435510aa40759b6",
+      "summary": "CEO 6-Hour Full-Auto Sovereign Creative Authorization (2026-12-17 17:50Z -> 23:50Z) — Window: ~6 hours (2026-12-17 17:50 UTC -> 2026-12-17 23:50 UTC) — Soufiane is away with mobile text access ONLY (cannot watch videos)."
+    },
+    {
+      "id": "2026-12-17_fp_council_p0_p2_countersign",
+      "path": "ops/ceo_directives/2026-12-17_fp_council_p0_p2_countersign.md",
+      "title": "CEO Directive: False-Positive Council Execution & P2 Root Countersign (2026-12-17T20:24:43Z)",
+      "status": "ACTIVE",
+      "issued_at_utc": "2026-12-17T20:24:43Z",
+      "expires_at_utc": null,
+      "scopes": [
+        "p1",
+        "p2",
+        "p4",
+        "hq1",
+        "preship_qa",
+        "bio_plumbing"
+      ],
+      "countersign_scopes": [
+        "scripts/pre_ship_media_qa_gate.py"
+      ],
+      "supersedes": null,
+      "sha256": "6655d3321d909303fcf78bb9cc38bca0ce42ee84d444c5974ee1dfbabf473275",
+      "summary": "CEO Directive: False-Positive Council Execution & P2 Root Countersign (2026-12-17T20:24:43Z) — Scope Approved ($0.00 spend, Builder != Verifier mandatory on EVERY slice):"
+    },
+    {
+      "id": "2026-12-17_remotion_native_flow_gemini_audit_law",
+      "path": "ops/ceo_directives/2026-12-17_remotion_native_flow_gemini_audit_law.md",
+      "title": "CEO Constitutional Directive — Google Flow Native Audio + Remotion Studio + Mandatory Gemini Model Eyes/Ears Gate",
+      "status": "ACTIVE",
+      "issued_at_utc": "2026-12-17T17:19:00Z",
+      "expires_at_utc": null,
+      "scopes": [
+        "ceo",
+        "p1",
+        "p2",
+        "p4",
+        "remotion",
+        "flow",
+        "block7",
+        "preship_qa",
+        "bio_plumbing",
+        "multimodal_audit"
+      ],
+      "countersign_scopes": [],
+      "supersedes": null,
+      "sha256": "d3ccde41e21a65b1c37d4a0b71c563165c5a2d77407e7e4d804c6b636e8f4d89",
+      "summary": "CEO Constitutional Directive — Google Flow Native Audio + Remotion Studio + Mandatory Gemini Model Eyes/Ears Gate — Status: MANDATORY — EFFECTIVE IMMEDIATELY"
+    }
+  ]
+}

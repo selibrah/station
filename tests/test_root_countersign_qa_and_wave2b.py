@@ -114,8 +114,21 @@ class TestRootCountersignQAGate(unittest.TestCase):
     def test_a_phonetic_aliases_pass_when_both_jar_and_ocr_pass(self) -> None:
         self.assertEqual(
             qa.ROOTATION_PHONETIC_ASR_ALIASES,
-            ("rotation", "rutacion", "rotacion", "rootasion", "rotasion", "rootation"),
+            (
+                "rotation",
+                "rutacion",
+                "rotacion",
+                "rootasion",
+                "rotasion",
+                "rootation",
+                "rutecion",
+                "rutasion",
+                "rutesion",
+                "rurutacion",
+                "rootacion",
+            ),
         )
+        self.assertNotIn("rutation", qa.ROOTATION_PHONETIC_ASR_ALIASES)
         # Test every authorized alias (including Spanish accented forms folded by fold_text)
         cases = [
             ("en", "Two zero sugar gummies with rotation before dinner on Amazon or tap the link in my bio."),
@@ -123,6 +136,11 @@ class TestRootCountersignQAGate(unittest.TestCase):
             ("es", "Tomo dos gomitas cero azucar de rotación antes de cenar en Amazon o en el enlace de mi bio."),
             ("es", "Tomo dos gomitas cero azucar de rootasion antes de cenar en Amazon o en el enlace de mi bio."),
             ("es", "Tomo dos gomitas cero azucar de rotasion antes de cenar en Amazon o en el enlace de mi bio."),
+            ("es", "Tomo dos gomitas cero azucar de ruteción antes de cenar en Amazon o en el enlace de mi bio."),
+            ("es", "Tomo dos gomitas cero azucar de rutasión antes de cenar en Amazon o en el enlace de mi bio."),
+            ("es", "Tomo dos gomitas cero azucar de rutesion antes de cenar en Amazon o en el enlace de mi bio."),
+            ("es", "Tomo dos gomitas cero azucar de rurutación antes de cenar en Amazon o en el enlace de mi bio."),
+            ("es", "Tomo dos gomitas cero azucar de rootación antes de cenar en Amazon o en el enlace de mi bio."),
             ("en", "Two zero sugar gummies from Rootation before dinner on Amazon or tap the link in my bio."),
         ]
         for lang, transcript in cases:
@@ -172,7 +190,8 @@ class TestRootCountersignQAGate(unittest.TestCase):
         self.assertFalse(rep_no_jar.metrics["jar_visual_passed"])
         self.assertFalse(rep_no_jar.metrics["rootation_phonetic_gate"]["phonetic_accepted"])
 
-        # Case 2: Jar fidelity FAILED via FLOATING_2D_STICKER_OVERLAY even though OCR has "Rootation"
+        # Case 2: RCS-4 decoupled FLOATING_2D_STICKER_OVERLAY still BLOCKS verdict (gate='visual_overlay')
+        # without falsely poisoning jar_visual_passed into a secondary MISSING_SPOKEN_ROOTATION cascade.
         rep_sticker = self.gate.evaluate(
             base_spec,
             dry_run=True,
@@ -180,8 +199,8 @@ class TestRootCountersignQAGate(unittest.TestCase):
             vision_override=_vision_bundle(jar_ok=True, sticker_anomaly=True),
         )
         self.assertFalse(rep_sticker.ok)
-        self.assertIn("MISSING_SPOKEN_ROOTATION", rep_sticker.failure_codes)
-        self.assertFalse(rep_sticker.metrics["jar_visual_passed"])
+        self.assertIn("FLOATING_2D_STICKER_OVERLAY", rep_sticker.failure_codes)
+        self.assertTrue(rep_sticker.metrics["jar_visual_passed"])
 
         # Case 3: --no-jar-check (require_jar_fidelity=False) MUST fail-closed for phonetic alias
         no_jar_spec = qa.QASpec(

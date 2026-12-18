@@ -1,0 +1,22 @@
+# Station Memory OS v1 — State Plane .gitignore
+# Tracked durable institutional memory:
+#   state/.gitignore
+#   state/decisions.jsonl
+#   state/decisions.tsv
+#
+# Git-ignored ephemeral SQLite WAL/SHM indexes, compiled caches, locks & runtime feeds:
+ledger.sqlite
+ledger.sqlite-wal
+ledger.sqlite-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+world_state.json
+leases.json
+discoveries.jsonl
+flow_balance_latest.json
+.*.lock
+*.lock
+*.tmp
+*.tmp.*
+__pycache__/

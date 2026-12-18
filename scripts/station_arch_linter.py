@@ -11,6 +11,9 @@ of Station v2 Hard Locks with exact, actionable remediation messages naming the 
   ARCH004_IMMUTABLE_GATE_EDIT   Un-countersigned edits/writes to preflight_browser_guard.py or pre_ship_media_qa_gate.py
   ARCH005_UNPROTECTED_PBCOPY    Unprotected pbcopy invocations without ELEMENTAL_NO_CLIPBOARD guard
   ARCH006_RETIRED_MODEL_STRING  Retired/banned model strings (flash_lite/flash-lite, 3.5-flash, 3.8-flash, argon, opus-4-6, sonnet-4-6)
+  NO_EDGE_TTS_OVERDUB                   Banned synthetic/robotic TTS (edge-tts, edge_tts, gtts, pyttsx3, elevenlabs) in active scripts
+  NO_L20_HOOK_TRIM_CLIP                 Hard-trimming trim/atrim=start>=0.5s in active mastering scripts (chops L20 0.0s-1.2s hook)
+  GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED  Fail-closed CEO Law C Model Eyes/Ears audit wiring & anti-bypass enforcement
 
 Usage:
   python3 scripts/station_arch_linter.py
@@ -39,8 +42,9 @@ IMMUTABLE_REL_PATHS = frozenset(
 )
 IMMUTABLE_PINNED_SHA256: dict[str, str] = {
     "scripts/preflight_browser_guard.py": "ab443ded84a53025d3fc73800eaa13f167e06e499aa4e0d97b39686406864667",
-    # Root Countersign Soufiane 2026-12-17T09:36Z conversation://ad5015c5-46fd-45bb-8b8d-ae1e31f92045
-    "scripts/pre_ship_media_qa_gate.py": "fb7b7776655661dc19927d877459047e829efd766823a8ccde78c1f1ff5b4cfc",
+    # Root Countersign Soufiane 2026-12-17T20:24:43Z (ops/ceo_directives/2026-12-17_fp_council_p0_p2_countersign.md)
+    # + HQ#2 Red-Gate Release 2026-12-17T21:04:04Z: FP Council P2 Precision Calibration (RCS-1..7, Retry #1 adversarial recall hardening)
+    "scripts/pre_ship_media_qa_gate.py": "fd31b830ad33c5f368fce37c3d0fd133b55ea839b4a4b86de18a774810f2a382",
 }
 IMMUTABLE_BASENAMES = frozenset(Path(p).name for p in IMMUTABLE_REL_PATHS)
 COUNTERSIGN_TOKEN_RE = re.compile(r"^ROOT-COUNTERSIGN-[A-Z0-9][A-Z0-9_-]{3,}$")
@@ -80,6 +84,18 @@ LEGACY_FROZEN_MODEL_FILES = frozenset(
         "apps/node-control/workers/lipsync_remix.py",
     }
 )
+LEGACY_FROZEN_TTS_FILES = frozenset(
+    {
+        "scripts/build_ayman_node2_bundle.py",
+        "scripts/colab_ultra/l4_sprint1_pipeline.py",
+        "scripts/crazy_lab_v2_pipeline.py",
+        "scripts/mac_lipsync_studio.py",
+        "apps/node-control/lipsync_cloner.py",
+        "apps/node-control/workers/lipsync_remix.py",
+        "plans/robot_tts_quarantine.json",
+    }
+)
+QUARANTINE_MANIFEST_REL = "plans/robot_tts_quarantine.json"
 
 REMEDIATIONS = {
     "ARCH001_ZERO_CLICK_VIOLATION": (
@@ -110,6 +126,22 @@ REMEDIATIONS = {
         "Retired/banned model string detected. Replace with Elemental v4.0 sanctioned tiers: "
         "'gemini-4-neon-xhigh' (Model='inherit') for architecture/code/verification, or "
         "'gemini-4-hydrogen-xhigh' (Model='flash') for multimodal QA/fast execution."
+    ),
+    "NO_EDGE_TTS_OVERDUB": (
+        "BANNED (NO_EDGE_TTS_OVERDUB): Robotic/synthetic TTS (edge-tts, edge_tts, gtts, pyttsx3, elevenlabs) "
+        "is permanently prohibited. Preserve 100% native Google Flow Veo-3 voice (FLOW_NATIVE_AUDIO_ONLY) "
+        "and edit ONLY via Remotion minimal montage (REMOTION_MINIMAL_MONTAGE_ONLY)."
+    ),
+    "NO_L20_HOOK_TRIM_CLIP": (
+        "BANNED (NO_L20_HOOK_TRIM_CLIP): Active mastering script hard-trims trim/atrim=start>=0.5s, chopping off "
+        "the L20 0.0s-1.2s Frame-1 physical motion hook. Trim ONLY tiny dead-start silence (<0.5s, L13) "
+        "and stitch/caption cleanly with Remotion (REMOTION_MINIMAL_MONTAGE_ONLY)."
+    ),
+    "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED": (
+        "BANNED (GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED — CEO Law C): Tools-only QA is insufficient. "
+        "Every video must pass an independent fresh Gemini multimodal watch+listen audit (6 axes /100, "
+        "independent_fresh_model=true, verdict=='SHIP', zero edge_tts/lipsync/jar-overlap killers; "
+        "grandfathered freeze ONLY for Marisol ab_es_pdp_marisol_20261214). Never bypass or forge Law C."
     ),
 }
 
@@ -152,6 +184,55 @@ _WRITE_CALL_ATTRS = frozenset(
     {"write_text", "write_bytes", "unlink", "replace", "copy", "copy2", "copyfile", "move", "remove", "rename", "renames", "truncate", "symlink_to", "hardlink_to"}
 )
 _MODEL_VAR_HINTS = ("model", "tier", "llm", "engine", "provider")
+_ROBOT_TTS_RE = re.compile(r"(?<![a-z0-9_])(edge[-_]tts|gtts|pyttsx3|elevenlabs)(?![a-z0-9_])", re.I)
+_ROBOT_TTS_MODULES = frozenset({"edge_tts", "gtts", "pyttsx3", "elevenlabs"})
+_TRIM_START_RE = re.compile(r"\b(a?trim)\s*=\s*start\s*=\s*([0-9]+(?:\.[0-9]+)?)", re.I)
+_L20_MAX_SAFE_TRIM_START_SEC = 0.5
+_LAW_C_BYPASS_RE = re.compile(
+    r"(?:require_multimodal_audit\s*=\s*False\b|"
+    r"(?:skip|bypass)_(?:multimodal|gemini)_audit\s*=\s*True\b|"
+    r"(?:tools_only_ship|preship_only_approve|skip_model_eyes_ears)\s*(?:=|:)\s*(?:True|true)\b|"
+    r"ROOTATION_ENFORCE_MULTIMODAL_AUDIT\s*=\s*['\"]?0['\"]?\b|"
+    r"--(?:skip|bypass)-(?:gemini|multimodal)-audit\b|"
+    r"['\"]?independent_fresh_model['\"]?\s*(?:=|:)\s*(?:False|false)\b)",
+    re.I,
+)
+_LAW_C_REQUIRED_AXES = (
+    "hook_0_3s_mute_first",
+    "audio_and_lipsync",
+    "visual_realism_persona",
+    "product_jar_fidelity",
+    "captions_and_safe_zones",
+    "sales_and_cta_compliance",
+)
+_LAW_C_BOOL_KILLERS = (
+    "edge_tts_detected",
+    "robot_tts_detected",
+    "synthetic_tts_detected",
+    "used_edge_tts",
+    "lipsync_desync",
+    "lipsync_mismatch",
+    "lipsync_killer",
+    "lip_desync",
+    "jar_overlap",
+    "caption_jar_overlap",
+    "caption_over_jar",
+    "jar_overlap_killer",
+)
+
+
+def _load_quarantined_legacy_scripts(repo_root: Path) -> frozenset[str]:
+    qpath = repo_root / QUARANTINE_MANIFEST_REL
+    if not qpath.is_file():
+        return frozenset()
+    try:
+        raw = json.loads(qpath.read_text(encoding="utf-8"))
+        items = raw.get("quarantined_legacy_scripts") if isinstance(raw, dict) else None
+        if isinstance(items, list):
+            return frozenset(str(x).strip().lstrip("./") for x in items if str(x).strip())
+    except Exception:
+        pass
+    return frozenset()
 
 
 def _rel_posix(path: Path, repo_root: Path) -> str | None:
@@ -391,6 +472,7 @@ def _lint_python_ast(
     text: str,
     *,
     countersigned: bool,
+    quarantined_legacy_scripts: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     violations: list[dict[str, Any]] = []
     lines = text.splitlines()
@@ -399,12 +481,19 @@ def _lint_python_ast(
     try:
         tree = ast.parse(text, filename=display_path)
     except SyntaxError:
-        return _lint_text_lines(path, rel, text, countersigned=countersigned)
+        return _lint_text_lines(
+            path,
+            rel,
+            text,
+            countersigned=countersigned,
+            quarantined_legacy_scripts=quarantined_legacy_scripts,
+        )
 
     doc_ids = _collect_docstring_nodes(tree)
     is_guard = _is_guard_or_audit(rel)
     allow_maya = is_guard or (rel in LEGACY_FROZEN_MAYA_FILES)
     allow_model = is_guard or (rel in LEGACY_FROZEN_MODEL_FILES)
+    allow_tts = is_guard or (rel in LEGACY_FROZEN_TTS_FILES) or (rel in quarantined_legacy_scripts)
     has_clipboard_guard = _has_runtime_clipboard_guard(tree, doc_ids)
     http_mod_aliases, http_direct_funcs = _collect_http_imports(tree)
     http_roots = _HTTP_ROOT_NAMES | http_mod_aliases
@@ -463,6 +552,43 @@ def _lint_python_ast(
                         f"Retired model token `{m_mod.group(1)}` found in string expression.",
                     )
                 )
+        if not allow_tts:
+            m_tts = _ROBOT_TTS_RE.search(val)
+            if m_tts:
+                violations.append(
+                    _make_violation(
+                        "NO_EDGE_TTS_OVERDUB",
+                        display_path,
+                        ln,
+                        snip,
+                        f"Banned robotic/synthetic TTS token `{m_tts.group(1)}` found in active script.",
+                    )
+                )
+            for m_trim in _TRIM_START_RE.finditer(val):
+                try:
+                    trim_val = float(m_trim.group(2))
+                except ValueError:
+                    continue
+                if trim_val >= _L20_MAX_SAFE_TRIM_START_SEC:
+                    violations.append(
+                        _make_violation(
+                            "NO_L20_HOOK_TRIM_CLIP",
+                            display_path,
+                            ln,
+                            snip,
+                            f"Hard trim `{m_trim.group(1)}=start={trim_val}` (>= {_L20_MAX_SAFE_TRIM_START_SEC}s) clips L20 Frame-1 hook.",
+                        )
+                    )
+        if not is_guard and _LAW_C_BYPASS_RE.search(val):
+            violations.append(
+                _make_violation(
+                    "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                    display_path,
+                    ln,
+                    snip,
+                    "Attempted bypass/forgery of CEO Law C Gemini Native Multimodal Audit gate detected in string expression.",
+                )
+            )
 
     def _check_var_binding(var_name: str, vals: list[str], ln: int, snip: str) -> None:
         t_low = var_name.lower()
@@ -490,8 +616,37 @@ def _lint_python_ast(
                 )
 
     for node in ast.walk(tree):
-        # --- AST Call inspections (Rules 1, 2, 3, 4, 5, 6) ---
-        if isinstance(node, ast.Call):
+        # --- AST Import inspections (NO_EDGE_TTS_OVERDUB) ---
+        if not allow_tts and isinstance(node, ast.Import):
+            ln, snip = _line(node)
+            for alias in node.names:
+                root_mod = alias.name.split(".")[0].lower()
+                if root_mod in _ROBOT_TTS_MODULES:
+                    violations.append(
+                        _make_violation(
+                            "NO_EDGE_TTS_OVERDUB",
+                            display_path,
+                            ln,
+                            snip,
+                            f"Banned synthetic TTS import `{alias.name}` detected.",
+                        )
+                    )
+        elif not allow_tts and isinstance(node, ast.ImportFrom):
+            ln, snip = _line(node)
+            root_mod = (node.module or "").split(".")[0].lower()
+            if root_mod in _ROBOT_TTS_MODULES:
+                violations.append(
+                    _make_violation(
+                        "NO_EDGE_TTS_OVERDUB",
+                        display_path,
+                        ln,
+                        snip,
+                        f"Banned synthetic TTS import from `{node.module}` detected.",
+                    )
+                )
+
+        # --- AST Call inspections (Rules 1, 2, 3, 4, 5, 6, NO_EDGE_TTS_OVERDUB, NO_L20_HOOK_TRIM_CLIP) ---
+        elif isinstance(node, ast.Call):
             fn = _call_name(node.func)
             base_attr = node.func.attr if isinstance(node.func, ast.Attribute) else (
                 node.func.id if isinstance(node.func, ast.Name) else ""
@@ -646,6 +801,68 @@ def _lint_python_ast(
                                     )
                                 )
 
+            # Rule 7 & 8: Subprocess/call robotic TTS or L20 hook hard-trim
+            if not allow_tts:
+                m_tts_call = _ROBOT_TTS_RE.search(joined_args)
+                if m_tts_call:
+                    violations.append(
+                        _make_violation(
+                            "NO_EDGE_TTS_OVERDUB",
+                            display_path,
+                            ln,
+                            snip,
+                            f"Call `{fn}` references banned robotic TTS `{m_tts_call.group(1)}`.",
+                        )
+                    )
+                for m_trim_call in _TRIM_START_RE.finditer(joined_args):
+                    try:
+                        trim_val = float(m_trim_call.group(2))
+                    except ValueError:
+                        continue
+                    if trim_val >= _L20_MAX_SAFE_TRIM_START_SEC:
+                        violations.append(
+                            _make_violation(
+                                "NO_L20_HOOK_TRIM_CLIP",
+                                display_path,
+                                ln,
+                                snip,
+                                f"Call `{fn}` hard-trims `{m_trim_call.group(1)}=start={trim_val}` (>= {_L20_MAX_SAFE_TRIM_START_SEC}s).",
+                            )
+                        )
+            if not is_guard:
+                for kw in node.keywords:
+                    k_low = (kw.arg or "").lower()
+                    if k_low == "require_multimodal_audit" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
+                        violations.append(
+                            _make_violation(
+                                "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                                display_path,
+                                ln,
+                                snip,
+                                f"Call `{fn}` disables CEO Law C gate (`require_multimodal_audit=False`).",
+                            )
+                        )
+                    if k_low in ("skip_multimodal_audit", "bypass_multimodal_audit", "skip_gemini_audit", "tools_only_ship", "preship_only_approve", "skip_model_eyes_ears") and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                        violations.append(
+                            _make_violation(
+                                "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                                display_path,
+                                ln,
+                                snip,
+                                f"Call `{fn}` bypasses CEO Law C gate (`{kw.arg}=True`).",
+                            )
+                        )
+                    if k_low == "independent_fresh_model" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
+                        violations.append(
+                            _make_violation(
+                                "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                                display_path,
+                                ln,
+                                snip,
+                                f"Call `{fn}` sets `independent_fresh_model=False` (violates Builder != Verifier).",
+                            )
+                        )
+
         # --- Assignment inspections (Assign + AnnAssign) ---
         elif isinstance(node, ast.Assign):
             ln, snip = _line(node)
@@ -653,17 +870,54 @@ def _lint_python_ast(
             for tgt in node.targets:
                 if isinstance(tgt, ast.Name):
                     _check_var_binding(tgt.id, vals, ln, snip)
+                    if not is_guard and isinstance(node.value, ast.Constant):
+                        tl = tgt.id.lower()
+                        if (tl in ("skip_multimodal_audit", "bypass_multimodal_audit", "skip_gemini_audit", "tools_only_ship", "preship_only_approve", "skip_model_eyes_ears") and node.value.value is True) or (tl in ("require_multimodal_audit", "independent_fresh_model") and node.value.value is False):
+                            violations.append(
+                                _make_violation(
+                                    "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                                    display_path,
+                                    ln,
+                                    snip,
+                                    f"Assignment `{tgt.id} = {node.value.value!r}` weakens/bypasses CEO Law C.",
+                                )
+                            )
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
             ln, snip = _line(node)
             vals = _resolve_str_expr(node.value, str_env, list_env)
             _check_var_binding(node.target.id, vals, ln, snip)
-
+            if not is_guard and isinstance(node.value, ast.Constant):
+                tl = node.target.id.lower()
+                if (tl in ("skip_multimodal_audit", "bypass_multimodal_audit", "skip_gemini_audit", "tools_only_ship", "preship_only_approve", "skip_model_eyes_ears") and node.value.value is True) or (tl in ("require_multimodal_audit", "independent_fresh_model") and node.value.value is False):
+                    violations.append(
+                        _make_violation(
+                            "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                            display_path,
+                            ln,
+                            snip,
+                            f"Annotated assignment `{node.target.id} = {node.value.value!r}` weakens/bypasses CEO Law C.",
+                        )
+                    )
         # --- Dict literal inspections ---
         elif isinstance(node, ast.Dict):
             ln, snip = _line(node)
             for k_node, v_node in zip(node.keys, node.values):
                 if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str):
-                    k_low = k_node.value.lower()
+                    k_low = k_node.value.strip().lower()
+                    if not is_guard and isinstance(v_node, ast.Constant):
+                        if (k_low == "independent_fresh_model" and v_node.value is False) or (
+                            k_low in ("tools_only_ship", "preship_only_approve", "skip_model_eyes_ears", "skip_gemini_audit", "bypass_multimodal_audit")
+                            and v_node.value is True
+                        ):
+                            violations.append(
+                                _make_violation(
+                                    "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                                    display_path,
+                                    ln,
+                                    snip,
+                                    f"Dict entry `{k_node.value!r}: {v_node.value!r}` violates CEO Law C independent multimodal audit.",
+                                )
+                            )
                     v_strs = _resolve_str_expr(v_node, str_env, list_env)
                     if not allow_maya and k_low in _MAYA_KEYS:
                         if any(v.strip().lower() == "maya" for v in v_strs):
@@ -716,12 +970,14 @@ def _lint_text_lines(
     text: str,
     *,
     countersigned: bool,
+    quarantined_legacy_scripts: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     violations: list[dict[str, Any]] = []
     display_path = rel or str(path)
     is_guard = _is_guard_or_audit(rel)
     allow_maya = is_guard or (rel in LEGACY_FROZEN_MAYA_FILES)
     allow_model = is_guard or (rel in LEGACY_FROZEN_MODEL_FILES)
+    allow_tts = is_guard or (rel in LEGACY_FROZEN_TTS_FILES) or (rel in quarantined_legacy_scripts)
     ext = path.suffix.lower()
 
     active_lines = [(idx, _strip_line_comment(raw, ext)) for idx, raw in enumerate(text.splitlines(), start=1)]
@@ -801,6 +1057,89 @@ def _lint_text_lines(
                     )
                 )
 
+        if not allow_tts:
+            m_tts = _ROBOT_TTS_RE.search(stripped)
+            if m_tts:
+                violations.append(
+                    _make_violation(
+                        "NO_EDGE_TTS_OVERDUB",
+                        display_path,
+                        idx,
+                        stripped,
+                        f"Banned robotic/synthetic TTS `{m_tts.group(1)}` detected in active script/config.",
+                    )
+                )
+            for m_trim in _TRIM_START_RE.finditer(stripped):
+                try:
+                    trim_val = float(m_trim.group(2))
+                except ValueError:
+                    continue
+                if trim_val >= _L20_MAX_SAFE_TRIM_START_SEC:
+                    violations.append(
+                        _make_violation(
+                            "NO_L20_HOOK_TRIM_CLIP",
+                            display_path,
+                            idx,
+                            stripped,
+                            f"Hard trim `{m_trim.group(1)}=start={trim_val}` (>= {_L20_MAX_SAFE_TRIM_START_SEC}s) clips L20 Frame-1 hook.",
+                        )
+                    )
+
+        if not is_guard and _LAW_C_BYPASS_RE.search(stripped):
+            violations.append(
+                _make_violation(
+                    "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                    display_path,
+                    idx,
+                    stripped,
+                    "Bypass or non-independent override of CEO Law C Gemini Native Multimodal Audit detected.",
+                )
+            )
+
+    if not is_guard and ext == ".json":
+        try:
+            jdata = json.loads(text)
+        except Exception:
+            jdata = None
+        if isinstance(jdata, dict):
+            is_audit_json = ("gemini" in path.name.lower() and "audit" in path.name.lower()) or (
+                "subscores" in jdata and "verdict" in jdata
+            )
+            if is_audit_json and str(jdata.get("verdict") or "").strip().upper() == "SHIP":
+                if jdata.get("independent_fresh_model") is not True:
+                    violations.append(
+                        _make_violation(
+                            "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                            display_path,
+                            1,
+                            f"verdict=SHIP independent_fresh_model={jdata.get('independent_fresh_model')!r}",
+                            "Gemini multimodal SHIP audit JSON must set `independent_fresh_model: true` (Builder != Verifier).",
+                        )
+                    )
+                sub = jdata.get("subscores")
+                missing_axes = [a for a in _LAW_C_REQUIRED_AXES if not isinstance(sub, dict) or a not in sub]
+                if missing_axes:
+                    violations.append(
+                        _make_violation(
+                            "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                            display_path,
+                            1,
+                            f"missing_axes={missing_axes}",
+                            f"Gemini multimodal SHIP audit JSON missing required 6-axis subscore(s): {', '.join(missing_axes)}.",
+                        )
+                    )
+                active_killers = [k for k in _LAW_C_BOOL_KILLERS if jdata.get(k) is True]
+                if active_killers:
+                    violations.append(
+                        _make_violation(
+                            "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                            display_path,
+                            1,
+                            f"killers={active_killers}",
+                            f"Gemini multimodal SHIP audit JSON contains fatal killer flag(s): {', '.join(active_killers)}.",
+                        )
+                    )
+
     return _dedupe_violations(violations)
 
 
@@ -862,6 +1201,54 @@ def _check_immutable_sha_pins(repo_root: Path, *, countersigned: bool) -> list[d
     return violations
 
 
+def _check_law_c_publisher_wiring(repo_root: Path) -> list[dict[str, Any]]:
+    """Verify structural Law C wiring inside apps/node-control/block7_publisher.py during full-repo lint."""
+    pub_path = repo_root / "apps" / "node-control" / "block7_publisher.py"
+    if not pub_path.is_file():
+        return []
+    text = pub_path.read_text(encoding="utf-8", errors="replace")
+    violations: list[dict[str, Any]] = []
+    try:
+        tree = ast.parse(text, filename=str(pub_path))
+    except SyntaxError:
+        return violations
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    if "check_gemini_native_multimodal_audit" not in funcs:
+        violations.append(
+            _make_violation(
+                "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                "apps/node-control/block7_publisher.py",
+                1,
+                "missing def check_gemini_native_multimodal_audit",
+                "block7_publisher.py must define fail-closed check_gemini_native_multimodal_audit() (CEO Law C).",
+            )
+        )
+        return violations
+    for req_caller in ("preflight_reel_for_publish", "approve_scheduled_reel"):
+        fn_node = funcs.get(req_caller)
+        if fn_node is None:
+            continue
+        called = any(
+            isinstance(sub, ast.Call)
+            and (
+                (isinstance(sub.func, ast.Name) and sub.func.id == "check_gemini_native_multimodal_audit")
+                or (isinstance(sub.func, ast.Attribute) and sub.func.attr == "check_gemini_native_multimodal_audit")
+            )
+            for sub in ast.walk(fn_node)
+        )
+        if not called:
+            violations.append(
+                _make_violation(
+                    "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED",
+                    "apps/node-control/block7_publisher.py",
+                    getattr(fn_node, "lineno", 1),
+                    f"def {req_caller}(...)",
+                    f"block7_publisher.{req_caller}() must call check_gemini_native_multimodal_audit() fail-closed (CEO Law C).",
+                )
+            )
+    return violations
+
+
 def _collect_default_files(repo_root: Path) -> list[Path]:
     files: list[Path] = []
     for sub in DEFAULT_SCAN_DIRS:
@@ -870,6 +1257,14 @@ def _collect_default_files(repo_root: Path) -> list[Path]:
             continue
         for p in sorted(base.rglob("*")):
             if not p.is_file() or p.suffix.lower() not in SUPPORTED_EXTS:
+                continue
+            if any(part in SKIP_DIR_NAMES for part in p.relative_to(repo_root).parts):
+                continue
+            files.append(p)
+    vault_dir = repo_root / "outputs" / "vault_jan2027"
+    if vault_dir.exists():
+        for p in sorted(vault_dir.rglob("*")):
+            if not p.is_file() or p.suffix.lower() not in (".py", ".sh", ".bash", ".zsh"):
                 continue
             if any(part in SKIP_DIR_NAMES for part in p.relative_to(repo_root).parts):
                 continue
@@ -945,8 +1340,10 @@ def lint_targets(
                     )
                 )
         violations.extend(_check_immutable_sha_pins(repo_root, countersigned=countersigned))
+        violations.extend(_check_law_c_publisher_wiring(repo_root))
         target_files = _collect_default_files(repo_root)
 
+    quarantined_legacy_scripts = _load_quarantined_legacy_scripts(repo_root)
     for fp in target_files:
         rel = _rel_posix(fp, repo_root)
         try:
@@ -954,9 +1351,25 @@ def lint_targets(
         except OSError:
             continue
         if fp.suffix.lower() == ".py":
-            violations.extend(_lint_python_ast(fp, rel, text, countersigned=countersigned))
+            violations.extend(
+                _lint_python_ast(
+                    fp,
+                    rel,
+                    text,
+                    countersigned=countersigned,
+                    quarantined_legacy_scripts=quarantined_legacy_scripts,
+                )
+            )
         else:
-            violations.extend(_lint_text_lines(fp, rel, text, countersigned=countersigned))
+            violations.extend(
+                _lint_text_lines(
+                    fp,
+                    rel,
+                    text,
+                    countersigned=countersigned,
+                    quarantined_legacy_scripts=quarantined_legacy_scripts,
+                )
+            )
 
     violations = _dedupe_violations(violations)
     by_rule: dict[str, int] = {}
