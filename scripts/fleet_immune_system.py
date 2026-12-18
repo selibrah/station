@@ -90,6 +90,7 @@ DISK_FREE_MIN_PCT = 15.0
 LOG_BLOAT_MAX_BYTES = 100 * 1024 * 1024  # 100 MB
 POCKET_AI_FALLBACK_MAX_PCT = 25.0
 POCKET_AI_LATENCY_MAX_MS = 5000.0
+POCKET_AI_WINDOW_MIN_SAMPLES = 5
 POCKET_AI_RESTART_24H_MAX = 10
 NUDGE_BREAKER_24H_MAX = 100
 UNANSWERED_DM_AGE_MAX_MIN = 120.0
@@ -135,7 +136,7 @@ PHONE_SPECS: tuple[dict[str, Any], ...] = (
         "usb_host": "jazolino-phone4-usb",
         "usb_serial": "1575037617061741",
         "asset_id": "1474568512411528",
-        "wifi_hard_lock": False,
+        "wifi_hard_lock": True,
     },
 )
 
@@ -1309,10 +1310,10 @@ class FleetImmuneSystem:
             return {"label": label, "host": host, "ssh_ok": False, "error": last_error}
 
         if spec.get("wifi_hard_lock"):
-            st["wifi_on"] = self._probe_p2_wifi_on(spec, adb_output)
+            st["wifi_on"] = self._probe_phone_wifi_on(spec, adb_output, ssh_host=host)
         return st
 
-    def _probe_p2_wifi_on(self, spec: dict[str, Any], adb_output: str) -> int:
+    def _probe_phone_wifi_on(self, spec: dict[str, Any], adb_output: str, *, ssh_host: str | None = None) -> int:
         serial = spec.get("usb_serial")
         if serial and f"{serial}\tdevice" in adb_output:
             try:
@@ -1322,9 +1323,10 @@ class FleetImmuneSystem:
                     return int(val)
             except Exception:
                 pass
+        target_host = ssh_host or self._effective_ssh_host(spec, adb_output)
         try:
             rw = self.run_cmd(
-                ["ssh", "-o", "ConnectTimeout=6", spec["host"], "termux-wifi-connectioninfo 2>/dev/null || echo '{}'"],
+                ["ssh", "-o", "ConnectTimeout=6", target_host, "termux-wifi-connectioninfo 2>/dev/null || echo '{}'"],
                 timeout=10,
             )
             wj = json.loads((rw.stdout or "{}").strip() or "{}")
@@ -1340,6 +1342,9 @@ class FleetImmuneSystem:
         except Exception:
             pass
         return 0
+
+    def _probe_p2_wifi_on(self, spec: dict[str, Any], adb_output: str) -> int:
+        return self._probe_phone_wifi_on(spec, adb_output)
 
     def _truncate_or_rotate_remote_log(self, host: str, log_info: dict[str, Any]) -> tuple[bool, str]:
         path = log_info["path"]
@@ -1408,13 +1413,13 @@ class FleetImmuneSystem:
                     f"{label} battery {float(batt_pct):.0f}% <= {PHONE_BATTERY_LOW_PCT:.0f}% while discharging",
                 )
 
-            # Guard 1: P2 Wi-Fi hard-lock (NEVER enables Wi-Fi)
+            # Guard 1: P2/P4 Wi-Fi hard-lock (NEVER enables Wi-Fi)
             if spec.get("wifi_hard_lock") and int(st.get("wifi_on") or 0) != 0:
                 self._add_alert(
                     "P0",
                     label,
-                    "P2_WIFI_BREACH",
-                    f"Phone #2 wifi_on={st.get('wifi_on')} (MUST remain 0 / 4G SIM only!)",
+                    f"{label}_WIFI_BREACH",
+                    f"{label} wifi_on={st.get('wifi_on')} (MUST remain 0 / 4G SIM only!)",
                 )
 
             # Guard 2: Stale .closer_paused lock (> 90 min)
@@ -2064,7 +2069,7 @@ class FleetImmuneSystem:
         ):
             if isinstance(cand, dict) and (cand.get("pocket_ai") is not None or cand.get("fallback") is not None):
                 c_tot = int(cand.get("pocket_ai") or 0) + int(cand.get("fallback") or 0)
-                if cand_key in ("post_fix", "rolling_24h") and c_tot < 10:
+                if cand_key in ("post_fix", "rolling_24h") and c_tot < POCKET_AI_WINDOW_MIN_SAMPLES:
                     continue
                 tel = cand
                 window_source = cand_key

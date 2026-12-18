@@ -14,6 +14,7 @@ of Station v2 Hard Locks with exact, actionable remediation messages naming the 
   NO_EDGE_TTS_OVERDUB                   Banned synthetic/robotic TTS (edge-tts, edge_tts, gtts, pyttsx3, elevenlabs) in active scripts
   NO_L20_HOOK_TRIM_CLIP                 Hard-trimming trim/atrim=start>=0.5s in active mastering scripts (chops L20 0.0s-1.2s hook)
   GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED  Fail-closed CEO Law C Model Eyes/Ears audit wiring & anti-bypass enforcement
+  ARCH009_ZERO_FLOW_ALTERATION          CEO Law A.2: Bans atempo!=1.0, Flow setpts!=1.0, Frankenstein multi-take audio splicing, and '0G AZÚCAR' caption typo
 
 Usage:
   python3 scripts/station_arch_linter.py
@@ -49,9 +50,16 @@ IMMUTABLE_PINNED_SHA256: dict[str, str] = {
 IMMUTABLE_BASENAMES = frozenset(Path(p).name for p in IMMUTABLE_REL_PATHS)
 COUNTERSIGN_TOKEN_RE = re.compile(r"^ROOT-COUNTERSIGN-[A-Z0-9][A-Z0-9_-]{3,}$")
 
-DEFAULT_SCAN_DIRS = ("scripts", "apps/node-control", "fleet-performance-viewer", "evals")
-SUPPORTED_EXTS = frozenset({".py", ".sh", ".bash", ".zsh", ".js", ".ts", ".mjs", ".json", ".yaml", ".yml"})
-SKIP_DIR_NAMES = frozenset({"__pycache__", ".git", ".venv", "venv", "node_modules", "data", "assets", "logs", "tests"})
+DEFAULT_SCAN_DIRS = (
+    "scripts",
+    "apps/node-control",
+    "apps/remotion-studio/scripts",
+    "apps/remotion-studio/src",
+    "fleet-performance-viewer",
+    "evals",
+)
+SUPPORTED_EXTS = frozenset({".py", ".sh", ".bash", ".zsh", ".js", ".ts", ".tsx", ".mjs", ".json", ".yaml", ".yml"})
+SKIP_DIR_NAMES = frozenset({"__pycache__", ".git", ".venv", "venv", "node_modules", "data", "assets", "logs", "tests", "out", "dist", "build"})
 
 GUARD_AND_AUDIT_PREFIXES = (
     "scripts/hq1/",
@@ -68,6 +76,9 @@ GUARD_AND_AUDIT_FILES = frozenset(
         "scripts/run_fleet_eval_gate.py",
         "scripts/preflight_browser_guard.py",
         "scripts/pre_ship_media_qa_gate.py",
+        "apps/remotion-studio/scripts/test_law_b_guards.mjs",
+        "apps/remotion-studio/scripts/validate_reel_spec.mjs",
+        "apps/remotion-studio/src/constants/safeZones.config.json",
     }
 )
 LEGACY_FROZEN_MAYA_FILES = frozenset(
@@ -93,6 +104,27 @@ LEGACY_FROZEN_TTS_FILES = frozenset(
         "apps/node-control/lipsync_cloner.py",
         "apps/node-control/workers/lipsync_remix.py",
         "plans/robot_tts_quarantine.json",
+    }
+)
+# Historical pre-Law-A.2 scripts & Wave 5 default props explicitly archived/frozen;
+# any NEW or active Wave 7+ script/composition/spec MUST strictly obey ARCH009_ZERO_FLOW_ALTERATION.
+LEGACY_FROZEN_LAW_A2_FILES = frozenset(
+    {
+        "scripts/ig_native_prep.py",
+        "scripts/colab_ultra/l4_sprint1_pipeline.py",
+        "scripts/build_24cr_ugc_reel.py",
+        "scripts/master_m55_m5_m4.py",
+        "scripts/master_m55_m5_v2_ship.py",
+        "scripts/master_m5_v3_best_roi.py",
+        "apps/node-control/broadcast_compositor.py",
+        "apps/node-control/lipsync_cloner.py",
+        "apps/remotion-studio/scripts/broll_helper.mjs",
+        "apps/remotion-studio/scripts/prepare_hector_v2_assets.py",
+        "apps/remotion-studio/scripts/prepare_wave5_slots123_assets.py",
+        "apps/remotion-studio/src/Root.tsx",
+        "apps/remotion-studio/src/compositions/reelSchema.ts",
+        "apps/remotion-studio/src/compositions/wave5SlotConfigs.ts",
+        "outputs/vault_jan2027/elena_es_w7_puzzle_01/remotion_w7/prep_elena_w7_assets.py",
     }
 )
 QUARANTINE_MANIFEST_REL = "plans/robot_tts_quarantine.json"
@@ -142,6 +174,23 @@ REMEDIATIONS = {
         "Every video must pass an independent fresh Gemini multimodal watch+listen audit (6 axes /100, "
         "independent_fresh_model=true, verdict=='SHIP', zero edge_tts/lipsync/jar-overlap killers; "
         "grandfathered freeze ONLY for Marisol ab_es_pdp_marisol_20261214). Never bypass or forge Law C."
+    ),
+    "MUSTAPHA_150_LOCK_REQUIRED": (
+        "BANNED (MUSTAPHA_150_LOCK_REQUIRED — 60% Commission Penalty Lock): Every non-Marisol sales video/spec "
+        "MUST keep the Rootation jar visible >=10.0s AND speak the verbatim Amazon search CTA "
+        "('searching Rootation berberine gummies' / 'buscando Rootation berberine gummies'), enforced fail-closed "
+        "in block7_publisher.check_gemini_native_multimodal_audit() -> check_mustapha_150_lock()."
+    ),
+    "ARCH008_PINNED_COMMENT_COPY_PASTE": (
+        "BANNED (ARCH008_PINNED_COMMENT_COPY_PASTE — Ignas Dec 14 Ban Warning): Identical copy-paste pinned comments "
+        "across scheduled reels/manifests or affiliate URLs inside pinned comments trigger Meta account restrictions. "
+        "Use unique varied persona-voiced copy per video with 0 URLs (Bio-150% tap cue only)."
+    ),
+    "ARCH009_ZERO_FLOW_ALTERATION": (
+        "BANNED (ARCH009_ZERO_FLOW_ALTERATION — CEO Law A.2): Keep raw Google Flow video & audio strictly 1.00x "
+        "untouched. NEVER use atempo!=1.0, Flow setpts!=1.0, intra-sentence multi-take Frankenstein audio splicing, "
+        "or the '0G AZÚCAR' caption typo (use 'SIN AZÚCAR' / 'ZERO SUGAR'). Stitch intact 1.00x Option B [A]->[B]->[C] "
+        "clips cleanly in apps/remotion-studio/ (optional <0.35s L13 cold-start trim + -14 LUFS)."
     ),
 }
 
@@ -197,6 +246,46 @@ _LAW_C_BYPASS_RE = re.compile(
     r"['\"]?independent_fresh_model['\"]?\s*(?:=|:)\s*(?:False|false)\b)",
     re.I,
 )
+_MUSTAPHA_150_BYPASS_RE = re.compile(
+    r"(?:enforce_mustapha_150\s*=\s*False\b|"
+    r"(?:skip|bypass)_mustapha_150(?:_lock)?\s*(?:=|:)\s*(?:True|true)\b|"
+    r"allow_60_penalty\s*(?:=|:)\s*(?:True|true)\b|"
+    r"ROOTATION_ENFORCE_MUSTAPHA_150\s*=\s*['\"]?0['\"]?\b|"
+    r"--(?:skip|bypass)-mustapha-150\b)",
+    re.I,
+)
+_MUSTAPHA_150_VERBATIM_RE = re.compile(
+    r"\b(?:searching|buscando)\s+rootation\s+berberine\s+gummies\b",
+    re.I,
+)
+_ARCH008_PINNED_URL_RE = re.compile(
+    r"(?:https?://|www\.|\blinktw\.in\b|\blinktwin\.co\b|\bamazon\.com\b)",
+    re.I,
+)
+_ARCH009_ATEMPO_RE = re.compile(r"\batempo\s*=\s*([^,\s'\"`;\)\]]+)", re.I)
+_ARCH009_SETPTS_FACTOR_RE = re.compile(
+    r"\bsetpts\s*=\s*(?!PTS-STARTPTS\b)(?:([0-9]+(?:\.[0-9]+)?)\s*\*\s*PTS|PTS\s*/\s*([0-9]+(?:\.[0-9]+)?)|[\{\$][^,\s'\"`;\)\]]*\*\s*PTS|PTS\s*/\s*[\{\$][^,\s'\"`;\)\]]*)",
+    re.I,
+)
+_ARCH009_0G_AZUCAR_RE = re.compile(r"\b0[Gg]\s+AZ[ÚU]CAR\b")
+_ARCH009_BYPASS_RE = re.compile(
+    r"(?:(?:allow|enable)_(?:flow_)?speed_warp\s*(?:=|:)\s*(?:True|true)\b|"
+    r"(?:skip|bypass)_(?:law_a2|zero_flow_alteration)\s*(?:=|:)\s*(?:True|true)\b|"
+    r"(?:frankenstein_audio_splice|intra_sentence_splice)\s*(?:=|:)\s*(?:True|true)\b|"
+    r"ROOTATION_ENFORCE_LAW_A2\s*=\s*['\"]?0['\"]?\b)",
+    re.I,
+)
+_ARCH009_TAKE_REF_RE = re.compile(r"\btake[_-]?(\d+)\.(?:mp4|wav|mp3|m4a|mov)\b", re.I)
+_ARCH009_ATRIM_RANGE_RE = re.compile(
+    r"\batrim\s*=\s*(?:start\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*:\s*(?:duration|end)\s*=\s*([0-9]+(?:\.[0-9]+)?)|([0-9]+(?:\.[0-9]+)?)\s*:\s*([0-9]+(?:\.[0-9]+)?))",
+    re.I,
+)
+_ARCH009_SS_T_AUDIO_RE = re.compile(
+    r"""-ss["',\s]+([0-9]+(?:\.[0-9]+)?)["',\s]+-t["',\s]+([0-9]+(?:\.[0-9]+)?)""",
+    re.I,
+)
+_ARCH009_NUMERIC_LITERAL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
+_WAVE7_PLUS_RE = re.compile(r"\b(?:wave[_ -]?([7-9]|\d{2,})|w([7-9]|\d{2,})[_-])", re.I)
 _LAW_C_REQUIRED_AXES = (
     "hook_0_3s_mute_first",
     "audio_and_lipsync",
@@ -1249,6 +1338,573 @@ def _check_law_c_publisher_wiring(repo_root: Path) -> list[dict[str, Any]]:
     return violations
 
 
+def _check_mustapha_150_publisher_wiring(repo_root: Path) -> list[dict[str, Any]]:
+    """Verify fail-closed Mustapha 150% Lock wiring inside apps/node-control/block7_publisher.py."""
+    pub_path = repo_root / "apps" / "node-control" / "block7_publisher.py"
+    if not pub_path.is_file():
+        return []
+    text = pub_path.read_text(encoding="utf-8", errors="replace")
+    violations: list[dict[str, Any]] = []
+    try:
+        tree = ast.parse(text, filename=str(pub_path))
+    except SyntaxError:
+        return violations
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    if "check_mustapha_150_lock" not in funcs:
+        violations.append(
+            _make_violation(
+                "MUSTAPHA_150_LOCK_REQUIRED",
+                "apps/node-control/block7_publisher.py",
+                1,
+                "missing def check_mustapha_150_lock",
+                "block7_publisher.py must define fail-closed check_mustapha_150_lock() (>=10s jar + verbatim search CTA).",
+            )
+        )
+        return violations
+    law_c_fn = funcs.get("check_gemini_native_multimodal_audit")
+    if law_c_fn is not None:
+        called = any(
+            isinstance(sub, ast.Call)
+            and (
+                (isinstance(sub.func, ast.Name) and sub.func.id == "check_mustapha_150_lock")
+                or (isinstance(sub.func, ast.Attribute) and sub.func.attr == "check_mustapha_150_lock")
+            )
+            for sub in ast.walk(law_c_fn)
+        )
+        if not called:
+            violations.append(
+                _make_violation(
+                    "MUSTAPHA_150_LOCK_REQUIRED",
+                    "apps/node-control/block7_publisher.py",
+                    getattr(law_c_fn, "lineno", 1),
+                    "def check_gemini_native_multimodal_audit(...)",
+                    "check_gemini_native_multimodal_audit() must call check_mustapha_150_lock() fail-closed.",
+                )
+            )
+    return violations
+
+
+def _lint_mustapha_150_bypass_and_wave7_specs(
+    path: Path,
+    rel: str | None,
+    raw_text: str,
+) -> list[dict[str, Any]]:
+    """Detect Mustapha 150% bypass flags in code/config and non-compliant Wave 7+ spec JSONs."""
+    if _is_guard_or_audit(rel):
+        return []
+    display_path = rel or str(path)
+    violations: list[dict[str, Any]] = []
+    ext = path.suffix.lower()
+    for lineno, line in enumerate(raw_text.splitlines(), start=1):
+        code_part = _strip_line_comment(line, ext)
+        if not code_part.strip():
+            continue
+        m = _MUSTAPHA_150_BYPASS_RE.search(code_part)
+        if m:
+            violations.append(
+                _make_violation(
+                    "MUSTAPHA_150_LOCK_REQUIRED",
+                    display_path,
+                    lineno,
+                    line,
+                    f"Mustapha 150% Lock bypass detected: `{m.group(0)}`.",
+                )
+            )
+
+    if ext != ".json":
+        return violations
+    try:
+        payload = json.loads(raw_text)
+    except Exception:
+        return violations
+    if not isinstance(payload, dict):
+        return violations
+    plan_marker = " ".join(
+        str(payload.get(k) or "") for k in ("plan_id", "wave", "mission_id", "batch_id")
+    ) + " " + path.name
+    if not _WAVE7_PLUS_RE.search(plan_marker):
+        return violations
+    specs = payload.get("specs")
+    if not isinstance(specs, list):
+        return violations
+    for idx, spec in enumerate(specs):
+        if not isinstance(spec, dict):
+            continue
+        persona = str(spec.get("persona") or spec.get("page_key") or "").strip().lower()
+        freeze_id = str(spec.get("freeze_experiment_id") or "").strip()
+        if persona == "marisol" and freeze_id == "ab_es_pdp_marisol_20261214":
+            continue
+        slot_type = str(spec.get("slot_type") or spec.get("content_type") or "sales").strip().lower()
+        if slot_type in ("pure_growth", "daily_life", "growth_no_cta"):
+            continue
+        script_parts = [
+            str(spec.get(k) or "")
+            for k in ("expected_spoken_script", "clip1_spoken_script", "clip2_spoken_script", "spoken_script", "cta")
+        ]
+        joined = " ".join(p.strip() for p in script_parts if p.strip())
+        if joined and (
+            "amazon" not in joined.lower() or not _MUSTAPHA_150_VERBATIM_RE.search(joined)
+        ):
+            violations.append(
+                _make_violation(
+                    "MUSTAPHA_150_LOCK_REQUIRED",
+                    display_path,
+                    idx * 2 + 1,
+                    f"specs[{idx}] ({spec.get('clip_id') or spec.get('mission_id') or persona}): {joined[:100]}",
+                    f"Wave 7+ spec[{idx}] omits verbatim Mustapha 150% Amazon search CTA ('searching/buscando Rootation berberine gummies').",
+                )
+            )
+        jar_sec = None
+        for jk in ("jar_visible_target_sec", "min_jar_visible_sec", "jar_visible_total_sec"):
+            val = spec.get(jk)
+            if not isinstance(val, bool) and isinstance(val, (int, float)):
+                jar_sec = float(val)
+                break
+        if jar_sec is None and isinstance(spec.get("remotion_montage_plan"), dict):
+            rmp = spec["remotion_montage_plan"]
+            for jk in ("jar_visible_target_sec", "min_jar_visible_sec", "min_required_duration_sec"):
+                val = rmp.get(jk)
+                if not isinstance(val, bool) and isinstance(val, (int, float)):
+                    jar_sec = float(val)
+                    break
+        if jar_sec is not None and jar_sec < 10.0:
+            violations.append(
+                _make_violation(
+                    "MUSTAPHA_150_LOCK_REQUIRED",
+                    display_path,
+                    idx * 2 + 2,
+                    f"specs[{idx}] jar_visible_sec={jar_sec}",
+                    f"Wave 7+ spec[{idx}] jar visibility {jar_sec:.2f}s < 10.0s Mustapha 150% floor.",
+                )
+            )
+    return violations
+
+
+def _extract_pinned_comment_entries(payload: Any) -> list[tuple[str, str]]:
+    """Extract (label, pinned_comment_text) pairs from schedule/manifest JSON objects."""
+    rows: list[Any] = []
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        for list_k in ("queue", "items", "slots", "specs", "videos", "reels", "schedule", "pinned_comments"):
+            val = payload.get(list_k)
+            if isinstance(val, list):
+                rows.extend(val)
+    entries: list[tuple[str, str]] = []
+    for idx, row in enumerate(rows):
+        if isinstance(row, str) and row.strip():
+            entries.append((f"[{idx}]", row.strip()))
+            continue
+        if not isinstance(row, dict):
+            continue
+        label = str(
+            row.get("video_id")
+            or row.get("id")
+            or row.get("slot")
+            or row.get("filename")
+            or row.get("clip_id")
+            or f"item[{idx}]"
+        )
+        txt = ""
+        for k in ("pinned_comment", "pinned_faq_text", "pinned_comment_text"):
+            v = row.get(k)
+            if isinstance(v, str) and v.strip():
+                txt = v.strip()
+                break
+        if not txt and isinstance(row.get("pinned_faq"), dict):
+            v = row["pinned_faq"].get("pinned_faq_text")
+            if isinstance(v, str) and v.strip():
+                txt = v.strip()
+        if txt:
+            entries.append((label, txt))
+    return entries
+
+
+def _lint_arch008_pinned_comments(
+    path: Path,
+    rel: str | None,
+    raw_text: str,
+) -> list[dict[str, Any]]:
+    """ARCH008: Detect identical copy-paste pinned comments or affiliate URLs in pinned comments."""
+    if _is_guard_or_audit(rel):
+        return []
+    display_path = rel or str(path)
+    violations: list[dict[str, Any]] = []
+    ext = path.suffix.lower()
+
+    if ext == ".json":
+        try:
+            payload = json.loads(raw_text)
+        except Exception:
+            return violations
+        entries = _extract_pinned_comment_entries(payload)
+        seen: dict[str, str] = {}
+        for label, txt in entries:
+            if _ARCH008_PINNED_URL_RE.search(txt):
+                violations.append(
+                    _make_violation(
+                        "ARCH008_PINNED_COMMENT_COPY_PASTE",
+                        display_path,
+                        1,
+                        f"{label}: {txt[:120]}",
+                        f"Pinned comment for '{label}' contains a URL/affiliate link (Ignas Dec 14 ban risk; use 0-URL Bio-150% cue).",
+                    )
+                )
+            norm = " ".join(txt.lower().split())
+            if norm in seen:
+                violations.append(
+                    _make_violation(
+                        "ARCH008_PINNED_COMMENT_COPY_PASTE",
+                        display_path,
+                        1,
+                        f"{label} duplicates {seen[norm]}: {txt[:100]}",
+                        f"Identical copy-paste pinned comment reused across '{seen[norm]}' and '{label}' (Ignas Dec 14 spam restriction risk).",
+                    )
+                )
+            else:
+                seen[norm] = label
+        return violations
+
+    if ext == ".py":
+        try:
+            tree = ast.parse(raw_text, filename=display_path)
+        except SyntaxError:
+            return violations
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Assign):
+                continue
+            target_names = [t.id.lower() for t in node.targets if isinstance(t, ast.Name)]
+            if not any("pinned_comment" in n or "pinned_faq" in n for n in target_names):
+                continue
+            if isinstance(node.value, (ast.List, ast.Tuple)):
+                seen_py: dict[str, int] = {}
+                for elt in node.value.elts:
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.strip():
+                        txt = elt.value.strip()
+                        lineno = getattr(elt, "lineno", getattr(node, "lineno", 1))
+                        if _ARCH008_PINNED_URL_RE.search(txt):
+                            violations.append(
+                                _make_violation(
+                                    "ARCH008_PINNED_COMMENT_COPY_PASTE",
+                                    display_path,
+                                    lineno,
+                                    txt[:120],
+                                    "Pinned comment constant contains a URL/affiliate link (Ignas Dec 14 ban risk).",
+                                )
+                            )
+                        norm = " ".join(txt.lower().split())
+                        if norm in seen_py:
+                            violations.append(
+                                _make_violation(
+                                    "ARCH008_PINNED_COMMENT_COPY_PASTE",
+                                    display_path,
+                                    lineno,
+                                    txt[:120],
+                                    f"Duplicate copy-paste pinned comment string (already declared on line {seen_py[norm]}).",
+                                )
+                            )
+                        else:
+                            seen_py[norm] = lineno
+    return violations
+
+
+def _check_law_a2_publisher_wiring(repo_root: Path) -> list[dict[str, Any]]:
+    """Verify fail-closed CEO Law A.2 (ZERO_FLOW_ALTERATION) wiring inside apps/node-control/block7_publisher.py."""
+    pub_path = repo_root / "apps" / "node-control" / "block7_publisher.py"
+    if not pub_path.is_file():
+        return []
+    text = pub_path.read_text(encoding="utf-8", errors="replace")
+    violations: list[dict[str, Any]] = []
+    try:
+        tree = ast.parse(text, filename=str(pub_path))
+    except SyntaxError:
+        return violations
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    if "check_law_a2_zero_flow_alteration" not in funcs:
+        violations.append(
+            _make_violation(
+                "ARCH009_ZERO_FLOW_ALTERATION",
+                "apps/node-control/block7_publisher.py",
+                1,
+                "missing def check_law_a2_zero_flow_alteration",
+                "block7_publisher.py must define fail-closed check_law_a2_zero_flow_alteration() (CEO Law A.2).",
+            )
+        )
+        return violations
+    law_c_fn = funcs.get("check_gemini_native_multimodal_audit")
+    if law_c_fn is not None:
+        called = any(
+            isinstance(sub, ast.Call)
+            and (
+                (isinstance(sub.func, ast.Name) and sub.func.id == "check_law_a2_zero_flow_alteration")
+                or (isinstance(sub.func, ast.Attribute) and sub.func.attr == "check_law_a2_zero_flow_alteration")
+            )
+            for sub in ast.walk(law_c_fn)
+        )
+        if not called:
+            violations.append(
+                _make_violation(
+                    "ARCH009_ZERO_FLOW_ALTERATION",
+                    "apps/node-control/block7_publisher.py",
+                    getattr(law_c_fn, "lineno", 1),
+                    "def check_gemini_native_multimodal_audit(...)",
+                    "check_gemini_native_multimodal_audit() must call check_law_a2_zero_flow_alteration() fail-closed.",
+                )
+            )
+    return violations
+
+
+def _lint_arch009_zero_flow_alteration(
+    path: Path,
+    rel: str | None,
+    raw_text: str,
+    *,
+    quarantined_legacy_scripts: frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    """ARCH009: Enforce CEO Law A.2 (ZERO_FLOW_ALTERATION) across active render/build scripts and manifests."""
+    if _is_guard_or_audit(rel):
+        return []
+    if rel and (rel in LEGACY_FROZEN_LAW_A2_FILES or rel in quarantined_legacy_scripts):
+        return []
+    display_path = rel or str(path)
+    ext = path.suffix.lower()
+    violations: list[dict[str, Any]] = []
+
+    if ext == ".json":
+        try:
+            payload = json.loads(raw_text)
+        except Exception:
+            return violations
+        if isinstance(payload, dict):
+            freeze_id = str(payload.get("freeze_experiment_id") or "").strip()
+            persona = str(payload.get("persona") or payload.get("page_key") or "").strip().lower()
+            if persona == "marisol" and freeze_id == "ab_es_pdp_marisol_20261214":
+                return violations
+
+        def _walk_json(obj: Any, loc: str = "$") -> None:
+            if isinstance(obj, dict):
+                if (
+                    str(obj.get("persona") or obj.get("page_key") or "").strip().lower() == "marisol"
+                    and str(obj.get("freeze_experiment_id") or "").strip() == "ab_es_pdp_marisol_20261214"
+                ):
+                    return
+                for bad_flag in (
+                    "speed_warp_or_atempo_detected",
+                    "frankenstein_audio_splice_detected",
+                    "atempo_detected",
+                    "setpts_warp_detected",
+                    "intra_sentence_splice_detected",
+                ):
+                    if obj.get(bad_flag) is True:
+                        violations.append(
+                            _make_violation(
+                                "ARCH009_ZERO_FLOW_ALTERATION",
+                                display_path,
+                                1,
+                                f"{loc}.{bad_flag}=true",
+                                f"Law A.2 violation flagged in JSON ({loc}.{bad_flag}=true).",
+                            )
+                        )
+                if obj.get("zero_flow_alteration_pass") is False or obj.get("law_a2_pass") is False:
+                    violations.append(
+                        _make_violation(
+                            "ARCH009_ZERO_FLOW_ALTERATION",
+                            display_path,
+                            1,
+                            f"{loc}.zero_flow_alteration_pass=false",
+                            f"Law A.2 gate failed in JSON ({loc}).",
+                        )
+                    )
+                for sk in ("atempo", "audio_tempo", "setpts_factor", "video_speed_factor", "flow_speed_factor"):
+                    sv = obj.get(sk)
+                    if sv is not None and not isinstance(sv, bool) and isinstance(sv, (int, float)):
+                        if abs(float(sv) - 1.0) > 1e-6:
+                            violations.append(
+                                _make_violation(
+                                    "ARCH009_ZERO_FLOW_ALTERATION",
+                                    display_path,
+                                    1,
+                                    f"{loc}.{sk}={sv}",
+                                    f"Non-1.00x Flow speed factor `{sk}={sv}` violates Law A.2.",
+                                )
+                            )
+                for k, v in obj.items():
+                    _walk_json(v, f"{loc}.{k}")
+            elif isinstance(obj, list):
+                for idx_i, item in enumerate(obj):
+                    _walk_json(item, f"{loc}[{idx_i}]")
+            elif isinstance(obj, str):
+                if _ARCH009_0G_AZUCAR_RE.search(obj):
+                    violations.append(
+                        _make_violation(
+                            "ARCH009_ZERO_FLOW_ALTERATION",
+                            display_path,
+                            1,
+                            f"{loc}: {obj[:100]}",
+                            "Banned '0G AZÚCAR' caption typo (renders visually as 'OG AZÚCAR'); use 'SIN AZÚCAR' / 'ZERO SUGAR'.",
+                        )
+                    )
+                for m_at in _ARCH009_ATEMPO_RE.finditer(obj):
+                    tok = m_at.group(1)
+                    if not (_ARCH009_NUMERIC_LITERAL_RE.match(tok) and abs(float(tok) - 1.0) <= 1e-6):
+                        violations.append(
+                            _make_violation(
+                                "ARCH009_ZERO_FLOW_ALTERATION",
+                                display_path,
+                                1,
+                                f"{loc}: {obj[:100]}",
+                                f"Banned audio speed-warp `atempo={tok}` violates Law A.2 (strict 1.00x raw Flow only).",
+                            )
+                        )
+                for m_sp in _ARCH009_SETPTS_FACTOR_RE.finditer(obj):
+                    num_tok = m_sp.group(1) or m_sp.group(2)
+                    if num_tok is None or abs(float(num_tok) - 1.0) > 1e-6:
+                        violations.append(
+                            _make_violation(
+                                "ARCH009_ZERO_FLOW_ALTERATION",
+                                display_path,
+                                1,
+                                f"{loc}: {obj[:100]}",
+                                f"Banned Flow video speed-warp `{m_sp.group(0)}` violates Law A.2 (strict 1.00x raw Flow only).",
+                            )
+                        )
+
+        _walk_json(payload)
+        return violations
+
+    # Code & script files (.py, .sh, .js, .mjs, .ts, .tsx, .yaml, .yml)
+    lines = raw_text.splitlines()
+    active_lines: list[tuple[int, str]] = []
+    doc_lines: set[int] = set()
+    if ext == ".py":
+        try:
+            tree = ast.parse(raw_text, filename=display_path)
+            doc_ids = _collect_docstring_nodes(tree)
+            for node in ast.walk(tree):
+                if id(node) in doc_ids and hasattr(node, "lineno"):
+                    end_ln = getattr(node, "end_lineno", node.lineno) or node.lineno
+                    doc_lines.update(range(node.lineno, end_ln + 1))
+        except SyntaxError:
+            pass
+
+    for lineno, raw_line in enumerate(lines, start=1):
+        if lineno in doc_lines:
+            continue
+        code_part = _strip_line_comment(raw_line, ext)
+        if not code_part.strip():
+            continue
+        active_lines.append((lineno, code_part))
+
+        # 1. atempo != 1.0 (literal non-1.0 or dynamic template variable)
+        for m_at in _ARCH009_ATEMPO_RE.finditer(code_part):
+            tok = m_at.group(1)
+            if _ARCH009_NUMERIC_LITERAL_RE.match(tok) and abs(float(tok) - 1.0) <= 1e-6:
+                continue
+            violations.append(
+                _make_violation(
+                    "ARCH009_ZERO_FLOW_ALTERATION",
+                    display_path,
+                    lineno,
+                    raw_line,
+                    f"Banned Flow audio speed-warp `atempo={tok}` violates Law A.2 (strict 1.00x native Flow only).",
+                )
+            )
+
+        # 2. setpts != 1.0 (excluding safe timestamp reset setpts=PTS-STARTPTS)
+        for m_sp in _ARCH009_SETPTS_FACTOR_RE.finditer(code_part):
+            num_tok = m_sp.group(1) or m_sp.group(2)
+            if num_tok is not None and abs(float(num_tok) - 1.0) <= 1e-6:
+                continue
+            violations.append(
+                _make_violation(
+                    "ARCH009_ZERO_FLOW_ALTERATION",
+                    display_path,
+                    lineno,
+                    raw_line,
+                    f"Banned Flow video speed-warp `{m_sp.group(0)}` violates Law A.2 (strict 1.00x raw Flow only).",
+                )
+            )
+
+        # 3. Uppercase '0G AZÚCAR' / '0G AZUCAR' caption typo (renders visually as 'OG AZÚCAR')
+        if _ARCH009_0G_AZUCAR_RE.search(code_part):
+            violations.append(
+                _make_violation(
+                    "ARCH009_ZERO_FLOW_ALTERATION",
+                    display_path,
+                    lineno,
+                    raw_line,
+                    "Banned '0G AZÚCAR' caption typo (renders visually as 'OG AZÚCAR'); use 'SIN AZÚCAR' / 'ZERO SUGAR'.",
+                )
+            )
+
+        # 4. Explicit Law A.2 bypass or intra-sentence Frankenstein splice flags
+        m_bp = _ARCH009_BYPASS_RE.search(code_part)
+        if m_bp:
+            violations.append(
+                _make_violation(
+                    "ARCH009_ZERO_FLOW_ALTERATION",
+                    display_path,
+                    lineno,
+                    raw_line,
+                    f"Law A.2 bypass / Frankenstein splice flag detected: `{m_bp.group(0)}`.",
+                )
+            )
+
+    # 5. Intra-sentence multi-take Frankenstein audio splicing heuristic
+    #    Triggers when >=2 distinct Flow takes (take_1, take_4, ...) are combined with audio micro-splicing
+    #    (acrossfade / concat=n=...:v=0:a=1 / >=2 mid-clip atrim or short <2.5s audio slices).
+    #    Clean Option B [A]->[B]->[C] intact clip stitching (distinct prehook/body/cta clips, <0.35s L13 trim) PASSES.
+    joined_active = "\n".join(s for _, s in active_lines)
+    distinct_takes = sorted(set(_ARCH009_TAKE_REF_RE.findall(joined_active)))
+    has_audio_splice_filter = bool(
+        re.search(r"\b(?:acrossfade|concat\s*=\s*n\s*=\s*[3-9]\d*:v=0:a=1|concat\s*=\s*n\s*=\s*2:v=0:a=1)\b", joined_active, re.I)
+    )
+    micro_slice_lines: list[int] = []
+    for lineno, code_part in active_lines:
+        for m_tr in _ARCH009_ATRIM_RANGE_RE.finditer(code_part):
+            if m_tr.group(1) is not None and m_tr.group(2) is not None:
+                s_val, d_val = float(m_tr.group(1)), float(m_tr.group(2))
+                if s_val >= 0.5 or (0.05 < d_val <= 2.5):
+                    micro_slice_lines.append(lineno)
+            elif m_tr.group(3) is not None and m_tr.group(4) is not None:
+                s_val, e_val = float(m_tr.group(3)), float(m_tr.group(4))
+                dur_val = max(0.0, e_val - s_val)
+                if s_val >= 0.5 or (0.05 < dur_val <= 2.5):
+                    micro_slice_lines.append(lineno)
+        for m_ss in _ARCH009_SS_T_AUDIO_RE.finditer(code_part):
+            s_val, d_val = float(m_ss.group(1)), float(m_ss.group(2))
+            if s_val >= 0.5 and 0.05 < d_val <= 2.5:
+                micro_slice_lines.append(lineno)
+
+    if len(distinct_takes) >= 2 and (has_audio_splice_filter or len(micro_slice_lines) >= 1):
+        hit_ln = micro_slice_lines[0] if micro_slice_lines else active_lines[0][0]
+        hit_snip = lines[hit_ln - 1] if 1 <= hit_ln <= len(lines) else ""
+        violations.append(
+            _make_violation(
+                "ARCH009_ZERO_FLOW_ALTERATION",
+                display_path,
+                hit_ln,
+                hit_snip,
+                f"Frankenstein intra-sentence multi-take audio splicing detected across Flow takes {distinct_takes} "
+                f"(Law A.2 forbids chopping/stitching fragments across multiple Flow takes).",
+            )
+        )
+    elif len(micro_slice_lines) >= 3 and has_audio_splice_filter:
+        hit_ln = micro_slice_lines[0]
+        hit_snip = lines[hit_ln - 1] if 1 <= hit_ln <= len(lines) else ""
+        violations.append(
+            _make_violation(
+                "ARCH009_ZERO_FLOW_ALTERATION",
+                display_path,
+                hit_ln,
+                hit_snip,
+                f"Frankenstein audio micro-splicing detected ({len(micro_slice_lines)} mid-clip/short audio slices + audio concat/acrossfade).",
+            )
+        )
+
+    return violations
+
+
 def _collect_default_files(repo_root: Path) -> list[Path]:
     files: list[Path] = []
     for sub in DEFAULT_SCAN_DIRS:
@@ -1306,8 +1962,15 @@ def lint_targets(
             p = raw_p if raw_p.is_absolute() else (Path.cwd() / raw_p)
             if p.is_dir():
                 for child in sorted(p.rglob("*")):
-                    if child.is_file() and child.suffix.lower() in SUPPORTED_EXTS:
-                        target_files.append(child)
+                    if not child.is_file() or child.suffix.lower() not in SUPPORTED_EXTS:
+                        continue
+                    try:
+                        rel_parts = child.relative_to(p).parts
+                    except ValueError:
+                        rel_parts = child.parts
+                    if any(part in SKIP_DIR_NAMES for part in rel_parts):
+                        continue
+                    target_files.append(child)
             elif p.is_file():
                 target_files.append(p)
                 rel = _rel_posix(p, repo_root)
@@ -1341,6 +2004,8 @@ def lint_targets(
                 )
         violations.extend(_check_immutable_sha_pins(repo_root, countersigned=countersigned))
         violations.extend(_check_law_c_publisher_wiring(repo_root))
+        violations.extend(_check_mustapha_150_publisher_wiring(repo_root))
+        violations.extend(_check_law_a2_publisher_wiring(repo_root))
         target_files = _collect_default_files(repo_root)
 
     quarantined_legacy_scripts = _load_quarantined_legacy_scripts(repo_root)
@@ -1370,6 +2035,16 @@ def lint_targets(
                     quarantined_legacy_scripts=quarantined_legacy_scripts,
                 )
             )
+        violations.extend(_lint_mustapha_150_bypass_and_wave7_specs(fp, rel, text))
+        violations.extend(_lint_arch008_pinned_comments(fp, rel, text))
+        violations.extend(
+            _lint_arch009_zero_flow_alteration(
+                fp,
+                rel,
+                text,
+                quarantined_legacy_scripts=quarantined_legacy_scripts,
+            )
+        )
 
     violations = _dedupe_violations(violations)
     by_rule: dict[str, int] = {}

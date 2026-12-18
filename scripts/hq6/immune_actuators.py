@@ -853,6 +853,27 @@ def heal_pocket_ai_fallback(
     for spec, reasons in degraded_peers:
         label = spec["label"]
         host = spec["host"]
+        bridge_fault = any(
+            r == "bridge_unhealthy_or_not_ready"
+            or r.startswith("consecutive_failures=")
+            or r.startswith("error_rate_pct=")
+            for r in reasons
+        )
+        # When ZERO authenticated donors exist fleet-wide and the bridge itself is healthy/ready
+        # (only degraded because cookies expired), do NOT kill/restart the working Guest bridge
+        # or burn circuit-breaker attempts in a futile loop — surface the exact human Red Gate.
+        if donor_spec is None and not bridge_fault:
+            heals.append({
+                "label": label,
+                "host": host,
+                "reasons": reasons,
+                "donor": None,
+                "cookie_synced": False,
+                "restarted": False,
+                "red_gate_needed": True,
+                "status": "RED_GATE_COOKIE_REFRESH_REQUIRED",
+            })
+            continue
         allowed, cb_snap = breaker.try_acquire("pocket_ai", f"heal_{label}", dry_run=dry_run)
         if not allowed:
             heals.append({
@@ -925,7 +946,10 @@ def heal_pocket_ai_fallback(
         except Exception:
             pass
 
-        ok_verified = bool(canary.get("ok") and after_health.get("ready") and after_health.get("mode") == "authenticated")
+        if cookie_synced:
+            ok_verified = bool(canary.get("ok") and after_health.get("ready") and after_health.get("mode") == "authenticated")
+        else:
+            ok_verified = bool(canary.get("ok") and after_health.get("ready"))
         heals.append({
             "label": label,
             "host": host,
@@ -936,6 +960,7 @@ def heal_pocket_ai_fallback(
             "canary": canary,
             "after_mode": after_health.get("mode"),
             "after_ready": after_health.get("ready"),
+            "red_gate_needed": bool(donor_spec is None and after_health.get("mode") == "guest"),
             "status": "HEALED" if ok_verified else "HEAL_FAILED",
         })
 
@@ -944,6 +969,8 @@ def heal_pocket_ai_fallback(
         overall = "HEAL_FAILED"
     elif any(h["status"] == "CIRCUIT_OPEN" for h in heals):
         overall = "CIRCUIT_OPEN"
+    elif any(h["status"] == "RED_GATE_COOKIE_REFRESH_REQUIRED" for h in heals):
+        overall = "RED_GATE_COOKIE_REFRESH_REQUIRED"
     elif any(h["status"] == "HEALED" for h in heals):
         overall = "HEALED"
     elif any(h["status"] == "DRY_RUN_WOULD_HEAL" for h in heals):
@@ -1187,6 +1214,27 @@ def run_all_immune_actuators(
     if write_receipt:
         _atomic_write_json(receipt_path, report)
     return report
+
+
+def refresh_flow_balance_hook(
+    probe_fn: Any,
+    *,
+    repo_root: Path | None = None,
+    source: str = "hq6_immune_refresh",
+    now_ts: float | None = None,
+    out_path: Path | None = None,
+) -> dict[str, Any]:
+    """Auto-refresh hook for live_flow_balance during immune refresh passes (never guesses on failure)."""
+    from scripts.flow_balance_hook import refresh_flow_balance_via_probe
+
+    return refresh_flow_balance_via_probe(
+        probe_fn,
+        repo_root=repo_root or Path(__file__).resolve().parents[2],
+        source=source,
+        capture_method="hq6_immune_probe",
+        now_ts=now_ts,
+        out_path=out_path,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

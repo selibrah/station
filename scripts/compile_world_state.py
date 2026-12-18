@@ -30,7 +30,7 @@ DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(DEFAULT_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(DEFAULT_REPO_ROOT))
 
-from scripts.compile_directives_index import compile_directives_index  # noqa: E402
+from scripts.compile_directives_index import compile_directives_index, write_atomic_json as _write_directives_json  # noqa: E402
 
 MAX_WORLD_STATE_BYTES = 8192
 WORLD_STATE_TTL_S = 300
@@ -360,6 +360,42 @@ def _rel_str(path: Path | None, repo_root: Path) -> str | None:
         return path.as_posix()
 
 
+def _extract_phone_wifi_on(
+    imm: dict[str, Any] | None,
+    phones_mod: dict[str, Any],
+    label: str,
+    *,
+    imm_ok: bool,
+) -> int | None:
+    """Extract numeric wifi_on (0/1) for P2/P4 only when immune_status is fresh and phone SSH is reachable.
+
+    Strictly returns None (forcing EXPIRED_REFUSED=null per gold_028) when immune_status is stale,
+    phone ssh_ok is not True, or no explicit numeric wifi_on key is reported.
+    """
+    if not imm_ok or not isinstance(imm, dict):
+        return None
+    raw = phones_mod.get(label)
+    if not isinstance(raw, dict) or raw.get("ssh_ok") is not True:
+        return None
+    lbl_low = label.lower()
+    for candidate in (
+        raw.get("wifi_on"),
+        raw.get("wifi_on_adb"),
+        raw.get(f"{lbl_low}_wifi_on"),
+        (imm.get("hard_locks") or {}).get(f"{lbl_low}_wifi_on") if isinstance(imm.get("hard_locks"), dict) else None,
+        imm.get(f"{lbl_low}_wifi_on"),
+        imm.get(f"{lbl_low}_wifi_on_adb"),
+    ):
+        if candidate is not None and not isinstance(candidate, bool):
+            try:
+                val = int(candidate)
+                if val in (0, 1):
+                    return val
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 def compile_world_state(
     repo_root: Path = DEFAULT_REPO_ROOT,
     *,
@@ -410,10 +446,8 @@ def compile_world_state(
     imm_ok = isinstance(imm, dict) and imm_meta["freshness_state"] != "EXPIRED_REFUSED"
 
     phones_mod = ((imm.get("modules") or {}).get("phones") or {}) if isinstance(imm, dict) else {}
-    p2_raw = phones_mod.get("P2") if isinstance(phones_mod.get("P2"), dict) else {}
-    p4_raw = phones_mod.get("P4") if isinstance(phones_mod.get("P4"), dict) else {}
-    p2_wifi_val = int(p2_raw["wifi_on"]) if (imm_ok and p2_raw.get("wifi_on") is not None) else None
-    p4_wifi_val = int(p4_raw["wifi_on"]) if (imm_ok and p4_raw.get("wifi_on") is not None) else None
+    p2_wifi_val = _extract_phone_wifi_on(imm, phones_mod, "P2", imm_ok=imm_ok)
+    p4_wifi_val = _extract_phone_wifi_on(imm, phones_mod, "P4", imm_ok=imm_ok)
 
     p0_alerts = (
         [
@@ -471,9 +505,20 @@ def compile_world_state(
         runway_by_device[dev] = field
         runway_sources[f"runway_{dev}"] = {"path": _rel_str(sp, repo_root), **rmeta}
 
-    # 6. Directives Index (active as of now_ts)
+    # 6. Directives Index (active as of now_ts; auto-refresh stale on-disk index when expiry flips)
     idx_path = repo_root / "ops" / "directives_index.json"
     dir_idx = compile_directives_index(repo_root=repo_root, now_ts=now)
+    if (repo_root / "ops" / "ceo_directives").is_dir() and dir_idx.get("directives_count", 0) > 0:
+        existing_idx = _read_json(idx_path)
+        if not isinstance(existing_idx, dict) or (
+            existing_idx.get("active_ids") != dir_idx.get("active_ids")
+            or existing_idx.get("expired_count") != dir_idx.get("expired_count")
+            or existing_idx.get("directives_count") != dir_idx.get("directives_count")
+        ):
+            try:
+                _write_directives_json(idx_path, dir_idx)
+            except OSError:
+                pass
     active_directives = list(dir_idx.get("active_ids") or [])
 
     # 7. Marisol A/B Freeze Manifest

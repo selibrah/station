@@ -1,0 +1,469 @@
+{
+  "schema_version": "1.0.0",
+  "policy": "NO_EDGE_TTS_OVERDUB",
+  "enforcement": "FAIL_CLOSED",
+  "created_utc": "2026-12-17T17:08:00Z",
+  "directive": "CEO Essentialism 3-Step Production Law (NO_EDGE_TTS_OVERDUB + FLOW_NATIVE_AUDIO_ONLY + REMOTION_MINIMAL_MONTAGE_ONLY)",
+  "banned_tts_engines": [
+    "edge-tts",
+    "edge_tts",
+    "gtts",
+    "pyttsx3",
+    "elevenlabs"
+  ],
+  "banned_neural_voices": [
+    "es-US-PalomaNeural",
+    "es-US-AlonsoNeural",
+    "es-MX-DaliaNeural",
+    "en-US-AriaNeural",
+    "en-US-JennyNeural",
+    "en-US-AndrewNeural"
+  ],
+  "quarantined_masters": [
+    {
+      "id": "vault_jan2027_sofia_01",
+      "persona": "sofia",
+      "page_key": "sofia",
+      "filename": "SOFIA_ES_ROUTINE_HOOK_01_MASTER_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/sofia_es_x4_routine_hook_01/mastered/SOFIA_ES_ROUTINE_HOOK_01_MASTER_1080p.mp4",
+      "sha256": "1479091cd749e1275f2b5cfb73f2999a2b379a9a257ec9c5e6eeee7273134660",
+      "size_bytes": 6440653,
+      "defect_script": "outputs/vault_jan2027/sofia_es_x4_routine_hook_01/mastered/master_sofia_take3.py",
+      "tts_engine": "edge-tts",
+      "voice": "es-US-PalomaNeural",
+      "reason_code": "BLOCKED_ROBOT_TTS_QUARANTINE",
+      "notes": "Stripped native Google Flow Veo-3 voice from take_3.mp4 and overdubbed Microsoft edge-tts PalomaNeural."
+    },
+    {
+      "id": "vault_jan2027_hector_01",
+      "persona": "hector",
+      "page_key": "hector",
+      "filename": "HECTOR_ES_BIO_HOOK_01_MASTER_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/hector_es_x4_bio_hook_01/mastered/HECTOR_ES_BIO_HOOK_01_MASTER_1080p.mp4",
+      "sha256": "3176aaa9bdc3ff313de79ac071860f2f899a0e602e7c770d28cd3ec04dea9514",
+      "size_bytes": 5502760,
+      "defect_script": "outputs/vault_jan2027/hector_es_x4_bio_hook_01/mastered/master_hector_take4.py",
+      "tts_engine": "edge-tts",
+      "voice": "es-US-AlonsoNeural",
+      "reason_code": "BLOCKED_ROBOT_TTS_QUARANTINE",
+      "notes": "Stripped native Google Flow voice from raw/take_4.mp4, overdubbed edge-tts AlonsoNeural, and hard-trimmed trim=start=2.10."
+    },
+    {
+      "id": "vault_jan2027_elena_01",
+      "persona": "elena",
+      "page_key": "elena",
+      "filename": "ELENA_ES_BIO_HOOK_01_MASTER_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/elena_es_x4_bio_hook_01/mastered/ELENA_ES_BIO_HOOK_01_MASTER_1080p.mp4",
+      "sha256": "aaeb4a4e9d281ab97f3d41ee02eea6fd8aaa21cbeb37ec4429ffc2132b2d95fc",
+      "size_bytes": 4385382,
+      "defect_script": "outputs/vault_jan2027/elena_es_x4_bio_hook_01/mastered/master_elena_take4.py",
+      "tts_engine": "edge-tts",
+      "voice": "es-US-PalomaNeural",
+      "reason_code": "BLOCKED_ROBOT_TTS_QUARANTINE",
+      "notes": "Stripped native Google Flow voice and reused identical edge-tts PalomaNeural voice as Sofia."
+    },
+    {
+      "id": "vault_jan2027_denise_01",
+      "persona": "denise",
+      "page_key": "denise",
+      "filename": "DENISE_EN_BIO_HOOK_01_TAKE2_MASTER_1080p.mp4",
+      "aliases": [
+        "DENISE_EN_BIO_HOOK_01_MASTER_1080p.mp4"
+      ],
+      "rel_path": "outputs/vault_jan2027/denise_en_x4_bio_hook_01/mastered/DENISE_EN_BIO_HOOK_01_TAKE2_MASTER_1080p.mp4",
+      "sha256": "fdef407a09763714231d1d42556d48b940fb0e481d1b28bfa36836420236d268",
+      "size_bytes": 5922800,
+      "defect_script": "outputs/vault_jan2027/denise_en_x4_bio_hook_01/mastered/master_denise_take2.py",
+      "tts_engine": "edge-tts",
+      "voice": "en-US-AriaNeural",
+      "reason_code": "BLOCKED_ROBOT_TTS_QUARANTINE",
+      "notes": "Stripped native Google Flow voice and overdubbed edge-tts AriaNeural."
+    },
+    {
+      "id": "vault_jan2027_grace_01",
+      "persona": "grace",
+      "page_key": "grace",
+      "filename": "GRACE_EN_BIO_HOOK_01_MASTER_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/grace_en_x4_bio_hook_01/mastered/GRACE_EN_BIO_HOOK_01_MASTER_1080p.mp4",
+      "sha256": "1fc4436a3174daa74abbbbc91e72b1c70ee6ac4ae211c2a22979e5b49cfe66c3",
+      "size_bytes": 4815884,
+      "defect_script": "outputs/vault_jan2027/grace_en_x4_bio_hook_01/mastered/master_grace_take4.py",
+      "tts_engine": "edge-tts",
+      "voice": "en-US-JennyNeural",
+      "reason_code": "BLOCKED_ROBOT_TTS_QUARANTINE",
+      "notes": "Stripped native Google Flow voice, overdubbed edge-tts JennyNeural, and hard-trimmed trim=start=2.00."
+    },
+    {
+      "id": "vault_jan2027_lupita_01",
+      "persona": "lupita",
+      "page_key": "lupita",
+      "filename": "LUPITA_ES_BIO_HOOK_01_MASTER_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/lupita_es_x4_bio_hook_01/mastered/LUPITA_ES_BIO_HOOK_01_MASTER_1080p.mp4",
+      "sha256": "5690ed73a52c11cee5272264c3486d68ec040c294c0b50b4d77e12a7d18f4529",
+      "size_bytes": 6518449,
+      "defect_script": "outputs/vault_jan2027/lupita_es_x4_bio_hook_01/mastered/master_lupita_take3.py",
+      "tts_engine": "edge-tts",
+      "voice": "es-MX-DaliaNeural",
+      "reason_code": "BLOCKED_ROBOT_TTS_QUARANTINE",
+      "notes": "Stripped native Google Flow voice and overdubbed edge-tts DaliaNeural (v1 also clipped L20 hook 0.0s-2.15s)."
+    },
+    {
+      "id": "vault_jan2027_ray_01",
+      "persona": "ray",
+      "page_key": "ray",
+      "filename": "RAY_EN_BIO_HOOK_01_MASTER_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/ray_en_x4_bio_hook_01/mastered/RAY_EN_BIO_HOOK_01_MASTER_1080p.mp4",
+      "sha256": "38d8821e475abfa2485ed7d3d752017f3134e7db6f45650987bad1cb0d2cc4a5",
+      "additional_sha256s": [
+        "3b56069288b1d349c1d202c61b2985acbe2c0a7ed5392c0408bec5067d0e7a71"
+      ],
+      "size_bytes": 7038480,
+      "defect_script": "outputs/vault_jan2027/ray_en_x4_bio_hook_01/mastered/master_ray_take3.py",
+      "tts_engine": "edge-tts",
+      "voice": "en-US-AndrewNeural",
+      "reason_code": "BLOCKED_ROBOT_TTS_QUARANTINE",
+      "notes": "Stripped native Google Flow voice and overdubbed edge-tts AndrewNeural (v1 also clipped L20 hook 0.0s-1.20s)."
+    },
+    {
+      "id": "vault_jan2027_sofia_reframe_01",
+      "persona": "sofia",
+      "page_key": "sofia",
+      "filename": "SOFIA_ES_REFRAME_PREHOOK_01_MASTER_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/sofia_es_reframe_prehook_01/mastered/SOFIA_ES_REFRAME_PREHOOK_01_MASTER_1080p.mp4",
+      "sha256": "e43de2a528261ffc104836ec3f58eae3aad0ea2b840664a0bfabe215643e8353",
+      "size_bytes": 10857596,
+      "defect_script": "outputs/vault_jan2027/sofia_es_reframe_prehook_01/mastered/master_sofia_reframe.py",
+      "tts_engine": "edge-tts",
+      "voice": "es-US-PalomaNeural",
+      "reason_code": "BLOCKED_ROBOT_TTS_QUARANTINE",
+      "notes": "Caught live 2026-12-17T17:07Z: Wave 5 Slot 3 worker stripped raw/take_4.mp4 native Flow voice and overdubbed edge-tts PalomaNeural. Must re-render with FLOW_NATIVE_AUDIO_ONLY + Remotion."
+    },
+    {
+      "id": "mustapha_150_grace_w6_pantry9pm_v3",
+      "persona": "grace",
+      "page_key": "grace",
+      "filename": "GRACE_EN_W6_PANTRY9PM_02_REMOTION_V3_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/grace_en_pantry9pm_native_02/final/GRACE_EN_W6_PANTRY9PM_02_REMOTION_V3_1080p.mp4",
+      "sha256": "7f9508bb3f2c60b9e6cf8222398424b363b06843d653406b7628ed1e644595a7",
+      "size_bytes": 10801568,
+      "schedule_status": "UNPOSTED_READY",
+      "scheduled_utc": null,
+      "job_id": null,
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "missing_verbatim_amazon_search_phrase",
+        "pre_law_a_tts"
+      ],
+      "mbs_scheduled_remotely": false,
+      "notes": "Priority #1 P4 unposted reel: missing 'by searching Rootation berberine gummies', synthetic endcard voiceover."
+    },
+    {
+      "id": "mustapha_150_carlos_w6_bajon3pm_v2",
+      "persona": "carlos",
+      "page_key": "carlos",
+      "filename": "CARLOS_ES_W6_BAJON3PM_01_REMOTION_V2_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/carlos_es_bajon3pm_native_01/remotion_w6/CARLOS_ES_W6_BAJON3PM_01_REMOTION_V2_1080p.mp4",
+      "sha256": "f5ebf78122f2e4cf84c7ee64563c7dea77467124ffb6fec894485825838b5a33",
+      "size_bytes": 11587527,
+      "schedule_status": "PUBLISHED",
+      "scheduled_utc": "2026-12-18T02:00:00Z",
+      "job_id": "pub_1797540359_83",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "missing_verbatim_amazon_search_phrase"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "8.40s jar (<10s) and omits 'buscando Rootation berberine gummies' (already published; block re-dispatch)."
+    },
+    {
+      "id": "mustapha_150_lupita_w6_pain_02",
+      "persona": "lupita",
+      "page_key": "lupita",
+      "filename": "LUPITA_ES_W6_PAIN_02_REMOTION_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/lupita_es_pain_hook_02/remotion_w6/LUPITA_ES_W6_PAIN_02_REMOTION_1080p.mp4",
+      "sha256": "f8ab1bbdbc3cfe09873252ffc97dcfb224d8b75c02a5765dc64a48b73031e132",
+      "size_bytes": 11304687,
+      "schedule_status": "PUBLISHED",
+      "scheduled_utc": "2026-12-18T01:00:00Z",
+      "job_id": "pub_1797538835_82",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "missing_verbatim_amazon_search_phrase"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "8.00s jar (<10s) and omits 'buscando Rootation berberine gummies' (already published; block re-dispatch)."
+    },
+    {
+      "id": "mustapha_150_ray_x4_bio_hook_v3_1",
+      "persona": "ray",
+      "page_key": "ray",
+      "filename": "RAY_EN_X4_BIO_HOOK_01_REMOTION_V3_1_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/ray_en_x4_bio_hook_01/remotion_v3_1/RAY_EN_X4_BIO_HOOK_01_REMOTION_V3_1_1080p.mp4",
+      "sha256": "79209c777811a7b5035233a309cbf0b185dfeb6d6e36d8e3d0fdc51c616eaa6f",
+      "size_bytes": 11412071,
+      "schedule_status": "PUBLISHED",
+      "scheduled_utc": "2026-12-17T22:00:00Z",
+      "job_id": "pub_1797535119_9",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "missing_verbatim_amazon_search_phrase"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "8.50s jar (<10s) and omits 'by searching Rootation berberine gummies' (already published; block re-dispatch)."
+    },
+    {
+      "id": "mustapha_150_elena_w7_puzzle_01_v2",
+      "persona": "elena",
+      "page_key": "elena",
+      "filename": "ELENA_ES_W7_PUZZLE_01_REMOTION_V2_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/elena_es_w7_puzzle_01/final/ELENA_ES_W7_PUZZLE_01_REMOTION_V2_1080p.mp4",
+      "sha256": "d0cdcbe5bc6fecbc759fce49ce3200369fde3103e08294120067a6a2082e65f4",
+      "size_bytes": 9740431,
+      "schedule_status": "DRAFT",
+      "scheduled_utc": null,
+      "job_id": null,
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "missing_verbatim_amazon_search_phrase"
+      ],
+      "mbs_scheduled_remotely": false,
+      "notes": "7.85s (<10s jar) and omits 'buscando Rootation berberine gummies'."
+    },
+    {
+      "id": "mustapha_150_sofia_reframe_prehook_01_v2",
+      "persona": "sofia",
+      "page_key": "sofia",
+      "filename": "SOFIA_ES_REFRAME_PREHOOK_01_REMOTION_V2_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/sofia_es_reframe_prehook_01/remotion_v2/SOFIA_ES_REFRAME_PREHOOK_01_REMOTION_V2_1080p.mp4",
+      "sha256": "2a111b83034ce4570a6398a4264f07a6dcae6375584ceacbdb985f9114d40c7d",
+      "size_bytes": 7706552,
+      "schedule_status": "UNPOSTED_READY",
+      "scheduled_utc": null,
+      "job_id": null,
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "missing_verbatim_amazon_search_phrase"
+      ],
+      "mbs_scheduled_remotely": false,
+      "notes": "7.74s (<10s jar) and omits 'buscando Rootation berberine gummies'."
+    },
+    {
+      "id": "mustapha_150_lupita_x4_bio_hook_01_v2",
+      "persona": "lupita",
+      "page_key": "lupita",
+      "filename": "LUPITA_ES_X4_BIO_HOOK_01_REMOTION_V2_1080p.mp4",
+      "aliases": [],
+      "rel_path": "outputs/vault_jan2027/lupita_es_x4_bio_hook_01/remotion_v2/LUPITA_ES_X4_BIO_HOOK_01_REMOTION_V2_1080p.mp4",
+      "sha256": "c5d677cc6af67d7161f9e8c85b8b913edfa4bbabc6a4fdd664e7c2a218cb61b7",
+      "size_bytes": 6550543,
+      "schedule_status": "UNPOSTED_READY",
+      "scheduled_utc": null,
+      "job_id": null,
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "missing_verbatim_amazon_search_phrase"
+      ],
+      "mbs_scheduled_remotely": false,
+      "notes": "7.79s (<10s jar) and omits 'buscando Rootation berberine gummies'."
+    },
+    {
+      "id": "mustapha_150_p1_m33_lupita_02",
+      "persona": "lupita",
+      "page_key": "lupita",
+      "filename": "P1_M33_LUPITA_02_ULTRA_1080p.mp4",
+      "aliases": [],
+      "rel_path": "plans/rendered_m33_lupita_hector_rescue/P1_M33_LUPITA_02/P1_M33_LUPITA_02_ULTRA_1080p.mp4",
+      "sha256": "4ed89263527b13110c04a80c7e47f3cb146167ae546b113582b20171ef45a34b",
+      "size_bytes": 25288421,
+      "schedule_status": "SCHEDULED_FUTURE",
+      "scheduled_utc": "2026-12-20T18:30:00Z",
+      "job_id": "pub_1797338577_75",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "missing_verbatim_amazon_search_phrase",
+        "pre_law_a_tts"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "0s jar 0-11.3s, 9.2s clear jar 11.3-20.5s, says 'búscalas en Amazon como' vs 'buscando', synthetic Clip 2 voice; mbs_scheduled remotely."
+    },
+    {
+      "id": "mustapha_150_p2_m33_hector_02",
+      "persona": "hector",
+      "page_key": "hector",
+      "filename": "P2_M33_HECTOR_02_ULTRA_1080p.mp4",
+      "aliases": [],
+      "rel_path": "plans/rendered_m33_lupita_hector_rescue/P2_M33_HECTOR_02/P2_M33_HECTOR_02_ULTRA_1080p.mp4",
+      "sha256": "057a3695aa7434c878230f81756db45e0365f44961a749fddb8c9165a98e8781",
+      "size_bytes": 25720808,
+      "schedule_status": "SCHEDULED_FUTURE",
+      "scheduled_utc": "2026-12-20T15:00:00Z",
+      "job_id": "pub_1797338597_58",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "pre_law_a_tts",
+        "abrupt_synthetic_voice_splice_clip2"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "0s jar 0-11.3s, 9.2s clear jar 11.3-20.5s, synthetic Clip 2 voice with splice; audit summary flagged wrong_persona_carlos_on_hector (multimodal read_file verified Hector face/audio); mbs_scheduled remotely."
+    },
+    {
+      "id": "mustapha_150_p1_m36_sofia_01",
+      "persona": "sofia",
+      "page_key": "sofia",
+      "filename": "P1_M36_SOFIA_01_ULTRA_1080p.mp4",
+      "aliases": [],
+      "rel_path": "plans/rendered_m36_wave4_dec21_24/P1_M36_SOFIA_01/P1_M36_SOFIA_01_ULTRA_1080p.mp4",
+      "sha256": "0e55044e121e7eb3f36df3c2d1a3a3c1a682d1002a95b53f412a1c32acf525d5",
+      "size_bytes": 27625155,
+      "schedule_status": "SCHEDULED_FUTURE",
+      "scheduled_utc": "2026-12-21T15:00:00Z",
+      "job_id": "pub_1797341937_76",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "pre_law_a_tts"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "0s jar 0-11.3s, 9.2s clear jar 11.3-20.5s, synthetic Clip 2 voice; mbs_scheduled remotely."
+    },
+    {
+      "id": "mustapha_150_p1_m36_carlos_01",
+      "persona": "carlos",
+      "page_key": "carlos",
+      "filename": "P1_M36_CARLOS_01_ULTRA_1080p.mp4",
+      "aliases": [],
+      "rel_path": "plans/rendered_m36_wave4_dec21_24/P1_M36_CARLOS_01/P1_M36_CARLOS_01_ULTRA_1080p.mp4",
+      "sha256": "0802895f84a3d8fcd4f66b077aaaac731722e7df036963bc31c5df9afe424001",
+      "size_bytes": 32925947,
+      "schedule_status": "SCHEDULED_FUTURE",
+      "scheduled_utc": "2026-12-21T19:30:00Z",
+      "job_id": "pub_1797342285_77",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "missing_verbatim_amazon_search_phrase",
+        "pre_law_a_tts"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "0s jar 0-11.3s, 9.2s clear jar 11.3-20.5s, says 'búscalas como', synthetic Clip 2 voice; mbs_scheduled remotely."
+    },
+    {
+      "id": "mustapha_150_p1_m36_sofia_02",
+      "persona": "sofia",
+      "page_key": "sofia",
+      "filename": "P1_M36_SOFIA_02_ULTRA_1080p.mp4",
+      "aliases": [],
+      "rel_path": "plans/rendered_m36_wave4_dec21_24/P1_M36_SOFIA_02/P1_M36_SOFIA_02_ULTRA_1080p.mp4",
+      "sha256": "7fefd7729c78b41ccb62335e9c0a28679560e7a5cbb2920800405fba6f68a3f8",
+      "size_bytes": 30410196,
+      "schedule_status": "SCHEDULED_FUTURE",
+      "scheduled_utc": "2026-12-23T15:30:00Z",
+      "job_id": "pub_1797342581_78",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "pre_law_a_tts"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "0s jar 0-11.3s, 9.2s clear jar 11.3-20.5s, synthetic Clip 2 voice; mbs_scheduled remotely."
+    },
+    {
+      "id": "mustapha_150_p1_m36_carlos_02",
+      "persona": "carlos",
+      "page_key": "carlos",
+      "filename": "P1_M36_CARLOS_02_ULTRA_1080p.mp4",
+      "aliases": [],
+      "rel_path": "plans/rendered_m36_wave4_dec21_24/P1_M36_CARLOS_02/P1_M36_CARLOS_02_ULTRA_1080p.mp4",
+      "sha256": "357c20a68de0a785b4bd3de154d71e33089f481f8b8cafa51e5256a899524783",
+      "size_bytes": 26223308,
+      "schedule_status": "SCHEDULED_FUTURE",
+      "scheduled_utc": "2026-12-24T16:30:00Z",
+      "job_id": "pub_1797342903_79",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "missing_verbatim_amazon_search_phrase",
+        "pre_law_a_tts"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "0s jar 0-11.3s, 9.2s clear jar 11.3-20.5s, says 'búscalas como', synthetic Clip 2 voice; mbs_scheduled remotely."
+    },
+    {
+      "id": "mustapha_150_p2_m36_elena_01",
+      "persona": "elena",
+      "page_key": "elena",
+      "filename": "P2_M36_ELENA_01_ULTRA_1080p.mp4",
+      "aliases": [],
+      "rel_path": "plans/rendered_m36_wave4_dec21_24/P2_M36_ELENA_01/P2_M36_ELENA_01_ULTRA_1080p.mp4",
+      "sha256": "8c43eaf4bce1be9dc669f024155e54e2201a83ee590affaecc78aca6f0259c3e",
+      "size_bytes": 26288082,
+      "schedule_status": "SCHEDULED_FUTURE",
+      "scheduled_utc": "2026-12-22T15:30:00Z",
+      "job_id": "pub_1797342929_59",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "pre_law_a_tts"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "0s jar 0-11.3s, 9.2s clear jar 11.3-20.5s, synthetic Clip 2 voice; mbs_scheduled remotely."
+    },
+    {
+      "id": "mustapha_150_p2_tof_w2_hector_01",
+      "persona": "hector",
+      "page_key": "hector",
+      "filename": "P2_TOF_W2_HECTOR_01_ULTRA_1080p.mp4",
+      "aliases": [],
+      "rel_path": "plans/rendered_tof_hybrid_wave2/P2_TOF_W2_HECTOR_01/P2_TOF_W2_HECTOR_01_ULTRA_1080p.mp4",
+      "sha256": "bd9e35a0c4c98024058f598b066de867bb731de566c15445b08708fa745c5345",
+      "size_bytes": 20632424,
+      "schedule_status": "SCHEDULED_FUTURE",
+      "scheduled_utc": "2026-12-25T18:00:00Z",
+      "job_id": "pub_1797298668_55",
+      "reason_code": "BLOCKED_MUSTAPHA_150_QUARANTINE",
+      "failure_reasons": [
+        "mustapha_150_jar_lt_10s",
+        "pre_law_a_tts"
+      ],
+      "mbs_scheduled_remotely": true,
+      "notes": "0s jar 0-11.3s, 9.2s clear jar 11.3-20.5s, synthetic Clip 2 voice; mbs_scheduled remotely."
+    }
+  ],
+  "quarantined_legacy_scripts": [
+    "outputs/vault_jan2027/sofia_es_x4_routine_hook_01/mastered/master_sofia_take3.py",
+    "outputs/vault_jan2027/hector_es_x4_bio_hook_01/mastered/master_hector_take4.py",
+    "outputs/vault_jan2027/elena_es_x4_bio_hook_01/mastered/master_elena_take4.py",
+    "outputs/vault_jan2027/denise_en_x4_bio_hook_01/mastered/master_denise_take2.py",
+    "outputs/vault_jan2027/grace_en_x4_bio_hook_01/mastered/master_grace_take4.py",
+    "outputs/vault_jan2027/lupita_es_x4_bio_hook_01/mastered/master_lupita_take3.py",
+    "outputs/vault_jan2027/ray_en_x4_bio_hook_01/mastered/master_ray_take3.py",
+    "outputs/vault_jan2027/sofia_es_reframe_prehook_01/mastered/master_sofia_reframe.py"
+  ],
+  "mustapha_150_quarantine_updated_utc": "2026-12-18T06:42:00Z",
+  "marisol_grandfathered_freeze": {
+    "experiment_id": "ab_es_pdp_marisol_20261214",
+    "protected": true,
+    "quarantined_count": 0
+  }
+}

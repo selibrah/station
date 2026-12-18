@@ -1,18 +1,23 @@
 {
   "plan_id": "WAVE-7-CONTENT-PUZZLE-SPECS-20261218",
   "generated_at_utc": "2026-12-17T23:44:00Z",
+  "updated_at_utc": "2026-12-18T06:18:00Z",
   "next_ready_window_utc": "2026-12-18T04:06:09Z",
-  "status": "DRY_RUN_VALIDATED_READY",
+  "status": "MUSTAPHA_150_BLAST_LOCKED_READY",
   "framework_source": {
     "mathis_claude_artifact_url": "https://claude.ai/artifact/8zMhAfkANgxRzWieznux5q",
     "mathis_claude_artifact_local": "scratch/mathis_iteration_week_claude_artifact.md",
     "mathis_dec16_zoom_alpha_md": "scratch/mathis_discord_dec16_zoom_alpha.md",
-    "mathis_dec16_zoom_alpha_json": "scratch/mathis_discord_dec16_zoom_alpha.json"
+    "mathis_dec16_zoom_alpha_json": "scratch/mathis_discord_dec16_zoom_alpha.json",
+    "mustapha_commission_intel": "plans/mission9a_discord_shop_button_intel.json",
+    "fleet_audit_receipt": "scratch/mustapha_150_fleet_audit_20261218.json"
   },
   "hard_locks": {
     "spend_usd": 0.0,
-    "credits_spent": 0,
-    "estimated_credits_total": 384,
+    "credits_spent": 96,
+    "estimated_credits_total": 768,
+    "estimated_credits_remaining": 672,
+    "credit_accounting_note": "2-clip native Flow Veo-3 architecture per slot (Clip 1 hook/story + Clip 2 8s jar-hold CTA): 96 cr/clip (tournament_8s_x4) = 192 cr/slot. Slot 1 Elena Clip 1 (96 cr) already spent Dec 18; remaining across Slots 1-4 = 96 + 192*3 = 672 cr.",
     "active_pages_only": [
       "elena_p2_es",
       "denise_p4_en",
@@ -23,13 +28,24 @@
     "zero_marisol": true,
     "native_flow_audio_only_law_a": true,
     "remotion_minimal_montage_only_law_b": true,
-    "min_remotion_duration_sec": 10.6,
+    "gemini_multimodal_ship_audit_law_c": true,
+    "min_remotion_duration_sec": 12.0,
     "safe_zone_captions_y_bottom_max": 0.74,
     "bio_150_only_zero_dm_bait": true,
     "zero_fda_medical_weight_loss_claims": true,
     "ad_disclosure_in_captions": true,
     "morocco_dev_clicks_untouched": true,
-    "elemental_no_clipboard": true
+    "elemental_no_clipboard": true,
+    "mustapha_150_compliance_lock": {
+      "min_jar_visible_sec": 10.0,
+      "target_jar_visible_sec": 11.0,
+      "min_total_duration_sec": 12.0,
+      "required_spoken_cta_en": "You can find it on Amazon by searching Rootation berberine gummies",
+      "required_spoken_cta_es": "Lo encuentras en Amazon buscando Rootation berberine gummies",
+      "bio_cta_required": true,
+      "penalty_if_violated": "60% commission drop across ALL placements",
+      "source": "plans/mission9a_discord_shop_button_intel.json (#commission-structure Nov 4/8 2026)"
+    }
   },
   "specs": [
     {
@@ -42,42 +58,52 @@
       "language": "es-US",
       "clip_id": "elena_es_w7_puzzle_01",
       "flow_job_path": "outputs/vault_jan2027/elena_es_w7_puzzle_01/flow_job.json",
+      "clip2_flow_job_path": "outputs/vault_jan2027/elena_es_w7_puzzle_01/clip2_flow_job.json",
+      "architecture": "2_clip_native_flow_veo3_plus_remotion",
       "preset": "tournament_8s_x4",
       "model": "Omni 1.2 Flash",
       "duration_sec": 8,
+      "clip2_duration_sec": 8,
       "resolution": "720p",
       "takes": 4,
-      "estimated_credits": 96,
-      "credits_spent": 0,
+      "clip1_estimated_credits": 96,
+      "clip2_estimated_credits": 96,
+      "estimated_credits": 192,
+      "credits_spent": 96,
+      "estimated_credits_remaining": 96,
       "reference_images": [
         "plans/flow_refs/06_Persona_Elena_ES.jpg",
         "plans/flow_refs/01_Rootation_Jar_Official.jpg"
       ],
-      "expected_spoken_script": "Oye, mira esto... un café dulce de temporada trae catorce cucharadas de azúcar. Mi cambio ahora son dos gomitas sin azúcar de Rootation antes de comer. Están en Amazon Estados Unidos, enlace en mi bio.",
-      "caption": "¿14 cucharadas de azúcar en un café de temporada? 🇺🇸 Mi cambio antes de comer: 2 gomitas sin azúcar de Rootation. Encuéntralas en Amazon Estados Unidos — enlace directo en mi bio. #ad",
+      "clip1_spoken_script": "Oye, mira esto... un café dulce de temporada trae catorce cucharadas de azúcar. Mi cambio ahora son dos gomitas sin azúcar de Rootation antes de comer.",
+      "clip2_spoken_script": "Lo encuentras en Amazon buscando Rootation berberine gummies. Toca el enlace directo en mi bio.",
+      "expected_spoken_script": "Oye, mira esto... un café dulce de temporada trae catorce cucharadas de azúcar. Mi cambio ahora son dos gomitas sin azúcar de Rootation antes de comer. Lo encuentras en Amazon buscando Rootation berberine gummies. Toca el enlace directo en mi bio.",
+      "caption": "¿14 cucharadas de azúcar en un café de temporada? 🇺🇸 Mi cambio antes de comer: 2 gomitas sin azúcar de Rootation. Encuéntralo en Amazon buscando Rootation berberine gummies — enlace directo en mi bio. #ad",
       "puzzle_pieces": {
         "hook": "Oye, mira esto... un café dulce de temporada trae catorce cucharadas de azúcar.",
-        "visual_pattern_interrupt": "L20 Frame-1 (0.0s): right hand sweeps a cluster of plain unmarked white sugar packets away from an unmarked iced holiday coffee cup on the sunlit clinic breakroom table while left hand holds the upright crimson Rootation jar rock-steady at upper-chest height.",
+        "visual_pattern_interrupt": "Clip 1 L20 Frame-1 (0.0s): right hand sweeps sugar packets away from an iced holiday coffee cup on the sunlit clinic breakroom table while left hand holds the upright crimson Rootation jar rock-steady at upper-chest height.",
         "story_body": "Mi cambio ahora son dos gomitas sin azúcar de Rootation antes de comer.",
-        "payoff_bio_cta": "Están en Amazon Estados Unidos, enlace en mi bio.",
-        "single_variable_iteration_hypothesis": "Capitalize on Elena's FIRST US Linktw.in Bio click (npgjdi) by locking her proven Miami clinic persona, 2-gummy zero-sugar swap body, and Bio-150% Amazon US CTA while swapping ONLY the Pre-Hook and Frame-1 visual interrupt from post-shift pastry to seasonal holiday-coffee sugar-packet shock (Mathis Content Puzzle Section 2, 6, 7 & 10) to boost 0-3s retention and Bio CTR."
+        "clip2_continuous_jar_hold": "Clip 2 (8.0s native Flow Veo-3): Elena holds the crimson Rootation jar upright and legible continuously at upper-chest height in the same sunlit clinic breakroom while delivering the exact verbatim Amazon search CTA + Bio link.",
+        "payoff_bio_cta": "Lo encuentras en Amazon buscando Rootation berberine gummies. Toca el enlace directo en mi bio.",
+        "single_variable_iteration_hypothesis": "Align Slot 1 Elena with Option A Clip-2 native Flow fix so total video is ~13.0s with >=12.2s continuous crimson jar visibility and exact Mustapha 150% Spanish spoken CTA ('Lo encuentras en Amazon buscando Rootation berberine gummies') + Bio link."
       },
       "remotion_montage_plan": {
         "studio_dir": "apps/remotion-studio/",
         "minimal_montage_only": true,
         "planned_total_duration_sec": 13.0,
-        "min_required_duration_sec": 10.6,
-        "clip1_native_flow_sec": 8.0,
-        "clip2_physical_jar_broll_extension_sec": 5.0,
-        "jar_screen_time_target_sec": 12.2,
+        "min_required_duration_sec": 12.0,
+        "clip1_native_flow_sec": 7.0,
+        "clip2_native_flow_jar_cta_sec": 6.0,
+        "jar_screen_time_target_sec": 12.5,
+        "min_jar_visible_sec": 10.0,
         "l13_max_start_trim_sec": 0.45,
         "audio_loudness_lufs": -14.0,
         "safe_zone_captions_y_bottom_max": 0.74,
         "overlay_hook_pill": "¿14 CUCHARADAS EN TU CAFÉ?",
-        "bio_cta_card_text": "ENLACE DIRECTO EN MI BIO · BUSCA ROOTATION BERBERINE GUMMIES EN AMAZON EE. UU."
+        "bio_cta_card_text": "ENLACE EN MI BIO · BUSCA ROOTATION BERBERINE GUMMIES EN AMAZON"
       },
-      "dry_run_status": "DRY_RUN_VALIDATED",
-      "word_count": 35
+      "dry_run_status": "MUSTAPHA_150_LOCKED_OPTION_A_READY",
+      "word_count": 41
     },
     {
       "slot": 2,
@@ -89,42 +115,52 @@
       "language": "en-US",
       "clip_id": "denise_en_w7_puzzle_01",
       "flow_job_path": "outputs/vault_jan2027/denise_en_w7_puzzle_01/flow_job.json",
+      "clip2_flow_job_path": "outputs/vault_jan2027/denise_en_w7_puzzle_01/clip2_flow_job.json",
+      "architecture": "2_clip_native_flow_veo3_plus_remotion",
       "preset": "tournament_8s_x4",
       "model": "Omni 1.2 Flash",
       "duration_sec": 8,
+      "clip2_duration_sec": 8,
       "resolution": "720p",
       "takes": 4,
-      "estimated_credits": 96,
+      "clip1_estimated_credits": 96,
+      "clip2_estimated_credits": 96,
+      "estimated_credits": 192,
       "credits_spent": 0,
+      "estimated_credits_remaining": 192,
       "reference_images": [
         "plans/flow_refs/10_Persona_Denise_EN.jpg",
         "plans/flow_refs/01_Rootation_Jar_Official.jpg"
       ],
-      "expected_spoken_script": "Wait, be honest... I ranked every three PM craving swap I tried, and number one surprised me. Two zero-sugar Rootation gummies beat three separate bottles. Find them on Amazon, link in my bio.",
-      "caption": "Ranked every 3PM craving swap I tried — 2 zero-sugar Rootation gummies beat 3 separate bottles every time. 🇺🇸 Find them on Amazon US — direct link in my bio. #ad",
+      "clip1_spoken_script": "Wait, be honest... I ranked every three PM craving swap I tried, and number one surprised me. Two zero-sugar Rootation gummies beat three separate bottles.",
+      "clip2_spoken_script": "You can find it on Amazon by searching Rootation berberine gummies. Tap the link in my bio.",
+      "expected_spoken_script": "Wait, be honest... I ranked every three PM craving swap I tried, and number one surprised me. Two zero-sugar Rootation gummies beat three separate bottles. You can find it on Amazon by searching Rootation berberine gummies. Tap the link in my bio.",
+      "caption": "Ranked every 3PM craving swap I tried — 2 zero-sugar Rootation gummies beat 3 separate bottles every time. 🇺🇸 You can find it on Amazon by searching Rootation berberine gummies — direct link in my bio. #ad",
       "puzzle_pieces": {
         "hook": "Wait, be honest... I ranked every three PM craving swap I tried, and number one surprised me.",
-        "visual_pattern_interrupt": "L20 Frame-1 (0.0s): right hand slides three plain unmarked amber supplement bottles aside across the sunlit Atlanta hospital breakroom counter while left hand holds the upright crimson Rootation jar rock-steady at upper-chest height.",
+        "visual_pattern_interrupt": "Clip 1 L20 Frame-1 (0.0s): right hand slides three plain unmarked amber supplement bottles aside across the sunlit Atlanta hospital breakroom counter while left hand holds the upright crimson Rootation jar rock-steady at upper-chest height.",
         "story_body": "Two zero-sugar Rootation gummies beat three separate bottles.",
-        "payoff_bio_cta": "Find them on Amazon, link in my bio.",
-        "single_variable_iteration_hypothesis": "First Wave 7 slot open at 04:06:09Z after the Wave 6 24h credit cap: lock Denise's grounded Atlanta breakroom persona, zero-sugar 2-gummy swap body, and Bio-150% Amazon CTA while swapping ONLY the Pre-Hook from generic post-shift snacks to Mathis's Section 5 & 8 cross-niche ranked comparison shape ('I ranked every 3PM craving swap I tried, and number one surprised me') to lift completion rate and US Bio clicks."
+        "clip2_continuous_jar_hold": "Clip 2 (8.0s native Flow Veo-3): Denise holds the upright crimson Rootation jar clearly framed at upper-chest height in the same sunlit breakroom and delivers the exact verbatim Amazon search spoken line + Bio link.",
+        "payoff_bio_cta": "You can find it on Amazon by searching Rootation berberine gummies. Tap the link in my bio.",
+        "single_variable_iteration_hypothesis": "2-clip native Flow Veo-3 build locking Denise's Atlanta breakroom persona, Mathis Section 5/8 ranked comparison hook, >=12.0s total duration, >=11.5s jar visibility, and verbatim Mustapha 150% English CTA + Bio link."
       },
       "remotion_montage_plan": {
         "studio_dir": "apps/remotion-studio/",
         "minimal_montage_only": true,
         "planned_total_duration_sec": 13.0,
-        "min_required_duration_sec": 10.6,
-        "clip1_native_flow_sec": 8.0,
-        "clip2_physical_jar_broll_extension_sec": 5.0,
-        "jar_screen_time_target_sec": 12.2,
+        "min_required_duration_sec": 12.0,
+        "clip1_native_flow_sec": 7.0,
+        "clip2_native_flow_jar_cta_sec": 6.0,
+        "jar_screen_time_target_sec": 12.5,
+        "min_jar_visible_sec": 10.0,
         "l13_max_start_trim_sec": 0.45,
         "audio_loudness_lufs": -14.0,
         "safe_zone_captions_y_bottom_max": 0.74,
         "overlay_hook_pill": "RANKED: 3PM CRAVING SWAPS (10/10)",
-        "bio_cta_card_text": "DIRECT LINK IN MY BIO · SEARCH ROOTATION BERBERINE GUMMIES ON AMAZON US"
+        "bio_cta_card_text": "LINK IN MY BIO · SEARCH ROOTATION BERBERINE GUMMIES ON AMAZON"
       },
-      "dry_run_status": "DRY_RUN_VALIDATED",
-      "word_count": 33
+      "dry_run_status": "MUSTAPHA_150_LOCKED_READY",
+      "word_count": 41
     },
     {
       "slot": 3,
@@ -136,42 +172,52 @@
       "language": "es-US",
       "clip_id": "hector_es_w7_puzzle_01",
       "flow_job_path": "outputs/vault_jan2027/hector_es_w7_puzzle_01/flow_job.json",
+      "clip2_flow_job_path": "outputs/vault_jan2027/hector_es_w7_puzzle_01/clip2_flow_job.json",
+      "architecture": "2_clip_native_flow_veo3_plus_remotion",
       "preset": "tournament_8s_x4",
       "model": "Omni 1.2 Flash",
       "duration_sec": 8,
+      "clip2_duration_sec": 8,
       "resolution": "720p",
       "takes": 4,
-      "estimated_credits": 96,
+      "clip1_estimated_credits": 96,
+      "clip2_estimated_credits": 96,
+      "estimated_credits": 192,
       "credits_spent": 0,
+      "estimated_credits_remaining": 192,
       "reference_images": [
         "plans/flow_refs/07_Persona_Hector_ES.jpg",
         "plans/flow_refs/01_Rootation_Jar_Official.jpg"
       ],
-      "expected_spoken_script": "Oye, de verdad... probé tres botes para el bajón de la tarde y el vinagre sabe horrible. Mejor dos gomitas sin azúcar de Rootation. Están en Amazon Estados Unidos, enlace en mi bio.",
-      "caption": "Probé 3 botes para el bajón de la tarde y el vinagre sabe horrible. 🇺🇸 Mejor 2 gomitas sin azúcar de Rootation en la hielera. Están en Amazon Estados Unidos — enlace directo en mi bio. #ad",
+      "clip1_spoken_script": "Oye, de verdad... probé tres botes para el bajón de la tarde y el vinagre sabe horrible. Mejor dos gomitas sin azúcar de Rootation.",
+      "clip2_spoken_script": "Lo encuentras en Amazon buscando Rootation berberine gummies. Toca el enlace directo en mi bio.",
+      "expected_spoken_script": "Oye, de verdad... probé tres botes para el bajón de la tarde y el vinagre sabe horrible. Mejor dos gomitas sin azúcar de Rootation. Lo encuentras en Amazon buscando Rootation berberine gummies. Toca el enlace directo en mi bio.",
+      "caption": "Probé 3 botes para el bajón de la tarde y el vinagre sabe horrible. 🇺🇸 Mejor 2 gomitas sin azúcar de Rootation en la hielera. Lo encuentras en Amazon buscando Rootation berberine gummies — enlace directo en mi bio. #ad",
       "puzzle_pieces": {
         "hook": "Oye, de verdad... probé tres botes para el bajón de la tarde y el vinagre sabe horrible.",
-        "visual_pattern_interrupt": "L20 Frame-1 (0.0s): right hand pushes three bulky unmarked amber bottles back into the open blue cooler on the sunny US pickup tailgate while left hand already holds the upright crimson Rootation jar rock-steady at upper-chest height from 0.4s through 8.0s (eliminating Lonchera V2's 0-2s static pose and 3.5s behind-back entrance).",
+        "visual_pattern_interrupt": "Clip 1 L20 Frame-1 (0.0s): right hand pushes three bulky unmarked amber bottles back into the open blue cooler on the sunny US pickup tailgate while left hand already holds the upright crimson Rootation jar rock-steady at upper-chest height from 0.4s through 8.0s.",
         "story_body": "Mejor dos gomitas sin azúcar de Rootation.",
-        "payoff_bio_cta": "Están en Amazon Estados Unidos, enlace en mi bio.",
-        "single_variable_iteration_hypothesis": "Direct Mathis Section 10 ('When a video pops') single-variable iteration on Hector's 85/100 SHIP Lonchera V2 winner: lock the winning sunny pickup-tailgate cooler world, 3-bottles-to-2-gummies review body, and Bio-150% Amazon US CTA while swapping ONLY the Pre-Hook to Mathis's sensory ACV taste objection ('el vinagre sabe horrible') and upgrading 0-2s visual motion to beat Lonchera V2's 16/20 hook score."
+        "clip2_continuous_jar_hold": "Clip 2 (8.0s native Flow Veo-3): Hector holds the upright crimson Rootation jar rock-steady beside his truck cooler while delivering the exact verbatim Amazon search CTA + Bio link.",
+        "payoff_bio_cta": "Lo encuentras en Amazon buscando Rootation berberine gummies. Toca el enlace directo en mi bio.",
+        "single_variable_iteration_hypothesis": "2-clip native Flow Veo-3 upgrade of Hector's 85/100 SHIP Lonchera V2 winner: continuous jar hold from 0.4s through 13.5s (>=12.5s jar screen time) + exact verbatim Mustapha 150% Spanish Amazon search CTA + Bio link."
       },
       "remotion_montage_plan": {
         "studio_dir": "apps/remotion-studio/",
         "minimal_montage_only": true,
         "planned_total_duration_sec": 13.5,
-        "min_required_duration_sec": 10.6,
-        "clip1_native_flow_sec": 8.0,
-        "clip2_physical_jar_broll_extension_sec": 5.5,
+        "min_required_duration_sec": 12.0,
+        "clip1_native_flow_sec": 7.5,
+        "clip2_native_flow_jar_cta_sec": 6.0,
         "jar_screen_time_target_sec": 12.7,
+        "min_jar_visible_sec": 10.0,
         "l13_max_start_trim_sec": 0.45,
         "audio_loudness_lufs": -14.0,
         "safe_zone_captions_y_bottom_max": 0.74,
         "overlay_hook_pill": "3 BOTES vs 2 GOMITAS (10/10)",
-        "bio_cta_card_text": "ENLACE DIRECTO EN MI BIO · BUSCA ROOTATION BERBERINE GUMMIES EN AMAZON EE. UU."
+        "bio_cta_card_text": "ENLACE EN MI BIO · BUSCA ROOTATION BERBERINE GUMMIES EN AMAZON"
       },
-      "dry_run_status": "DRY_RUN_VALIDATED",
-      "word_count": 33
+      "dry_run_status": "MUSTAPHA_150_LOCKED_READY",
+      "word_count": 39
     },
     {
       "slot": 4,
@@ -183,42 +229,52 @@
       "language": "es-US",
       "clip_id": "sofia_es_w7_puzzle_01",
       "flow_job_path": "outputs/vault_jan2027/sofia_es_w7_puzzle_01/flow_job.json",
+      "clip2_flow_job_path": "outputs/vault_jan2027/sofia_es_w7_puzzle_01/clip2_flow_job.json",
+      "architecture": "2_clip_native_flow_veo3_plus_remotion",
       "preset": "tournament_8s_x4",
       "model": "Omni 1.2 Flash",
       "duration_sec": 8,
+      "clip2_duration_sec": 8,
       "resolution": "720p",
       "takes": 4,
-      "estimated_credits": 96,
+      "clip1_estimated_credits": 96,
+      "clip2_estimated_credits": 96,
+      "estimated_credits": 192,
       "credits_spent": 0,
+      "estimated_credits_remaining": 192,
       "reference_images": [
         "plans/flow_refs/02_Persona_Sofia_ES.jpg",
         "plans/flow_refs/01_Rootation_Jar_Official.jpg"
       ],
-      "expected_spoken_script": "A ver, en serio... en cenas de diciembre ves el postre y cuesta parar. Tomo dos gomitas sin azúcar de Rootation antes de cenar. Están en Amazon Estados Unidos, enlace en mi bio.",
-      "caption": "¿En las cenas de diciembre ves el postre y cuesta parar? 🇺🇸 Mi rutina antes de cenar: 2 gomitas sin azúcar de Rootation. Están en Amazon Estados Unidos — enlace directo en mi bio. #ad",
+      "clip1_spoken_script": "A ver, en serio... en cenas de diciembre ves el postre y cuesta parar. Tomo dos gomitas sin azúcar de Rootation antes de cenar.",
+      "clip2_spoken_script": "Lo encuentras en Amazon buscando Rootation berberine gummies. Toca el enlace directo en mi bio.",
+      "expected_spoken_script": "A ver, en serio... en cenas de diciembre ves el postre y cuesta parar. Tomo dos gomitas sin azúcar de Rootation antes de cenar. Lo encuentras en Amazon buscando Rootation berberine gummies. Toca el enlace directo en mi bio.",
+      "caption": "¿En las cenas de diciembre ves el postre y cuesta parar? 🇺🇸 Mi rutina antes de cenar: 2 gomitas sin azúcar de Rootation. Lo encuentras en Amazon buscando Rootation berberine gummies — enlace directo en mi bio. #ad",
       "puzzle_pieces": {
         "hook": "A ver, en serio... en cenas de diciembre ves el postre y cuesta parar.",
-        "visual_pattern_interrupt": "L20 Frame-1 (0.0s): right hand slides an unmarked white ceramic plate of frosted seasonal holiday cookies back across the sunlit US quartz kitchen counter while left hand holds the upright crimson Rootation jar rock-steady at upper-chest height.",
+        "visual_pattern_interrupt": "Clip 1 L20 Frame-1 (0.0s): right hand slides an unmarked white ceramic plate of frosted seasonal holiday cookies back across the sunlit US quartz kitchen counter while left hand holds the upright crimson Rootation jar rock-steady at upper-chest height.",
         "story_body": "Tomo dos gomitas sin azúcar de Rootation antes de cenar.",
-        "payoff_bio_cta": "Están en Amazon Estados Unidos, enlace en mi bio.",
-        "single_variable_iteration_hypothesis": "Capitalize on Sofía's +2 fresh US clicks (lpsneg/wrkpfe, 96.6% Bio share) by locking her winning sunlit US kitchen persona, proven before-dinner 2-gummy zero-sugar routine body, and Bio-150% Amazon US CTA while swapping ONLY the Pre-Hook from generic 9PM willpower to the Dec 18–Jan 1 holiday dinner dessert-table trigger (Mathis Dec 16 seasonal call + Section 7 before-dinner angle)."
+        "clip2_continuous_jar_hold": "Clip 2 (8.0s native Flow Veo-3): Sofia holds the upright crimson Rootation jar rock-steady in her sunlit US kitchen while delivering the exact verbatim Amazon search CTA + Bio link.",
+        "payoff_bio_cta": "Lo encuentras en Amazon buscando Rootation berberine gummies. Toca el enlace directo en mi bio.",
+        "single_variable_iteration_hypothesis": "2-clip native Flow Veo-3 build locking Sofia's sunlit US kitchen persona, Dec 18-Jan 1 dessert-table trigger, >=12.0s duration, >=12.2s continuous jar screen time, and exact verbatim Mustapha 150% Spanish Amazon search CTA + Bio link."
       },
       "remotion_montage_plan": {
         "studio_dir": "apps/remotion-studio/",
         "minimal_montage_only": true,
         "planned_total_duration_sec": 13.0,
-        "min_required_duration_sec": 10.6,
-        "clip1_native_flow_sec": 8.0,
-        "clip2_physical_jar_broll_extension_sec": 5.0,
-        "jar_screen_time_target_sec": 12.2,
+        "min_required_duration_sec": 12.0,
+        "clip1_native_flow_sec": 7.0,
+        "clip2_native_flow_jar_cta_sec": 6.0,
+        "jar_screen_time_target_sec": 12.5,
+        "min_jar_visible_sec": 10.0,
         "l13_max_start_trim_sec": 0.45,
         "audio_loudness_lufs": -14.0,
         "safe_zone_captions_y_bottom_max": 0.74,
         "overlay_hook_pill": "CENAS DE DICIEMBRE · MI RUTINA",
-        "bio_cta_card_text": "ENLACE DIRECTO EN MI BIO · BUSCA ROOTATION BERBERINE GUMMIES EN AMAZON EE. UU."
+        "bio_cta_card_text": "ENLACE EN MI BIO · BUSCA ROOTATION BERBERINE GUMMIES EN AMAZON"
       },
-      "dry_run_status": "DRY_RUN_VALIDATED",
-      "word_count": 33
+      "dry_run_status": "MUSTAPHA_150_LOCKED_READY",
+      "word_count": 39
     }
   ]
 }

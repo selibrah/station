@@ -29,6 +29,7 @@ if __package__ in (None, ""):
 from scripts.hq2 import MAYA_RE, read_json
 from scripts.hq2.gate_berger_viral_triggers import ENGAGEMENT_BAIT_RE
 from scripts.hq2.gate_mckee_story_persona import MEDICAL_CLAIM_RE
+from scripts.hq2.mathis_creative_rules import validate_mathis_job_rules
 
 VALID_VIDEO_TYPES = ("type_a_native_talking_head", "type_b_pure_broll_pov")
 
@@ -333,6 +334,17 @@ def validate_preflight_flow_job(
             "FAIL_DM_ENGAGEMENT_BAIT",
             f"DM / comment engagement-bait detected: {bait_hits[:5]}.",
         )
+
+    # Mathis Dec 16 creative & safety rules (No Dollar Tree, Way 2 vs stale Way 1, L19 motion/geo, Wave 7+ Mustapha 150%)
+    for m_fail in validate_mathis_job_rules(
+        job,
+        hook_txt=hook_txt,
+        body_txt=body_txt,
+        cta_txt=cta_txt,
+        all_script_txt=all_script_txt,
+        clips=clips,
+    ):
+        _fail(m_fail["code"], m_fail["detail"], severity=m_fail.get("severity", "BLOCK"))
 
     ok = len(failures) == 0
     return {

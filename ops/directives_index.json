@@ -1,20 +1,83 @@
 {
   "schema_version": "1.0.0",
-  "compiled_at_utc": "2026-12-17T23:38:13Z",
-  "directives_count": 3,
-  "active_count": 3,
-  "expired_count": 0,
+  "compiled_at_utc": "2026-12-18T06:59:59Z",
+  "directives_count": 10,
+  "active_count": 9,
+  "expired_count": 1,
   "active_ids": [
-    "2026-12-17_6h_full_auto_authorization",
+    "2026-12-15_hormozi_voss_arm1_100pct_lock",
+    "2026-12-15_m43f_bio_150_and_marisol_ab_lock",
+    "2026-12-16_dec16_29_ultra_capital_allocation",
     "2026-12-17_fp_council_p0_p2_countersign",
-    "2026-12-17_remotion_native_flow_gemini_audit_law"
+    "2026-12-17_remotion_native_flow_gemini_audit_law",
+    "2026-12-17_soufiane_solo_leveling_100k_focus_lock",
+    "2026-12-18_mathis_creative_and_safety_rules",
+    "2026-12-18_mustapha_150_cta_and_jar_lock",
+    "2026-12-18_zero_flow_alteration_and_modular_3clip_puzzle_law"
+  ],
+  "expired_ids": [
+    "2026-12-17_6h_full_auto_authorization"
   ],
   "directives": [
+    {
+      "id": "2026-12-15_hormozi_voss_arm1_100pct_lock",
+      "path": "ops/ceo_directives/2026-12-15_hormozi_voss_arm1_100pct_lock.md",
+      "title": "Directive: Hormozi-Voss v2 Closer 100% Traffic Lock",
+      "status": "ACTIVE",
+      "issued_at_utc": "2026-12-15T19:10:00Z",
+      "expires_at_utc": null,
+      "scopes": [
+        "p1",
+        "p2",
+        "p4",
+        "bio_plumbing"
+      ],
+      "countersign_scopes": [],
+      "supersedes": null,
+      "sha256": "70d7aa1c332120a8d9e78c9981407a0b9fc62643c0799ccd336055e6ebcda399",
+      "summary": "Mission 20 Hormozi-Voss v2 closer promoted to 100% traffic (arm1_traffic_pct=100); preserve 190-235c concise US-proxy playbooks, 0-link polite closings, and LatAm auto-nudge blocks."
+    },
+    {
+      "id": "2026-12-15_m43f_bio_150_and_marisol_ab_lock",
+      "path": "ops/ceo_directives/2026-12-15_m43f_bio_150_and_marisol_ab_lock.md",
+      "title": "Directive: Bio-150% Spanish PDP Routing & Marisol A/B Freeze Lock",
+      "status": "ACTIVE",
+      "issued_at_utc": "2026-12-15T18:20:00Z",
+      "expires_at_utc": null,
+      "scopes": [
+        "p1",
+        "p2",
+        "p4",
+        "bio_plumbing",
+        "hq1"
+      ],
+      "countersign_scopes": [],
+      "supersedes": null,
+      "sha256": "2e92233e9af5ff17bcd268497101772ce838dba2f652654fa1f0f16e3a284a95",
+      "summary": "Bio-150% funnel dominance (97.4% Bio vs 2.56% DM); non-frozen ES links route to Amazon /-/es/dp/B0GSP9ZCBF while Marisol ab_es_pdp_marisol_20261214 remains frozen (allow_url_flip=false)."
+    },
+    {
+      "id": "2026-12-16_dec16_29_ultra_capital_allocation",
+      "path": "ops/ceo_directives/2026-12-16_dec16_29_ultra_capital_allocation.md",
+      "title": "Directive: Dec 16-29 Google AI Ultra Capital Allocation & Pacing",
+      "status": "ACTIVE",
+      "issued_at_utc": "2026-12-16T15:57:00Z",
+      "expires_at_utc": null,
+      "scopes": [
+        "ceo",
+        "flow",
+        "remotion"
+      ],
+      "countersign_scopes": [],
+      "supersedes": null,
+      "sha256": "bf229bf9299ef5c3be7d02197a39d2f19d4c0e3198bb2e7a8ee0dce69387dfb5",
+      "summary": "Authorizes Google AI Ultra 11,604 cr Dec 16-29 + 25,000 cr Dec 29 renewal pacing (<=3 submits/burst, >=120s cooldown, <=8/day, x4 Best-of-4 tournaments, 0 CAPTCHA bypass) and <12h Flow balance telemetry freshness."
+    },
     {
       "id": "2026-12-17_6h_full_auto_authorization",
       "path": "ops/ceo_directives/2026-12-17_6h_full_auto_authorization.md",
       "title": "CEO 6-Hour Full-Auto Sovereign Creative Authorization (2026-12-17 17:50Z -> 23:50Z)",
-      "status": "ACTIVE",
+      "status": "EXPIRED",
       "issued_at_utc": "2026-12-17T17:50:00Z",
       "expires_at_utc": "2026-12-17T23:50:00Z",
       "scopes": [
@@ -73,12 +136,97 @@
         "block7",
         "preship_qa",
         "bio_plumbing",
-        "multimodal_audit"
+        "multimodal_audit",
+        "mustapha_150",
+        "mathis_rules"
       ],
       "countersign_scopes": [],
       "supersedes": null,
       "sha256": "d3ccde41e21a65b1c37d4a0b71c563165c5a2d77407e7e4d804c6b636e8f4d89",
       "summary": "CEO Constitutional Directive — Google Flow Native Audio + Remotion Studio + Mandatory Gemini Model Eyes/Ears Gate — Status: MANDATORY — EFFECTIVE IMMEDIATELY"
+    },
+    {
+      "id": "2026-12-17_soufiane_solo_leveling_100k_focus_lock",
+      "path": "ops/ceo_directives/2026-12-17_soufiane_solo_leveling_100k_focus_lock.md",
+      "title": "Directive: Solo Leveling $100K CEO Focus & Partnership Ad Code Lock",
+      "status": "ACTIVE",
+      "issued_at_utc": "2026-12-17T18:00:00Z",
+      "expires_at_utc": null,
+      "scopes": [
+        "ceo",
+        "p1",
+        "p2",
+        "p4"
+      ],
+      "countersign_scopes": [],
+      "supersedes": null,
+      "sha256": "236cb84c744745c115911809279918b33d52f6da5d608f3384459a2b664696bb",
+      "summary": "Separates human CEO 10-Quest leverage from automated fleet ops: Quest #2 Mustapha Carlos Partnership Ad Code ONLY (5% spend, never BM admin transfer, never risk Sofia first), Quest #8 Kill-List veto, Anti-Cosplay XP Law."
+    },
+    {
+      "id": "2026-12-18_mathis_creative_and_safety_rules",
+      "path": "ops/ceo_directives/2026-12-18_mathis_creative_and_safety_rules.md",
+      "title": "Directive: Mathis Creative/Safety Rules (G-14) & Ignas Anti-Spam Pinned Comment SOP (G-06)",
+      "status": "ACTIVE",
+      "issued_at_utc": "2026-12-18T06:30:00Z",
+      "expires_at_utc": null,
+      "scopes": [
+        "p1",
+        "p2",
+        "p4",
+        "flow",
+        "block7",
+        "mathis_rules"
+      ],
+      "countersign_scopes": [],
+      "supersedes": null,
+      "sha256": "baf907a6c59d49a9e23723bd725ac25dea80731c9f6933f05cff4d85782b599f",
+      "summary": "Enforces Mathis Dec 16 & Ignas Dec 14 rules structurally: Way 2 cross-niche UGC (block >5d Way 1 AI trends), No Dollar Tree in sales scripts, 2G:1S cadence & no missed upload days, L19 <3s motion / >=2k follower US-geo floor, and ARCH008 un"
+    },
+    {
+      "id": "2026-12-18_mustapha_150_cta_and_jar_lock",
+      "path": "ops/ceo_directives/2026-12-18_mustapha_150_cta_and_jar_lock.md",
+      "title": "Directive: Mustapha 150% Commission CTA & Jar Visibility Lock (G-01)",
+      "status": "ACTIVE",
+      "issued_at_utc": "2026-12-18T06:30:00Z",
+      "expires_at_utc": null,
+      "scopes": [
+        "ceo",
+        "p1",
+        "p2",
+        "p4",
+        "remotion",
+        "block7",
+        "multimodal_audit",
+        "mustapha_150"
+      ],
+      "countersign_scopes": [],
+      "supersedes": null,
+      "sha256": "42981f4489da5836c7697fac0bfe4443d52df592d1d70cfd22b2e80b636beb35",
+      "summary": "Mustapha 150% Commission Lock enforced fail-closed in block7_publisher.py & station_arch_linter.py: >=10.0s product jar on screen + verbatim 'searching Rootation berberine gummies' / 'buscando Rootation berberine gummies' CTA (grandfathered"
+    },
+    {
+      "id": "2026-12-18_zero_flow_alteration_and_modular_3clip_puzzle_law",
+      "path": "ops/ceo_directives/2026-12-18_zero_flow_alteration_and_modular_3clip_puzzle_law.md",
+      "title": "CEO Constitutional Directive — Zero Flow Alteration Law & Modular 3-Clip Live Content Puzzle ([A] → [B] → [C])",
+      "status": "ACTIVE",
+      "issued_at_utc": "2026-12-18T06:46:00Z",
+      "expires_at_utc": null,
+      "scopes": [
+        "ceo",
+        "p1",
+        "p2",
+        "p4",
+        "remotion",
+        "block7",
+        "multimodal_audit",
+        "mustapha_150",
+        "flow"
+      ],
+      "countersign_scopes": [],
+      "supersedes": null,
+      "sha256": "ce537cde222222a78c0fe525f1a611d3627141f0bbd47597606114c648e30250",
+      "summary": "Permanent Soufiane CEO Law: ZERO alteration of raw Google Flow video/audio (strict 1.00x, zero atempo/setpts speed-warp, zero Frankenstein multi-take word-splicing, zero cheap tricks), 100% Google Flow (Decision 4A) through Dec 29 credit bu"
     }
   ]
 }

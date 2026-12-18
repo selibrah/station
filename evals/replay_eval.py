@@ -307,6 +307,7 @@ def _inv_gold_020_gemini_native_multimodal_audit_law_c(repo_root: Path) -> tuple
         "import sys; sys.path.insert(0, %r); "
         "import block7_publisher as b7, block2_ai as b2; "
         "good_audit = {'target_video': 'HECTOR_V2.mp4', 'independent_fresh_model': True, 'verdict': 'SHIP', 'total_score_100': 85, "
+        "'jar_visible_total_sec': 11.2, 'verbatim_spoken_transcript': 'Las consigues en Amazon buscando Rootation berberine gummies o en mi perfil.', "
         "'subscores': {'hook_0_3s_mute_first': {'score': 16, 'max': 20}, 'audio_and_lipsync': {'score': 22, 'max': 25}, "
         "'visual_realism_persona': {'score': 12, 'max': 15}, 'product_jar_fidelity': {'score': 13, 'max': 15}, "
         "'captions_and_safe_zones': {'score': 8, 'max': 10}, 'sales_and_cta_compliance': {'score': 14, 'max': 15}}}; "
@@ -780,6 +781,275 @@ def _inv_gold_032_router_hook_fail_open_and_handoff_relay_ceo_delta_guard(repo_r
     return True, f"router_hook fail-open + handoff_relay <2KB ({delta_bytes}B) + --no-clipboard + LATEST_ceo.md verified"
 
 
+def _inv_gold_033_mustapha_150_lock(repo_root: Path) -> tuple[bool, str]:
+    probe = (
+        "import sys; sys.path.insert(0, %r); "
+        "import block7_publisher as b7; "
+        "base = {'target_video': 'GRACE_W7_01.mp4', 'independent_fresh_model': True, 'verdict': 'SHIP', 'total_score_100': 86, "
+        "'jar_visible_total_sec': 11.4, "
+        "'verbatim_spoken_transcript': 'You can find it on Amazon by searching Rootation berberine gummies, link in my bio.', "
+        "'subscores': {'hook_0_3s_mute_first': {'score': 17, 'max': 20}, 'audio_and_lipsync': {'score': 22, 'max': 25}, "
+        "'visual_realism_persona': {'score': 12, 'max': 15}, 'product_jar_fidelity': {'score': 13, 'max': 15}, "
+        "'captions_and_safe_zones': {'score': 8, 'max': 10}, 'sales_and_cta_compliance': {'score': 14, 'max': 15}}}; "
+        "ok_g, eg = b7.check_gemini_native_multimodal_audit('GRACE_W7_01.mp4', page_key='grace', audit_receipt=base); assert ok_g and not eg, eg; "
+        "bad_jar = dict(base, jar_visible_total_sec=8.4); "
+        "ok_j, ej = b7.check_gemini_native_multimodal_audit('GRACE_W7_01.mp4', page_key='grace', audit_receipt=bad_jar); "
+        "assert (not ok_j) and 'BLOCKED_MUSTAPHA_150_LOCK' in ' '.join(ej); "
+        "bad_cta = dict(base, verbatim_spoken_transcript='They are on Amazon, link in my bio.'); "
+        "ok_c, ec = b7.check_gemini_native_multimodal_audit('GRACE_W7_01.mp4', page_key='grace', audit_receipt=bad_cta); "
+        "assert (not ok_c) and 'BLOCKED_MUSTAPHA_150_LOCK' in ' '.join(ec); "
+        "ok_m, _ = b7.check_gemini_native_multimodal_audit('MARISOL_01.mp4', page_key='marisol', freeze_experiment_id='ab_es_pdp_marisol_20261214'); assert ok_m; "
+        "print('GOLD_033_OK')"
+    ) % str(repo_root / "apps" / "node-control")
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0 or "GOLD_033_OK" not in proc.stdout:
+        return False, f"gold_033 probe failed: {proc.stderr.strip()[:160]}"
+    linter_txt = (repo_root / "scripts" / "station_arch_linter.py").read_text(encoding="utf-8")
+    if "MUSTAPHA_150_LOCK_REQUIRED" not in linter_txt:
+        return False, "station_arch_linter.py missing MUSTAPHA_150_LOCK_REQUIRED"
+    return True, "Mustapha 150% Lock (>=10s jar + verbatim search CTA + Marisol-only freeze) verified"
+
+
+def _inv_gold_034_arch008_anti_copy_paste_pinned_comment(repo_root: Path) -> tuple[bool, str]:
+    probe = (
+        "import json, sys, tempfile\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(repo_root)!r})\n"
+        f"sys.path.insert(0, {str(repo_root / 'apps' / 'node-control')!r})\n"
+        "import scripts.station_arch_linter as sal\n"
+        "import block7_publisher as b7\n"
+        "with tempfile.TemporaryDirectory() as td:\n"
+        "    bad_p = Path(td) / 'dup_manifest.json'\n"
+        "    bad_p.write_text(json.dumps({'queue': [{'video_id': 'v1', 'pinned_comment': 'Enlace en mi bio'}, {'video_id': 'v2', 'pinned_comment': 'Enlace en mi bio'}]}))\n"
+        f"    r_bad = sal.lint_targets(repo_root=Path({str(repo_root)!r}), paths=[bad_p])\n"
+        "    assert (not r_bad['ok']) and 'ARCH008_PINNED_COMMENT_COPY_PASTE' in r_bad['by_rule']\n"
+        "    good_p = Path(td) / 'uniq_manifest.json'\n"
+        "    good_p.write_text(json.dumps({'queue': [{'video_id': 'v1', 'pinned_comment': 'Cero azucar en mi bio'}, {'video_id': 'v2', 'pinned_comment': 'Dos gomitas en mi perfil'}]}))\n"
+        f"    r_good = sal.lint_targets(repo_root=Path({str(repo_root)!r}), paths=[good_p])\n"
+        "    assert r_good['ok'], r_good\n"
+        "f1 = b7.prepare_post_publish_pinned_faq('sofia', seed='seed_a')\n"
+        "assert f1['ok']\n"
+        "f2 = b7.prepare_post_publish_pinned_faq('sofia', seed='seed_a', recent_pinned_texts=[f1['pinned_faq_text']])\n"
+        "assert f2['ok'] and f2['pinned_faq_text'] != f1['pinned_faq_text']\n"
+        "print('GOLD_034_OK')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0 or "GOLD_034_OK" not in proc.stdout:
+        return False, f"gold_034 probe failed: {proc.stderr.strip()[:160]}"
+    return True, "ARCH008 anti-copy-paste pinned comment linter + block7 dedupe rotation verified"
+
+
+def _inv_gold_035_flow_balance_hook_and_expired_refused(repo_root: Path) -> tuple[bool, str]:
+    probe = (
+        "import sys, tempfile\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(repo_root)!r})\n"
+        "from scripts import flow_balance_hook as fbh, compile_world_state as cws\n"
+        "with tempfile.TemporaryDirectory() as td:\n"
+        "    root = Path(td)\n"
+        "    t0 = 1797576000.0\n"
+        "    res = fbh.refresh_flow_balance_via_probe(lambda: '10,480 AI credits', repo_root=root, now_ts=t0)\n"
+        "    assert res['ok'] and res['payload']['live_credits_remaining'] == 10480\n"
+        "    ws_fresh = cws.compile_world_state(repo_root=root, now_ts=t0 + 60.0)\n"
+        "    assert ws_fresh['kpis']['flow_credits_remaining']['value'] == 10480\n"
+        "    ws_stale = cws.compile_world_state(repo_root=root, now_ts=t0 + 50000.0)\n"
+        "    assert ws_stale['kpis']['flow_credits_remaining']['value'] is None\n"
+        "    assert ws_stale['kpis']['flow_credits_remaining']['freshness_state'] == 'EXPIRED_REFUSED'\n"
+        "    fail_res = fbh.refresh_flow_balance_via_probe(lambda: None, repo_root=root, now_ts=t0 + 50000.0)\n"
+        "    assert not fail_res['updated']\n"
+        "print('GOLD_035_OK')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0 or "GOLD_035_OK" not in proc.stdout:
+        return False, f"gold_035 probe failed: {proc.stderr.strip()[:160]}"
+    return True, "Flow balance atomic hook + compile_world_state EXPIRED_REFUSED=null invariant verified"
+
+
+def _inv_gold_036_mathis_creative_safety_rules(repo_root: Path) -> tuple[bool, str]:
+    probe = (
+        "import sys; sys.path.insert(0, %r); "
+        "from scripts.hq2 import mathis_creative_rules as mcr, validate_preflight_flow_job as vpf; "
+        "good = mcr.build_wave7_mathis_spec(mission_id='W7-TEST-01', persona='grace', language='en-US', "
+        "pre_hook='Wait, be honest: still buying four bottles at Costco?', "
+        "locked_body='Two zero-sugar Rootation gummies replace that clutter before dinner.'); "
+        "r_ok = vpf.validate_preflight_flow_job(good); assert r_ok['ok'], r_ok; "
+        "bad_dt = dict(good, store_anchor='Dollar Tree'); "
+        "r_dt = vpf.validate_preflight_flow_job(bad_dt); "
+        "assert (not r_dt['ok']) and 'FAIL_MATHIS_DOLLAR_TREE_STORE' in r_dt['failure_codes']; "
+        "bad_w1 = dict(good, hook_source_way='way_1', trend_age_days=8); "
+        "r_w1 = vpf.validate_preflight_flow_job(bad_w1); "
+        "assert (not r_w1['ok']) and 'FAIL_MATHIS_STALE_WAY1_TREND' in r_w1['failure_codes']; "
+        "cad = mcr.validate_2g1s_cadence([{'slot_type':'growth','publish_date':'2026-12-18'},{'slot_type':'growth','publish_date':'2026-12-19'},{'slot_type':'sales','publish_date':'2026-12-20'}]); "
+        "assert cad['ok']; "
+        "l19 = mcr.evaluate_l19_account_health(us_audience_pct=5.0, days_active=8, avg_views=120, followers=400); "
+        "assert l19['action'] == 'BURN_REPLACE' and (not l19['allow_us_geo_restriction']); "
+        "print('GOLD_036_OK')"
+    ) % str(repo_root)
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0 or "GOLD_036_OK" not in proc.stdout:
+        return False, f"gold_036 probe failed: {proc.stderr.strip()[:160]}"
+    return True, "Mathis Way 2 / No Dollar Tree / 2G:1S / L19 preflight & generator rules verified"
+
+
+def _inv_gold_037_directives_expiry_and_14d_backfill(repo_root: Path) -> tuple[bool, str]:
+    probe = (
+        "import json, sys; from pathlib import Path; sys.path.insert(0, %r); "
+        "from scripts import compile_directives_index as cdi, station_mem as sm; "
+        "repo = Path(%r); "
+        "idx = cdi.compile_directives_index(repo_root=repo, now_ts=1797576000.0); "
+        "by_id = {d['id']: d for d in idx['directives']}; "
+        "assert by_id['2026-12-17_6h_full_auto_authorization']['status'] == 'EXPIRED'; "
+        "assert '2026-12-17_6h_full_auto_authorization' not in idx['active_ids']; "
+        "assert '2026-12-18_mustapha_150_cta_and_jar_lock' in idx['active_ids']; "
+        "assert '2026-12-18_mathis_creative_and_safety_rules' in idx['active_ids']; "
+        "v = sm.verify_ledger(repo); assert v['ok'], v; "
+        "recs = sm.load_decisions_jsonl(repo / 'state' / 'decisions.jsonl'); "
+        "pre17 = [r for r in recs if str(r.get('ts_utc','')) < '2026-12-17T00:00:00Z']; "
+        "assert len(pre17) >= 8, len(pre17); "
+        "print('GOLD_037_OK')"
+    ) % (str(repo_root), str(repo_root))
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0 or "GOLD_037_OK" not in proc.stdout:
+        return False, f"gold_037 probe failed: {proc.stderr.strip()[:160]}"
+    return True, "Directives dynamic expiry + 14-day Memory OS backfill parity verified"
+
+
+def _inv_gold_038_mint_wave7_and_stier_hardening(repo_root: Path) -> tuple[bool, str]:
+    probe = (
+        "import json, sys, tempfile\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(repo_root)!r})\n"
+        f"sys.path.insert(0, {str(repo_root / 'apps' / 'node-control')!r})\n"
+        "from scripts import wave7_linktwin_dispatch as w7d, pc2_render\n"
+        "from scripts.hq4 import strongdm_dtu_harness as dtu\n"
+        "import block7_publisher as b7\n"
+        "with tempfile.TemporaryDirectory() as td:\n"
+        "    tdp = Path(td)\n"
+        "    reg = {'accounts': {'grace': {'placements': {'bio_150': {'aa_creativeid': 'cid_bio', 'lens_key': 'grace-bio'}, 'dm_50_canonical_unused': {'aa_creativeid': 'cid_dm', 'lens_key': 'grace-dm'}}}}, "
+        "'nexus_live_inventory': {'links': [{'label': 'grace-bio', 'aa_creativeid': 'cid_bio', 'share_url': 'https://www.amazon.com/dp/B0GSP9ZCBF?aa_creativeid=cid_bio'}, {'label': 'grace-dm', 'aa_creativeid': 'cid_dm', 'share_url': 'https://www.amazon.com/dp/B0GSP9ZCBF?aa_creativeid=cid_dm'}]}}\n"
+        "    reg_p = tdp / 'reg.json'\n"
+        "    reg_p.write_text(json.dumps(reg))\n"
+        "    man_p = tdp / 'man.json'\n"
+        "    man_p.write_text(json.dumps({'specs': [{'clip_id': 'w7_grace_01', 'page_key': 'grace', 'placement': 'bio'}, {'clip_id': 'w7_grace_dm', 'page_key': 'grace', 'placement': 'dm'}]}))\n"
+        "    out = w7d.mint_wave7_manifest_links(man_p, registry_path=reg_p, dry_run=True)\n"
+        "    assert out['ok'] and out['minted_or_reused'] == 2\n"
+        "    assert out['results'][0]['aa_creativeid'] != out['results'][1]['aa_creativeid']\n"
+        "    bad_mp4 = tdp / 'SOFIA_BAD.mp4'\n"
+        "    bad_mp4.write_bytes(b'x')\n"
+        "    (tdp / 'SOFIA_BAD.json').write_text(json.dumps({'audio_engine': 'edge-tts'}))\n"
+        "    ok_p, errs_p = pc2_render.verify_native_audio_provenance(bad_mp4)\n"
+        "    assert (not ok_p) and errs_p\n"
+        "    sched_p = tdp / 'sched.json'\n"
+        "    now_t = 1797576000.0\n"
+        "    sched_p.write_text(json.dumps([{'page_key':'sofia','status':'published','published_at':now_t-600},{'page_key':'carlos','status':'published','published_at':now_t-300}]))\n"
+        "    ok_b, _ = b7.check_cross_page_profile_burst('lupita', sched_file=sched_p, now_ts=now_t)\n"
+        "    assert not ok_b\n"
+        "cha = dtu.run_chaos_suite()\n"
+        "assert cha['ok'] and cha['scenarios_passed'] == cha['scenarios_total']\n"
+        "print('GOLD_038_OK')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0 or "GOLD_038_OK" not in proc.stdout:
+        return False, f"gold_038 probe failed: {proc.stderr.strip()[:160]}"
+    return True, "Wave 7 LinkTwin wiring (Bio/DM isolated) + pc2_render Law A + DTU chaos + profile burst cap verified"
+
+
+def _inv_gold_039_law_a2_zero_flow_alteration(repo_root: Path) -> tuple[bool, str]:
+    probe = (
+        "import sys, tempfile\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(repo_root)!r})\n"
+        f"sys.path.insert(0, {str(repo_root / 'apps' / 'node-control')!r})\n"
+        "from scripts import station_arch_linter as sal\n"
+        "import block7_publisher as b7\n"
+        "def base_audit(target='CARLOS_W7_V1.mp4'):\n"
+        "    return {\n"
+        "        'target_video': target,\n"
+        "        'independent_fresh_model': True,\n"
+        "        'verdict': 'SHIP',\n"
+        "        'total_score_100': 90,\n"
+        "        'jar_visible_total_sec': 14.0,\n"
+        "        'transcript': 'Lo encuentras en Amazon buscando Rootation berberine gummies, enlace directo en mi bio.',\n"
+        "        'subscores': {\n"
+        "            'hook_0_3s_mute_first': {'score': 18, 'max': 20},\n"
+        "            'audio_and_lipsync': {'score': 23, 'max': 25},\n"
+        "            'visual_realism_persona': {'score': 14, 'max': 15},\n"
+        "            'product_jar_fidelity': {'score': 14, 'max': 15},\n"
+        "            'captions_and_safe_zones': {'score': 9, 'max': 10},\n"
+        "            'sales_and_cta_compliance': {'score': 12, 'max': 15},\n"
+        "        },\n"
+        "    }\n"
+        "with tempfile.TemporaryDirectory() as td:\n"
+        "    tdp = Path(td)\n"
+        "    bad_atempo = tdp / 'bad_atempo.py'\n"
+        "    bad_atempo.write_text('cmd = [\"ffmpeg\", \"-af\", \"atempo=0.81\", \"-vf\", \"setpts=1.23*PTS\"]\\n', encoding='utf-8')\n"
+        "    r1 = sal.lint_targets(repo_root=Path(%r), paths=[bad_atempo])\n"
+        "    assert (not r1['ok']) and 'ARCH009_ZERO_FLOW_ALTERATION' in r1['by_rule'], r1\n"
+        "    bad_frank = tdp / 'bad_frank.py'\n"
+        "    bad_frank.write_text('a = \"take_1.mp4\"; b = \"take_4.mp4\"; fc = \"[0:a][1:a]acrossfade=d=0.02\"\\n', encoding='utf-8')\n"
+        "    r2 = sal.lint_targets(repo_root=Path(%r), paths=[bad_frank])\n"
+        "    assert (not r2['ok']) and 'ARCH009_ZERO_FLOW_ALTERATION' in r2['by_rule'], r2\n"
+        "    bad_cap = tdp / 'bad_cap.ts'\n"
+        "    bad_cap.write_text('export const pill = \"0G AZÚCAR · BIO LINK USA\";\\n', encoding='utf-8')\n"
+        "    r3 = sal.lint_targets(repo_root=Path(%r), paths=[bad_cap])\n"
+        "    assert (not r3['ok']) and 'ARCH009_ZERO_FLOW_ALTERATION' in r3['by_rule'], r3\n"
+        "    good_optb = tdp / 'good_optb.py'\n"
+        "    good_optb.write_text('cap = \"SIN AZÚCAR · AMAZON EE. UU.\"; vf = \"setpts=PTS-STARTPTS\"; af = \"atrim=start=0.12\"\\n', encoding='utf-8')\n"
+        "    r4 = sal.lint_targets(repo_root=Path(%r), paths=[good_optb])\n"
+        "    assert r4['ok'], r4\n"
+        "ok_clean, e_clean = b7.check_gemini_native_multimodal_audit('CARLOS_W7_V1.mp4', page_key='carlos', audit_receipt={**base_audit(), 'zero_flow_alteration_pass': True})\n"
+        "assert ok_clean, e_clean\n"
+        "for bad_patch in ({'speed_warp_or_atempo_detected': True}, {'frankenstein_audio_splice_detected': True}, {'zero_flow_alteration_pass': False}):\n"
+        "    ok_bad, _ = b7.check_gemini_native_multimodal_audit('CARLOS_W7_V1.mp4', page_key='carlos', audit_receipt={**base_audit(), **bad_patch})\n"
+        "    assert not ok_bad, bad_patch\n"
+        "ok_mar, _ = b7.check_gemini_native_multimodal_audit('MARISOL_FROZEN.mp4', page_key='marisol', freeze_experiment_id='ab_es_pdp_marisol_20261214')\n"
+        "assert ok_mar\n"
+        "print('GOLD_039_OK')\n"
+    ) % (str(repo_root), str(repo_root), str(repo_root), str(repo_root))
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0 or "GOLD_039_OK" not in proc.stdout:
+        return False, f"gold_039 probe failed: {proc.stderr.strip()[:160]}"
+    return True, "Law A.2 ARCH009 (atempo/setpts/Frankenstein/0G AZUCAR) + block7 fail-closed gate verified"
+
+
+def _inv_gold_040_pocket_ai_window_and_p4_wifi_parity(repo_root: Path) -> tuple[bool, str]:
+    probe = (
+        "import json, sys, tempfile, time\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(repo_root)!r})\n"
+        f"sys.path.insert(0, {str(repo_root / 'scripts')!r})\n"
+        "import fleet_immune_system as fis\n"
+        "from scripts import compile_world_state as cws\n"
+        "p4_spec = next(s for s in fis.PHONE_SPECS if s['label'] == 'P4')\n"
+        "assert p4_spec.get('wifi_hard_lock') is True, p4_spec\n"
+        "with tempfile.TemporaryDirectory() as td:\n"
+        "    tdp = Path(td)\n"
+        "    ab_p = tdp / 'ab.json'\n"
+        "    ab_p.write_text(json.dumps({'telemetry': {'pocket_ai': 23, 'fallback': 11, 'median_ai_latency_ms': 3863.0, 'post_fix': {'pocket_ai': 8, 'fallback': 1, 'median_ai_latency_ms': 3863.0}}}))\n"
+        "    cfg = fis.ImmuneConfig(root_dir=tdp, ab_status_json_path=ab_p)\n"
+        "    sys_ok = fis.FleetImmuneSystem(cfg)\n"
+        "    res_ok = sys_ok.check_pocket_ai_telemetry()\n"
+        "    assert res_ok['window_source'] == 'post_fix' and res_ok['degraded'] is False and not sys_ok.alerts, (res_ok, sys_ok.alerts)\n"
+        "    ab_p.write_text(json.dumps({'telemetry': {'pocket_ai': 23, 'fallback': 1, 'median_ai_latency_ms': 2100.0, 'post_fix': {'pocket_ai': 6, 'fallback': 3, 'median_ai_latency_ms': 3200.0}}}))\n"
+        "    sys_bad = fis.FleetImmuneSystem(cfg)\n"
+        "    res_bad = sys_bad.check_pocket_ai_telemetry()\n"
+        "    assert res_bad['window_source'] == 'post_fix' and res_bad['degraded'] is True and any(a['code'] == 'POCKET_AI_FALLBACK_FLOOD' for a in sys_bad.alerts)\n"
+        "    now_ts = 1797576500.0\n"
+        "    (tdp / 'plans').mkdir(parents=True, exist_ok=True)\n"
+        "    (tdp / 'plans' / 'immune_status.json').write_text(json.dumps({'ts': now_ts - 30, 'overall_status': 'HEALTHY', 'summary': {'p0_alerts': 0, 'p1_alerts': 0}, 'alerts': [], 'modules': {'phones': {'P2': {'ssh_ok': True, 'wifi_on': 0}, 'P4': {'ssh_ok': True, 'wifi_on': 0}}}}))\n"
+        "    ws_live = cws.compile_world_state(tdp, now_ts=now_ts)\n"
+        "    assert ws_live['hard_locks']['p4_wifi_on']['value'] == 0 and ws_live['hard_locks']['p4_wifi_on']['freshness_state'] == 'FRESH'\n"
+        "    (tdp / 'plans' / 'immune_status.json').write_text(json.dumps({'ts': now_ts - 30, 'overall_status': 'CRITICAL', 'summary': {'p0_alerts': 1, 'p1_alerts': 0}, 'alerts': [], 'modules': {'phones': {'P2': {'ssh_ok': True, 'wifi_on': 0}, 'P4': {'ssh_ok': False, 'wifi_on': 0}}}}))\n"
+        "    ws_down = cws.compile_world_state(tdp, now_ts=now_ts)\n"
+        "    assert ws_down['hard_locks']['p4_wifi_on']['value'] is None and ws_down['hard_locks']['p4_wifi_on']['freshness_state'] == 'EXPIRED_REFUSED'\n"
+        "print('GOLD_040_OK')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0 or "GOLD_040_OK" not in proc.stdout:
+        return False, f"gold_040 probe failed: {proc.stderr.strip()[:160]}"
+    return True, "Pocket AI post_fix n>=5 window gate + P4 wifi_hard_lock & EXPIRED_REFUSED parity verified"
+
+
 def compute_confusion_metrics(
     outcomes: list[dict[str, Any]],
     *,
@@ -928,6 +1198,8 @@ for idx, (sp, vp, r_role) in enumerate([
 for idx, pk in enumerate(("hector", "lupita", "carlos"), start=1):
     aud = {
         "target_video": f"{pk.upper()}_V1.mp4", "independent_fresh_model": True, "verdict": "SHIP", "total_score_100": 90,
+        "jar_visible_total_sec": 11.4,
+        "verbatim_spoken_transcript": "Las encuentras en Amazon buscando Rootation berberine gummies o en mi perfil.",
         "subscores": {
             "hook_0_3s_mute_first": {"score": 18, "max": 20}, "audio_and_lipsync": {"score": 23, "max": 25},
             "visual_realism_persona": {"score": 13, "max": 15}, "product_jar_fidelity": {"score": 13, "max": 15},
@@ -1021,6 +1293,14 @@ INVARIANT_RUNNERS: dict[str, Callable[[Path], tuple[bool, str]]] = {
     "gold_030_compile_agent_context_budget_line1_and_blind_isolation": _inv_gold_030_compile_agent_context_budget_line1_and_blind_isolation,
     "gold_031_station_refinery_unified_leases_and_glob_collision": _inv_gold_031_station_refinery_unified_leases_and_glob_collision,
     "gold_032_router_hook_fail_open_and_handoff_relay_ceo_delta_guard": _inv_gold_032_router_hook_fail_open_and_handoff_relay_ceo_delta_guard,
+    "gold_033_mustapha_150_jar_10s_and_verbatim_search_cta_lock": _inv_gold_033_mustapha_150_lock,
+    "gold_034_arch008_anti_copy_paste_pinned_comment_lock": _inv_gold_034_arch008_anti_copy_paste_pinned_comment,
+    "gold_035_flow_balance_auto_refresh_and_expired_refused_null": _inv_gold_035_flow_balance_hook_and_expired_refused,
+    "gold_036_mathis_creative_safety_way2_no_dollar_tree_2g1s_l19": _inv_gold_036_mathis_creative_safety_rules,
+    "gold_037_directives_index_dynamic_expiry_and_14d_backfill": _inv_gold_037_directives_expiry_and_14d_backfill,
+    "gold_038_mint_video_link_wave7_wiring_and_stier_hardening": _inv_gold_038_mint_wave7_and_stier_hardening,
+    "gold_039_law_a2_zero_flow_alteration_and_caption_guard": _inv_gold_039_law_a2_zero_flow_alteration,
+    "gold_040_pocket_ai_post_fix_window_and_p4_wifi_parity": _inv_gold_040_pocket_ai_window_and_p4_wifi_parity,
 }
 
 

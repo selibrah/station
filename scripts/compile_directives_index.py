@@ -24,23 +24,28 @@ DEFAULT_DIRECTIVES_REL = Path("ops") / "ceo_directives"
 DEFAULT_OUT_REL = Path("ops") / "directives_index.json"
 
 _ISO_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?(?:\s*UTC|Z)\b")
+_EXPIRES_LINE_RE = re.compile(
+    r"(?im)^\s*(?:-\s*)?\*{0,2}Expires(?:_at_utc)?\s*:?\*{0,2}\s*:?\s*`?(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?(?:\s*UTC|Z)`?",
+)
 _WINDOW_ARROW_RE = re.compile(
     r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?(?:\s*UTC|Z)?\s*`?\s*(?:->|→|to)\s*`?"
     r"(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{2}:\d{2})(?::(\d{2}))?(?:\s*UTC|Z)"
 )
 
 _SCOPE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("ceo", ("ceo command center", "human ceo", "pinned hq")),
+    ("ceo", ("ceo command center", "human ceo", "pinned hq", "solo leveling")),
     ("p1", ("p1", "phone #1", "phone1", "sofia", "carlos", "lupita")),
     ("p2", ("p2", "phone #2", "phone2", "marisol", "elena", "hector", "héctor")),
     ("p4", ("p4", "phone #4", "phone4", "ray", "denise", "grace")),
     ("remotion", ("remotion", "universalnativereel")),
-    ("flow", ("google flow", "flow audio", "flow prompt", "flow credit")),
-    ("block7", ("block7", "mbs", "schedul")),
+    ("flow", ("google flow", "flow audio", "flow prompt", "flow credit", "11,604")),
+    ("block7", ("block7", "mbs", "schedul", "pinned comment")),
     ("hq1", ("hq-1", "hq1", "bioplumbingcro", "false-positive council")),
     ("preship_qa", ("preshipmediaqagate", "pre_ship_media_qa_gate")),
-    ("bio_plumbing", ("bio_bleed", "bio_plumbing", "bio cta", "bio-150")),
+    ("bio_plumbing", ("bio_bleed", "bio_plumbing", "bio cta", "bio-150", "linktwin")),
     ("multimodal_audit", ("gemini multimodal", "model eyes", "law c")),
+    ("mustapha_150", ("mustapha", "150%", "60% commission", "searching rootation", "buscando rootation")),
+    ("mathis_rules", ("mathis", "dollar tree", "way 2", "2g:1s", "l19", "content puzzle")),
 )
 
 
@@ -152,6 +157,10 @@ def parse_directive_file(path: Path, repo_root: Path, now_ts: float) -> dict[str
             if issued_at_utc is None:
                 issued_at_utc = _norm_iso(d1, hm1, s1)
             expires_at_utc = _norm_iso(d2 or d1, hm2, s2)
+    if expires_at_utc is None:
+        m_exp = _EXPIRES_LINE_RE.search(body)
+        if m_exp:
+            expires_at_utc = _norm_iso(*m_exp.groups())
 
     if issued_at_utc is None:
         m_iso = _ISO_RE.search(body)
@@ -230,8 +239,68 @@ def compile_directives_index(
         "active_count": len(active_ids),
         "expired_count": len(expired_ids),
         "active_ids": active_ids,
+        "expired_ids": expired_ids,
         "directives": entries,
     }
+
+
+def evaluate_directives_index_live(index_payload: dict[str, Any], *, now_ts: float | None = None) -> dict[str, Any]:
+    """Re-evaluate directive expiry dynamically against now_ts so stale disk snapshots never report expired directives ACTIVE."""
+    now = float(now_ts) if now_ts is not None else time.time()
+    out = json.loads(json.dumps(index_payload))
+    raw_dirs = out.get("directives") if isinstance(out.get("directives"), list) else []
+    for d in raw_dirs:
+        if not isinstance(d, dict):
+            continue
+        status = str(d.get("status") or "").strip().upper()
+        exp_ts = _parse_iso_ts(d.get("expires_at_utc"))
+        if status == "ACTIVE" and exp_ts is not None and now >= exp_ts:
+            d["status"] = "EXPIRED"
+    active_ids = [str(d["id"]) for d in raw_dirs if isinstance(d, dict) and d.get("id") and str(d.get("status") or "").upper() == "ACTIVE"]
+    expired_ids = [str(d["id"]) for d in raw_dirs if isinstance(d, dict) and d.get("id") and str(d.get("status") or "").upper() == "EXPIRED"]
+    out["directives_count"] = len(raw_dirs)
+    out["active_count"] = len(active_ids)
+    out["expired_count"] = len(expired_ids)
+    out["active_ids"] = active_ids
+    out["expired_ids"] = expired_ids
+    return out
+
+
+def load_live_directives_index(
+    repo_root: Path = DEFAULT_REPO_ROOT,
+    *,
+    now_ts: float | None = None,
+    refresh_disk: bool = False,
+) -> dict[str, Any]:
+    """Load ops/directives_index.json with live expiry evaluation (optionally refreshing stale disk file)."""
+    now = float(now_ts) if now_ts is not None else time.time()
+    idx_path = repo_root / DEFAULT_OUT_REL
+    directives_dir = repo_root / DEFAULT_DIRECTIVES_REL
+    if directives_dir.is_dir() and any(directives_dir.glob("*.md")):
+        compiled = compile_directives_index(repo_root=repo_root, now_ts=now)
+        if refresh_disk:
+            try:
+                existing = json.loads(idx_path.read_text(encoding="utf-8")) if idx_path.is_file() else {}
+            except Exception:
+                existing = {}
+            if (
+                existing.get("active_ids") != compiled.get("active_ids")
+                or existing.get("expired_count") != compiled.get("expired_count")
+                or existing.get("directives_count") != compiled.get("directives_count")
+            ):
+                try:
+                    write_atomic_json(idx_path, compiled)
+                except OSError:
+                    pass
+        return compiled
+    if idx_path.is_file():
+        try:
+            raw = json.loads(idx_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return evaluate_directives_index_live(raw, now_ts=now)
+        except Exception:
+            pass
+    return compile_directives_index(repo_root=repo_root, now_ts=now)
 
 
 def write_atomic_json(path: Path, payload: dict[str, Any]) -> None:
