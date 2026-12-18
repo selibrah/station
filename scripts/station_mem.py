@@ -812,6 +812,21 @@ def _run_sqlite_read_with_recovery(repo_root: Path, db_path: Path, query_fn: Any
                 conn.close()
 
 
+def _norm_exclude_convs(exclude_conv: str | list[str] | tuple[str, ...] | set[str] | None) -> list[str]:
+    if not exclude_conv:
+        return []
+    raw_items = [exclude_conv] if isinstance(exclude_conv, str) else list(exclude_conv)
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        for part in str(item or "").split(","):
+            s = part.strip().lower()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+    return out
+
+
 def recall_events(
     repo_root: Path,
     query: str,
@@ -821,7 +836,7 @@ def recall_events(
     scope: str | None = None,
     source: str | None = None,
     include_superseded: bool = False,
-    exclude_conv: str | None = None,
+    exclude_conv: str | list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     paths = _state_paths(repo_root)
@@ -842,9 +857,11 @@ def recall_events(
     if source:
         where_clauses.append("e.source = ?")
         base_params.append(source.strip().lower())
-    if exclude_conv:
-        where_clauses.append("e.producer_conv_id != ?")
-        base_params.append(exclude_conv.strip())
+    excl_list = _norm_exclude_convs(exclude_conv)
+    if excl_list:
+        placeholders = ", ".join("?" for _ in excl_list)
+        where_clauses.append(f"LOWER(e.producer_conv_id) NOT IN ({placeholders})")
+        base_params.extend(excl_list)
     if scope:
         where_clauses.append("e.scopes_json LIKE ?")
         base_params.append(f'%"{scope.strip().lower()}"%')
@@ -895,7 +912,7 @@ def query_events(
     source: str | None = "decision",
     limit: int = 20,
     include_superseded: bool = False,
-    exclude_conv: str | None = None,
+    exclude_conv: str | list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     paths = _state_paths(repo_root)
@@ -921,9 +938,11 @@ def query_events(
     if scope:
         where.append("e.scopes_json LIKE ?")
         params.append(f'%"{scope.strip().lower()}"%')
-    if exclude_conv:
-        where.append("e.producer_conv_id != ?")
-        params.append(exclude_conv.strip())
+    excl_list = _norm_exclude_convs(exclude_conv)
+    if excl_list:
+        placeholders = ", ".join("?" for _ in excl_list)
+        where.append(f"LOWER(e.producer_conv_id) NOT IN ({placeholders})")
+        params.extend(excl_list)
 
     where_sql = ("WHERE " + " AND ".join(where)) if where else ""
     sql = f"""
@@ -1100,7 +1119,7 @@ def main() -> int:
     p_rec.add_argument("--scope", type=str, default=None)
     p_rec.add_argument("--source", type=str, default=None)
     p_rec.add_argument("--include-superseded", action="store_true")
-    p_rec.add_argument("--exclude-conv", type=str, default=None)
+    p_rec.add_argument("--exclude-conv", action="append", default=[])
     p_rec.add_argument("--json", action="store_true")
 
     p_q = sub.add_parser("query", help="Structured filter query over ledger events")
@@ -1111,7 +1130,7 @@ def main() -> int:
     p_q.add_argument("--source", type=str, default="decision")
     p_q.add_argument("--limit", type=int, default=20)
     p_q.add_argument("--include-superseded", action="store_true")
-    p_q.add_argument("--exclude-conv", type=str, default=None)
+    p_q.add_argument("--exclude-conv", action="append", default=[])
     p_q.add_argument("--json", action="store_true")
 
     p_app = sub.add_parser("append", help="Append a verified event to decisions.jsonl + decisions.tsv + SQLite")

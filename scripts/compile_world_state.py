@@ -17,6 +17,7 @@ import argparse
 import datetime
 import fcntl
 import json
+import math
 import os
 import subprocess
 import sys
@@ -255,6 +256,16 @@ def _compute_runway_days(schedule_path: Path, now_ts: float) -> tuple[float | No
     return days, len(future_ts), meta
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
 def _load_active_leases(repo_root: Path, now_ts: float) -> list[dict[str, Any]]:
     data = _read_json(repo_root / "state" / "leases.json")
     if not isinstance(data, dict):
@@ -266,7 +277,7 @@ def _load_active_leases(repo_root: Path, now_ts: float) -> list[dict[str, Any]]:
     for key, info in sorted(raw_leases.items()):
         if not isinstance(info, dict):
             continue
-        exp = float(info.get("expires_at_ts") or 0.0)
+        exp = _safe_float(info.get("expires_at_ts"), 0.0)
         if exp > now_ts:
             active.append(
                 {

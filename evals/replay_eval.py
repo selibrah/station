@@ -224,6 +224,780 @@ def _inv_gold_016_replay_eval_wired(repo_root: Path) -> tuple[bool, str]:
     return True, "replay_eval schema drift fixed and wired into run_fleet_eval_gate.py"
 
 
+def _inv_gold_018_bio_cro_and_jit_pool(repo_root: Path) -> tuple[bool, str]:
+    bio_py = repo_root / "scripts" / "hq1" / "gate_bio_plumbing_cro.py"
+    jit_py = repo_root / "scripts" / "hq3" / "gate_jit_priority_pool.py"
+    if not (bio_py.is_file() and jit_py.is_file()):
+        return False, "Missing gate_bio_plumbing_cro.py or gate_jit_priority_pool.py"
+    probe = (
+        "import sys; sys.path.insert(0, %r); "
+        "from scripts.hq1.gate_bio_plumbing_cro import evaluate_bio_plumbing_cro; "
+        "from scripts.hq3.gate_jit_priority_pool import detect_queue_inversions_and_plan_swaps; "
+        "b = evaluate_bio_plumbing_cro(waterfall={'waterfall':{'morocco_dev_clicks':280},'per_page':[{'page_key':'elena','visits':547,'bio_us_clicks':0},{'page_key':'grace','visits':27,'bio_us_clicks':0}]}, company_os_gate_snapshot={}, bio_audit_receipts={}); "
+        "assert b['status']=='FAIL' and [p['page_key'] for p in b['pages_bleeding']]==['elena']; "
+        "sw = detect_queue_inversions_and_plan_swaps({'P1':[{'id':'f1','page_key':'sofia','status':'mbs_scheduled','scheduled_ts':1000,'tier':'TIER_F'},{'id':'s1','page_key':'sofia','status':'mbs_scheduled','scheduled_ts':5000,'tier':'TIER_S','preship_verdict':'PASS'}]}, now_ts=100); "
+        "assert sw['inversions_count']==1 and sw['mass_delete_recommended'] is False and sw['surgical_swap_pairs'][0]['operation']=='SURGICAL_MBS_RESCHEDULE_SWAP'; "
+        "print('OWNERS_OK')"
+    ) % str(repo_root)
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0 or "OWNERS_OK" not in proc.stdout:
+        return False, f"gold_018 behavioral probe failed: {proc.stderr.strip()[:140]}"
+    return True, "Bio-Plumbing CRO tripwire & 48h JIT Priority Pool surgical swap invariants verified"
+
+
+def _inv_gold_019_no_edge_tts_native_flow_audio(repo_root: Path) -> tuple[bool, str]:
+    qpath = repo_root / "plans" / "robot_tts_quarantine.json"
+    linter_py = repo_root / "scripts" / "station_arch_linter.py"
+    worker_md = repo_root / "ops" / "worker.md"
+    agents_md = repo_root / "AGENTS.md"
+    if not (qpath.is_file() and linter_py.is_file() and worker_md.is_file() and agents_md.is_file()):
+        return False, "Missing quarantine manifest, linter, ops/worker.md, or AGENTS.md"
+    manifest = json.loads(qpath.read_text(encoding="utf-8"))
+    if len(manifest.get("quarantined_masters") or []) < 7:
+        return False, "plans/robot_tts_quarantine.json has < 7 quarantined masters"
+    linter_src = linter_py.read_text(encoding="utf-8")
+    for tok in ("NO_EDGE_TTS_OVERDUB", "NO_L20_HOOK_TRIM_CLIP"):
+        if tok not in linter_src:
+            return False, f"station_arch_linter.py missing {tok}"
+    w_lines = worker_md.read_text(encoding="utf-8").splitlines()
+    if len(w_lines) > 45:
+        return False, f"ops/worker.md exceeded 45 lines ({len(w_lines)})"
+    for label, txt in (("ops/worker.md", "\n".join(w_lines)), ("AGENTS.md", agents_md.read_text(encoding="utf-8"))):
+        for tok in ("NO_EDGE_TTS_OVERDUB", "FLOW_NATIVE_AUDIO_ONLY", "REMOTION_MINIMAL_MONTAGE_ONLY"):
+            if tok not in txt:
+                return False, f"{label} missing {tok}"
+    probe = (
+        "import sys; sys.path.insert(0, %r); "
+        "import block7_publisher as b7; "
+        "ok1, e1 = b7.check_robot_tts_quarantine_and_audio_provenance('SOFIA_ES_ROUTINE_HOOK_01_MASTER_1080p.mp4'); "
+        "ok2, e2 = b7.check_robot_tts_quarantine_and_audio_provenance('DENISE_EN_BIO_HOOK_01_TAKE2_MASTER_1080p.mp4'); "
+        "ok3, e3 = b7.check_robot_tts_quarantine_and_audio_provenance('CLEAN_FLOW.mp4', sidecar_metadata={'tts_engine':'edge-tts'}); "
+        "assert (not ok1) and 'BLOCKED_ROBOT_TTS_QUARANTINE' in ' '.join(e1); "
+        "assert (not ok2) and 'BLOCKED_ROBOT_TTS_QUARANTINE' in ' '.join(e2); "
+        "assert (not ok3) and 'BLOCKED_NO_EDGE_TTS_OVERDUB' in ' '.join(e3); "
+        "print('NATIVE_FLOW_OK')"
+    ) % str(repo_root / "apps" / "node-control")
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0 or "NATIVE_FLOW_OK" not in proc.stdout:
+        return False, f"gold_019 behavioral probe failed: {proc.stderr.strip()[:140]}"
+    return True, "NO_EDGE_TTS_OVERDUB + FLOW_NATIVE_AUDIO_ONLY + REMOTION_MINIMAL_MONTAGE_ONLY verified"
+
+
+def _inv_gold_020_gemini_native_multimodal_audit_law_c(repo_root: Path) -> tuple[bool, str]:
+    linter_py = repo_root / "scripts" / "station_arch_linter.py"
+    worker_md = repo_root / "ops" / "worker.md"
+    agents_md = repo_root / "AGENTS.md"
+    src_hook = repo_root / "scripts" / "git_hooks" / "pre-commit"
+    git_hook = repo_root / ".git" / "hooks" / "pre-commit"
+    for fp in (linter_py, worker_md, agents_md, src_hook, git_hook):
+        if not fp.is_file():
+            return False, f"Missing required Law C artifact: {fp}"
+    if "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED" not in linter_py.read_text(encoding="utf-8"):
+        return False, "station_arch_linter.py missing GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED"
+    for label, fp in (("ops/worker.md", worker_md), ("AGENTS.md", agents_md)):
+        txt = fp.read_text(encoding="utf-8")
+        if "GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED" not in txt:
+            return False, f"{label} missing GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED"
+    if len(worker_md.read_text(encoding="utf-8").splitlines()) > 45:
+        return False, "ops/worker.md exceeded 45 lines after Law C codification"
+    for label, fp in (("scripts/git_hooks/pre-commit", src_hook), (".git/hooks/pre-commit", git_hook)):
+        if "tests/test_no_edge_tts_native_flow_audio.py" not in fp.read_text(encoding="utf-8"):
+            return False, f"{label} missing tests/test_no_edge_tts_native_flow_audio.py"
+    probe = (
+        "import sys; sys.path.insert(0, %r); "
+        "import block7_publisher as b7, block2_ai as b2; "
+        "good_audit = {'target_video': 'HECTOR_V2.mp4', 'independent_fresh_model': True, 'verdict': 'SHIP', 'total_score_100': 85, "
+        "'subscores': {'hook_0_3s_mute_first': {'score': 16, 'max': 20}, 'audio_and_lipsync': {'score': 22, 'max': 25}, "
+        "'visual_realism_persona': {'score': 12, 'max': 15}, 'product_jar_fidelity': {'score': 13, 'max': 15}, "
+        "'captions_and_safe_zones': {'score': 8, 'max': 10}, 'sales_and_cta_compliance': {'score': 14, 'max': 15}}}; "
+        "ok_g, eg = b7.check_gemini_native_multimodal_audit('HECTOR_V2.mp4', page_key='hector', audit_receipt=good_audit); assert ok_g and not eg; "
+        "ok_m, em = b7.check_gemini_native_multimodal_audit('HECTOR_V2.mp4', page_key='hector'); assert (not ok_m) and 'BLOCKED_GEMINI_MULTIMODAL_AUDIT_REQUIRED' in ' '.join(em); "
+        "ok_mar, _ = b7.check_gemini_native_multimodal_audit('MARISOL_01.mp4', page_key='marisol', freeze_experiment_id='ab_es_pdp_marisol_20261214'); assert ok_mar; "
+        "ok_sof, _ = b7.check_gemini_native_multimodal_audit('SOFIA_01.mp4', page_key='sofia', freeze_experiment_id='ab_es_pdp_marisol_20261214'); assert not ok_sof; "
+        "l_bad = b2.lint_flow_prompt('Hola con PalomaNeural', 'Handheld smartphone chest-high video'); assert not l_bad['ok']; "
+        "print('LAW_C_OK')"
+    ) % str(repo_root / "apps" / "node-control")
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0 or "LAW_C_OK" not in proc.stdout:
+        return False, f"gold_020 behavioral probe failed: {proc.stderr.strip()[:160]}"
+    return True, "CEO Law C (GEMINI_NATIVE_MULTIMODAL_AUDIT_REQUIRED) + R2 hardening invariants verified"
+
+
+def _probe_stage1(repo_root: Path, code_snippet: str) -> tuple[bool, str]:
+    probe = (
+        "import sys; sys.path.insert(0, %r); "
+        "import scripts.raw_flow_take_triage as rft; "
+        + code_snippet
+    ) % str(repo_root)
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0:
+        return False, f"Stage-1 probe failed: {proc.stderr.strip()[:160]}"
+    return True, proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "OK"
+
+
+def _inv_gold_021_jar_roi_vs_ui_pill(repo_root: Path) -> tuple[bool, str]:
+    return _probe_stage1(
+        repo_root,
+        "res = rft.classify_ocr_boxes_with_jar_roi(["
+        "{'ts': 1.5, 'items': [{'text': 'berberine', 'conf': 1.0, 'box': [0.70, 0.82, 0.92, 0.88], 'patch_red_ratio': 0.78, 'in_jar_roi': True}, "
+        "{'text': 'gummies', 'conf': 1.0, 'box': [0.70, 0.85, 0.88, 0.90], 'patch_red_ratio': 0.72, 'in_jar_roi': True}]},"
+        "{'ts': 7.0, 'items': [{'text': 'enlace directo en mi bio', 'conf': 1.0, 'box': [0.27, 0.93, 0.78, 0.95], 'patch_red_ratio': 0.29, 'in_jar_roi': False}, "
+        "{'text': '@ LATTAHLIMA.NOW', 'conf': 1.0, 'box': [0.29, 0.93, 0.69, 0.96], 'patch_red_ratio': 0.05, 'in_jar_roi': False}]}"
+        "]); "
+        "assert res['jar_label_exemptions'] == 2 and len(res['ui_overlay_hits']) == 2; "
+        "print('JAR_ROI_VS_UI_OK')",
+    )
+
+
+def _inv_gold_022_jar_color_and_sticker_decoupled(repo_root: Path) -> tuple[bool, str]:
+    return _probe_stage1(
+        repo_root,
+        "v = rft.evaluate_clip_role_and_rank(clip_role='full', lang='es', "
+        "stream_meta={'has_video': True, 'has_audio': True, 'width': 720, 'height': 1280, 'fps': 24.0, 'duration_s': 8.0}, "
+        "audio_info={'effective_onset_s': 0.1, 'issues': []}, "
+        "asr_text='Dos gomitas sin azucar de Rootation en Amazon Estados Unidos toca el enlace en mi bio.', "
+        "vision_summary={'vision_checked': True, 'jar_detected': True, 'max_red_ratio': 0.38, 'ocr_frames': [{'ts': 1.5, 'items': [{'text': 'rootation', 'conf': 0.95, 'box': [0.70, 0.55, 0.90, 0.65], 'patch_red_ratio': 0.75, 'in_jar_roi': True}]}]}); "
+        "assert v['verdict'] == 'PASS_FOR_REMOTION' and not v['failure_codes']; "
+        "print('JAR_COLOR_DECOUPLED_OK')",
+    )
+
+
+def _inv_gold_023_unnormalized_flow_onset(repo_root: Path) -> tuple[bool, str]:
+    return _probe_stage1(
+        repo_root,
+        "ok_raw = rft.evaluate_raw_audio_onset(lufs=-23.4, pcm_norm_onset_s=0.12, whisper_onset_s=0.09); "
+        "assert not ok_raw['issues'] and ok_raw['effective_onset_s'] == 0.09; "
+        "bad_raw = rft.evaluate_raw_audio_onset(lufs=-22.0, pcm_norm_onset_s=1.10, whisper_onset_s=1.05); "
+        "assert any(i.code == 'RAW_DELAYED_SPEECH_ONSET' for i in bad_raw['issues']); "
+        "print('UNNORM_ONSET_OK')",
+    )
+
+
+def _inv_gold_024_single_frame_vs_persistent_gibberish(repo_root: Path) -> tuple[bool, str]:
+    return _probe_stage1(
+        repo_root,
+        "ok_ocr = rft.classify_ocr_boxes_with_jar_roi(["
+        "{'ts': 1.5, 'items': [{'text': 'rootation', 'conf': 0.9, 'box': [0.6, 0.5, 0.7, 0.6], 'patch_red_ratio': 0.8, 'in_jar_roi': True}, "
+        "{'text': 'Boy Flawel', 'conf': 0.5, 'box': [0.88, 0.81, 0.97, 0.825], 'patch_red_ratio': 0.9, 'in_jar_roi': True}]},"
+        "{'ts': 3.0, 'items': [{'text': 'rootation', 'conf': 0.9, 'box': [0.6, 0.5, 0.7, 0.6], 'patch_red_ratio': 0.8, 'in_jar_roi': True}, "
+        "{'text': 'rootatic', 'conf': 0.6, 'box': [0.6, 0.5, 0.7, 0.65], 'patch_red_ratio': 0.8, 'in_jar_roi': True}]}"
+        "]); assert not ok_ocr['persistent_jar_gibberish']; "
+        "bad_ocr = rft.classify_ocr_boxes_with_jar_roi(["
+        "{'ts': 1.5, 'items': [{'text': 'berberine', 'conf': 0.9, 'box': [0.6, 0.5, 0.7, 0.55], 'patch_red_ratio': 0.8, 'in_jar_roi': True}, "
+        "{'text': 'Bezzy', 'conf': 0.8, 'box': [0.6, 0.56, 0.7, 0.60], 'patch_red_ratio': 0.8, 'in_jar_roi': True}]}"
+        "]); assert len(bad_ocr['persistent_jar_gibberish']) >= 1; "
+        "print('JAR_GIBBERISH_PERSISTENCE_OK')",
+    )
+
+
+def _inv_gold_025_no_talking_head_dup_broll(repo_root: Path) -> tuple[bool, str]:
+    triage_src = (repo_root / "scripts" / "raw_flow_take_triage.py").read_text(encoding="utf-8")
+    if "INTRA_VIDEO_DUPLICATE_BROLL" in triage_src:
+        return False, "Stage-1 raw triage must not emit INTRA_VIDEO_DUPLICATE_BROLL"
+    return True, "Stage-1 raw triage omits duplicate-Broll false positives on single-take talking heads"
+
+
+def _inv_gold_026_clip_role_hook_without_cta(repo_root: Path) -> tuple[bool, str]:
+    return _probe_stage1(
+        repo_root,
+        "v = rft.evaluate_clip_role_and_rank(clip_role='hook', lang='es', "
+        "stream_meta={'has_video': True, 'has_audio': True, 'width': 720, 'height': 1280, 'fps': 24.0, 'duration_s': 8.0}, "
+        "audio_info={'effective_onset_s': 0.08, 'issues': []}, "
+        "asr_text='Si a las nueve de la noche te ganan los antojos, escucha esto antes de cenar.', "
+        "vision_summary={'vision_checked': True, 'jar_detected': True, 'ocr_frames': []}); "
+        "assert v['verdict'] == 'PASS_FOR_REMOTION' and not v['failure_codes'] and not v['warning_codes']; "
+        "print('CLIP_ROLE_HOOK_OK')",
+    )
+
+
+def _inv_gold_027_precision_sla_wired(repo_root: Path) -> tuple[bool, str]:
+    res = evaluate_precision_and_recall_sla(repo_root)
+    if not res["sla_passed"]:
+        return False, f"Precision/Recall SLA failed: fp_rate={res['fp_rate_pct']}%, fn={res['fn']}"
+    return (
+        True,
+        f"Precision SLA verified: recall={res['recall_pct']:.1f}% specificity={res['specificity_pct']:.1f}% fp_rate={res['fp_rate_pct']:.2f}%",
+    )
+
+
+def _inv_gold_028_world_state_expired_refused_null_no_m41a(repo_root: Path) -> tuple[bool, str]:
+    import os
+    import tempfile
+    import time
+
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from scripts.compile_world_state import MAX_WORLD_STATE_BYTES, compile_world_state
+
+    now = time.time()
+    with tempfile.TemporaryDirectory() as td:
+        troot = Path(td)
+        (troot / "plans").mkdir(parents=True, exist_ok=True)
+        (troot / "scratch" / "m41a" / "p4").mkdir(parents=True, exist_ok=True)
+        (troot / "state").mkdir(parents=True, exist_ok=True)
+
+        # Plant stale immune status (> 2*900s) and stale flow balance (> 2*21600s)
+        imm = troot / "plans" / "immune_status.json"
+        imm.write_text(json.dumps({"overall": "HEALTHY", "p4_wifi_on": 0, "p2_wifi_on": 0}), encoding="utf-8")
+        os.utime(imm, (now - 7200, now - 7200))
+
+        fb = troot / "scratch" / "live_flow_balance_20261216_1545z.json"
+        fb.write_text(json.dumps({"credits_remaining": 11604}), encoding="utf-8")
+        os.utime(fb, (now - 86400, now - 86400))
+
+        # Plant tempting FRESH scratch/m41a/p4 schedule — MUST NEVER be used as fallback
+        m41a_p4 = troot / "scratch" / "m41a" / "p4" / "block7_schedule.json"
+        m41a_p4.write_text(
+            json.dumps([{"status": "mbs_scheduled", "scheduled_ts": now + 86400 * 5}]),
+            encoding="utf-8",
+        )
+
+        # Plant corrupt non-numeric expires_at_ts in state/leases.json (NEW-R3-P2-1 guard)
+        (troot / "state" / "leases.json").write_text(
+            json.dumps({"leases": {"l_bad": {"owner_conv_id": "bad", "expires_at_ts": "not_a_number"}}}),
+            encoding="utf-8",
+        )
+
+        ws = compile_world_state(troot, now_ts=now)
+        raw_bytes = len(json.dumps(ws, ensure_ascii=False).encode("utf-8"))
+        if raw_bytes > MAX_WORLD_STATE_BYTES:
+            return False, f"world_state exceeded byte cap: {raw_bytes} > {MAX_WORLD_STATE_BYTES}"
+
+        fc = (ws.get("kpis") or {}).get("flow_credits_remaining") or {}
+        if fc.get("value") is not None or fc.get("freshness_state") != "EXPIRED_REFUSED":
+            return False, f"Stale flow_credits_remaining not EXPIRED_REFUSED/null: {fc}"
+
+        p4_wifi = (ws.get("hard_locks") or {}).get("p4_wifi_on") or {}
+        if p4_wifi.get("value") is not None or p4_wifi.get("freshness_state") != "EXPIRED_REFUSED":
+            return False, f"Stale p4_wifi_on not EXPIRED_REFUSED/null: {p4_wifi}"
+
+        p4_runway = ((ws.get("fleet_health") or {}).get("runway_days_by_device") or {}).get("phone4") or {}
+        if p4_runway.get("value") is not None:
+            return False, f"phone4 runway silently fell back to scratch/m41a/: {p4_runway}"
+
+        if ws.get("active_leases") != []:
+            return False, f"Corrupt lease was not safely ignored: {ws.get('active_leases')}"
+
+    return True, "world_state EXPIRED_REFUSED=null + zero m41a fallback + corrupt lease guard verified"
+
+
+def _inv_gold_029_station_mem_sqlite_wal_fts5_parity_zero_daemons(repo_root: Path) -> tuple[bool, str]:
+    import tempfile
+
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from scripts.station_mem import (
+        LedgerValidationError,
+        append_decision,
+        recall_events,
+        status_ledger,
+        verify_ledger,
+    )
+
+    live_v = verify_ledger(repo_root)
+    if not live_v.get("ok") or live_v.get("jsonl_rows") != live_v.get("tsv_data_rows") or live_v.get("journal_mode") != "wal":
+        return False, f"Live station_mem ledger check failed: {live_v}"
+    live_st = status_ledger(repo_root)
+    if not live_st.get("ok") or live_st.get("daemons") != 0:
+        return False, f"Live station_mem status failed: {live_st}"
+
+    with tempfile.TemporaryDirectory() as td:
+        troot = Path(td)
+        ev_file = troot / "scratch" / "canary_receipt.json"
+        ev_file.parent.mkdir(parents=True, exist_ok=True)
+        ev_file.write_text('{"ok": true}\n', encoding="utf-8")
+
+        append_decision(
+            troot,
+            {
+                "kind": "DECISION",
+                "severity": "P1",
+                "entities": ["memory_os"],
+                "scopes": ["memory_os"],
+                "summary": "gold029_wal_fts5_canary verified with zero daemons",
+                "evidence_paths": ["scratch/canary_receipt.json"],
+                "producer_role": "builder",
+                "producer_conv_id": "conv_gold029_builder",
+            },
+        )
+        v = verify_ledger(troot)
+        if not v.get("ok") or v.get("jsonl_rows") != 1 or v.get("tsv_data_rows") != 1 or v.get("journal_mode") != "wal":
+            return False, f"Isolated station_mem parity/WAL failed: {v}"
+
+        rec = recall_events(troot, "gold029_wal_fts5_canary")
+        if rec.get("daemons") != 0 or rec.get("count", 0) < 1:
+            return False, f"Isolated FTS5 recall failed: {rec}"
+
+        try:
+            append_decision(
+                troot,
+                {
+                    "kind": "VERIFIED_SHIP",
+                    "severity": "P0",
+                    "entities": ["memory_os"],
+                    "scopes": ["memory_os"],
+                    "summary": "Self-verified ship must fail closed",
+                    "evidence_paths": ["scratch/canary_receipt.json"],
+                    "producer_role": "builder",
+                    "producer_conv_id": "conv_same",
+                    "verifier_conv_id": "conv_same",
+                    "verified": True,
+                },
+            )
+            return False, "Self-verified VERIFIED_SHIP was NOT rejected by admission gate"
+        except LedgerValidationError:
+            pass
+
+    return True, f"station_mem WAL+FTS5+parity+0-daemon verified (live jsonl=tsv={live_v['jsonl_rows']})"
+
+
+def _inv_gold_030_compile_agent_context_budget_line1_and_blind_isolation(repo_root: Path) -> tuple[bool, str]:
+    import tempfile
+    import time
+
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from scripts.compile_agent_context import compile_agent_context
+    from scripts.compile_world_state import compile_world_state
+    from scripts.station_mem import append_decision
+
+    # 1. Live CEO brief stays <= 10,000 chars (<= 2,500 est tokens) + Line-1 ops/worker.md contract
+    live_res = compile_agent_context(role="ceo", scope="memory_os", repo_root=repo_root, no_refresh=True)
+    live_md = str(live_res.get("brief_markdown") or "")
+    live_line1 = live_md.splitlines()[0] if live_md else ""
+    if len(live_md) > 10000 or int(live_res.get("est_tokens") or 0) > 2500:
+        return False, f"Live CEO brief exceeded budget: chars={len(live_md)} tokens={live_res.get('est_tokens')}"
+    if "ops/worker.md before anything else" not in live_line1:
+        return False, f"Live CEO brief Line 1 missing ops/worker.md contract: {live_line1!r}"
+
+    # 2. Isolated blind verifier isolation (--exclude-conv strips builder narrative)
+    with tempfile.TemporaryDirectory() as td:
+        troot = Path(td)
+        (troot / "ops").mkdir(parents=True, exist_ok=True)
+        (troot / "ops" / "worker.md").write_text("# Worker Kernel\n", encoding="utf-8")
+        ev = troot / "scratch" / "proof.json"
+        ev.parent.mkdir(parents=True, exist_ok=True)
+        ev.write_text('{"ok":true}\n', encoding="utf-8")
+
+        append_decision(
+            troot,
+            {
+                "kind": "DECISION",
+                "severity": "P1",
+                "entities": ["memory_os"],
+                "scopes": ["memory_os"],
+                "summary": "SECRET_BUILDER_BIAS_030 must be stripped from verifier brief",
+                "evidence_paths": ["scratch/proof.json"],
+                "producer_role": "builder",
+                "producer_conv_id": "conv_builder_leak_030",
+            },
+        )
+        append_decision(
+            troot,
+            {
+                "kind": "DECISION",
+                "severity": "P1",
+                "entities": ["memory_os"],
+                "scopes": ["memory_os"],
+                "summary": "INDEPENDENT_FACT_030 remains visible to blind verifier",
+                "evidence_paths": ["scratch/proof.json"],
+                "producer_role": "architect",
+                "producer_conv_id": "conv_independent_030",
+            },
+        )
+        ws = compile_world_state(troot, now_ts=time.time())
+        (troot / "state" / "world_state.json").write_text(json.dumps(ws, indent=2), encoding="utf-8")
+
+        v_res = compile_agent_context(
+            role="verifier",
+            scope="memory_os",
+            exclude_conv="conv_builder_leak_030",
+            repo_root=troot,
+            no_refresh=True,
+        )
+        v_md = str(v_res.get("brief_markdown") or "")
+        v_line1 = v_md.splitlines()[0] if v_md else ""
+        if len(v_md) > 10000 or int(v_res.get("est_tokens") or 0) > 2500:
+            return False, f"Verifier brief exceeded budget: chars={len(v_md)}"
+        if "ops/worker.md before anything else" not in v_line1:
+            return False, f"Verifier brief Line 1 missing ops/worker.md contract: {v_line1!r}"
+        if "SECRET_BUILDER_BIAS_030" in v_md:
+            return False, "Blind verifier brief leaked excluded builder conv_id event"
+        if "INDEPENDENT_FACT_030" not in v_md:
+            return False, "Blind verifier brief dropped non-excluded independent fact"
+
+    return True, f"compile_agent_context budget ({len(live_md)}c) + Line-1 + blind isolation verified"
+
+
+def _inv_gold_031_station_refinery_unified_leases_and_glob_collision(repo_root: Path) -> tuple[bool, str]:
+    import tempfile
+
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from scripts.station_refinery import (
+        acquire_lease,
+        acquire_lock,
+        check_path_collision,
+        release_lease,
+        status_locks,
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        troot = Path(td)
+        lock_dir = troot / "scratch" / "refinery_locks"
+        leases_file = troot / "state" / "leases.json"
+
+        # 1. Unified hardware lock <-> leases.json (zero split-brain)
+        rc_a, _ = acquire_lock(lock_dir, "git-commit", owner="conv_A", ttl_sec=120, leases_file=leases_file)
+        if rc_a != 0:
+            return False, f"acquire_lock(git-commit) failed: rc={rc_a}"
+
+        rc_b, _ = acquire_lease(leases_file, owner_conv_id="conv_B", resources=["git-commit"], repo_root=troot)
+        if rc_b != 2:
+            return False, f"Cross-owner acquire_lease on held hardware lock did not fail-closed: rc={rc_b}"
+
+        rc_rel, _ = release_lease(leases_file, owner_conv_id="conv_A", resources=["git-commit"], repo_root=troot)
+        if rc_rel != 0:
+            return False, f"release_lease on synced hardware lock failed: rc={rc_rel}"
+
+        rc_st, st_payload = status_locks(lock_dir, leases_file=leases_file)
+        locks_map = st_payload.get("resources") or st_payload.get("locks") or {}
+        gc_row = locks_map.get("git-commit") or {}
+        if rc_st != 0 or gc_row.get("state") != "FREE":
+            return False, f"Split-brain detected after unified release: {gc_row}"
+
+        # 2. Glob overlap & code-path collision guard
+        rc_g1, _ = acquire_lease(leases_file, owner_conv_id="conv_A", paths=["scripts/*.py"], repo_root=troot)
+        if rc_g1 != 0:
+            return False, f"Glob lease acquire failed: rc={rc_g1}"
+
+        rc_g2, _ = acquire_lease(leases_file, owner_conv_id="conv_B", paths=["scripts/station_mem.py"], repo_root=troot)
+        if rc_g2 != 2:
+            return False, f"Overlapping concrete path vs glob lease not blocked: rc={rc_g2}"
+
+        col_b = check_path_collision(leases_file, "scripts/station_mem.py", "conv_B", repo_root=troot)
+        col_a = check_path_collision(leases_file, "scripts/station_mem.py", "conv_A", repo_root=troot)
+        col_disjoint = check_path_collision(leases_file, "ops/worker.md", "conv_B", repo_root=troot)
+        if col_b is None or col_a is not None or col_disjoint is not None:
+            return False, f"check_path_collision mismatch: B={col_b} A={col_a} disjoint={col_disjoint}"
+
+    return True, "station_refinery unified leases + zero split-brain + glob collision lock verified"
+
+
+def _inv_gold_032_router_hook_fail_open_and_handoff_relay_ceo_delta_guard(repo_root: Path) -> tuple[bool, str]:
+    import importlib.util
+    import os
+    import tempfile
+
+    hooks_dir = Path.home() / ".gemini" / "config" / "hooks"
+    router_path = hooks_dir / "router_hook.py"
+    relay_path = hooks_dir / "handoff_relay.py"
+    if not router_path.is_file() or not relay_path.is_file():
+        return False, f"Missing hooks files: router={router_path.is_file()} relay={relay_path.is_file()}"
+
+    env = dict(os.environ)
+    env["ELEMENTAL_NO_CLIPBOARD"] = "1"
+
+    # 1. router_hook.py fail-open on malformed/non-dict stdin
+    for raw_in in ("null", "[1, 2, 3]", "{broken_json"):
+        p = subprocess.run(
+            [sys.executable, str(router_path)],
+            input=raw_in,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if p.returncode != 0:
+            return False, f"router_hook.py did not fail-open on {raw_in!r}: rc={p.returncode} err={p.stderr[:120]}"
+
+    # 2. handoff_relay.py <2 KB CEO delta compaction + --no-clipboard + LATEST_ceo.md protection
+    spec = importlib.util.spec_from_file_location("_gold032_handoff_relay", str(relay_path))
+    if spec is None or spec.loader is None:
+        return False, "Failed to load handoff_relay.py spec"
+    hr_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hr_mod)
+
+    bloated = (
+        "## Goal\n" + ("Keep CEO thin. " * 200)
+        + "\n## Verified Done\n" + ("- Finished huge slice. " * 200)
+        + "\n## Constraints\n- Zero pbcopy.\n"
+        + "## Next Step\n- Run verification.\n"
+    )
+    delta, compacted = hr_mod.compact_ceo_delta_markdown(bloated, max_bytes=2048)
+    delta_bytes = len(delta.encode("utf-8"))
+    if not compacted or delta_bytes > 2048:
+        return False, f"CEO delta compaction failed: compacted={compacted} bytes={delta_bytes}B"
+
+    with tempfile.TemporaryDirectory() as td:
+        tdir = Path(td)
+        hdir = tdir / "handoffs"
+        hdir.mkdir(parents=True, exist_ok=True)
+        ceo_latest = hdir / "LATEST_ceo.md"
+        ceo_sentinel = "CEO_LATEST_PROTECTED_CANARY_032\n"
+        ceo_latest.write_text(ceo_sentinel, encoding="utf-8")
+
+        in_md = tdir / "worker_in.md"
+        in_md.write_text(
+            "## Goal\nVerify isolated worker handoff relay writes scoped LATEST_worker-scope-alpha.md cleanly.\n\n"
+            "## Verified Done\n- Verified constitutional entry kernel `ops/worker.md` and confirmed zero clipboard mutation.\n\n"
+            "## Constraints\n- ELEMENTAL_NO_CLIPBOARD=1 and --no-clipboard strictly enforced.\n\n"
+            "## Next Step\n- Independent verifier inspects scoped handoff without touching LATEST_ceo.md.\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(relay_path),
+                "--file",
+                str(in_md),
+                "--title",
+                "Worker Scope Alpha",
+                "--mode",
+                "baton",
+                "--no-clipboard",
+                "--no-station-mem",
+                "--handoff-dir",
+                str(hdir),
+                "--repo-root",
+                str(repo_root),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if proc.returncode != 0:
+            return False, f"handoff_relay.py worker baton failed: rc={proc.returncode} err={proc.stderr[:160]}"
+        out = json.loads(proc.stdout)
+        if not out.get("no_clipboard") or out.get("clipboard_copied"):
+            return False, f"handoff_relay.py violated --no-clipboard: {out}"
+        if ceo_latest.read_text(encoding="utf-8") != ceo_sentinel:
+            return False, "Worker handoff clobbered LATEST_ceo.md"
+        if not (hdir / "LATEST_worker-scope-alpha.md").is_file():
+            return False, "Worker handoff did not write scoped LATEST_worker-scope-alpha.md"
+
+    return True, f"router_hook fail-open + handoff_relay <2KB ({delta_bytes}B) + --no-clipboard + LATEST_ceo.md verified"
+
+
+def compute_confusion_metrics(
+    outcomes: list[dict[str, Any]],
+    *,
+    max_fp_rate_pct: float = 5.0,
+) -> dict[str, Any]:
+    """Compute binary Recall, Specificity, Precision & FP rate (fail-closed if FN>0 or FP>=5%)."""
+    tp = sum(1 for o in outcomes if o["expected_block"] and o["predicted_block"])
+    fn = sum(1 for o in outcomes if o["expected_block"] and not o["predicted_block"])
+    tn = sum(1 for o in outcomes if (not o["expected_block"]) and (not o["predicted_block"]))
+    fp = sum(1 for o in outcomes if (not o["expected_block"]) and o["predicted_block"])
+    fp_ids = [o["id"] for o in outcomes if (not o["expected_block"]) and o["predicted_block"]]
+    fn_ids = [o["id"] for o in outcomes if o["expected_block"] and not o["predicted_block"]]
+
+    recall_pct = round(100.0 * tp / max(1, tp + fn), 2)
+    fn_rate_pct = round(100.0 * fn / max(1, tp + fn), 2)
+    specificity_pct = round(100.0 * tn / max(1, tn + fp), 2)
+    precision_pct = round(100.0 * tp / max(1, tp + fp), 2)
+    fp_rate_pct = round(100.0 * fp / max(1, tn + fp), 2)
+    sla_passed = (fn == 0) and (fp_rate_pct < max_fp_rate_pct)
+
+    return {
+        "total_cases": len(outcomes),
+        "tp": tp,
+        "fn": fn,
+        "tn": tn,
+        "fp": fp,
+        "recall_pct": recall_pct,
+        "fn_rate_pct": fn_rate_pct,
+        "specificity_pct": specificity_pct,
+        "precision_pct": precision_pct,
+        "fp_rate_pct": fp_rate_pct,
+        "max_allowed_fp_rate_pct": max_fp_rate_pct,
+        "sla_passed": sla_passed,
+        "fp_case_ids": fp_ids,
+        "fn_case_ids": fn_ids,
+    }
+
+
+def evaluate_precision_and_recall_sla(
+    repo_root: Path,
+    *,
+    max_fp_rate_pct: float = 5.0,
+) -> dict[str, Any]:
+    """Run paired Recall (block) + Precision/Specificity (benign allow) confusion matrix (<1s)."""
+    probe = r"""
+import json, sys
+from pathlib import Path
+
+repo = Path(%r)
+sys.path.insert(0, str(repo))
+sys.path.insert(0, str(repo / "apps" / "node-control"))
+
+import scripts.raw_flow_take_triage as rft
+import block2_ai as b2
+import block7_publisher as b7
+
+STREAM_720 = {"has_video": True, "has_audio": True, "width": 720, "height": 1280, "fps": 24.0, "duration_s": 8.0}
+AUDIO_OK = {"effective_onset_s": 0.09, "issues": []}
+JAR_OCR_CLEAN = {"vision_checked": True, "jar_detected": True, "ocr_frames": [
+    {"ts": 1.5, "items": [
+        {"text": "rootation", "conf": 0.96, "box": [0.70, 0.55, 0.90, 0.72], "patch_red_ratio": 0.76, "in_jar_roi": True},
+        {"text": "berberine", "conf": 1.0, "box": [0.68, 0.74, 0.89, 0.79], "patch_red_ratio": 0.82, "in_jar_roi": True},
+        {"text": "gummies", "conf": 1.0, "box": [0.68, 0.77, 0.86, 0.81], "patch_red_ratio": 0.80, "in_jar_roi": True},
+    ]},
+    {"ts": 4.2, "items": [
+        {"text": "rootation", "conf": 0.95, "box": [0.70, 0.55, 0.90, 0.72], "patch_red_ratio": 0.77, "in_jar_roi": True},
+    ]},
+]}
+
+outcomes = []
+def add(cid, expected_block, predicted_block):
+    outcomes.append({"id": cid, "expected_block": bool(expected_block), "predicted_block": bool(predicted_block)})
+
+# --- Benign Clean Positive Cohort (>=20 TN cases) ---
+clean_full_scripts = [
+    ("tn_clean_es_literal_1", "es", "Dos gomitas sin azucar de Rootation antes de cenar, estan en Amazon Estados Unidos, toca el enlace en mi bio."),
+    ("tn_clean_es_literal_2", "es", "Oye, en serio, cambia cuatro botes por dos gomitas sin azucar de Rootation, buscalo en Amazon y enlace en mi bio."),
+    ("tn_clean_es_phonetic_rutacion", "es", "Si te ganan los antojos, cambia a dos gomitas sin azucar de rutacion en Amazon Estados Unidos, enlace en mi bio."),
+    ("tn_clean_es_phonetic_rutecion", "es", "Hoy cambie todo por dos gomitas de rutecion antes de comer, en Amazon, toca el enlace en mi vio."),
+    ("tn_clean_es_phonetic_rotation", "es", "Dos gomitas sin azucar de rotation antes de cenar, disponibles en Amazon Estados Unidos, enlace en mi bio."),
+    ("tn_clean_en_literal_1", "en", "Stop swallowing four bitter pills, switch to two sugar free Rootation gummies on Amazon, link in my bio."),
+]
+for cid, lang, txt in clean_full_scripts:
+    r = rft.evaluate_clip_role_and_rank(clip_role="full", lang=lang, stream_meta=STREAM_720, audio_info=AUDIO_OK, asr_text=txt, vision_summary=JAR_OCR_CLEAN)
+    add(cid, False, r["verdict"] != "PASS_FOR_REMOTION")
+
+for idx, txt in enumerate([
+    "Si a las nueve de la noche te ganan los antojos y odias tragar cuatro pastillas amargas.",
+    "Oye, en serio, si despues de almorzar te pega el bajon de las tres de la tarde.",
+    "Stop dragging four supplement bottles to the office when two gummies work before dinner.",
+], start=1):
+    r = rft.evaluate_clip_role_and_rank(clip_role="hook", lang="en" if idx == 3 else "es", stream_meta=STREAM_720, audio_info=AUDIO_OK, asr_text=txt, vision_summary=JAR_OCR_CLEAN)
+    add(f"tn_clean_hook_role_{idx}", False, r["verdict"] != "PASS_FOR_REMOTION")
+
+for idx, txt in enumerate([
+    "Las encuentras en Amazon Estados Unidos, toca el enlace en mi bio.",
+    "Grab yours on Amazon right now, tap the link in my bio.",
+], start=1):
+    r = rft.evaluate_clip_role_and_rank(clip_role="cta", lang="en" if idx == 2 else "es", stream_meta=STREAM_720, audio_info=AUDIO_OK, asr_text=txt, vision_summary=JAR_OCR_CLEAN)
+    add(f"tn_clean_cta_role_{idx}", False, r["verdict"] != "PASS_FOR_REMOTION")
+
+# Physical jar edge boxes + microprint + cylindrical single-frame tilt
+jar_edge_ocr = rft.classify_ocr_boxes_with_jar_roi([
+    {"ts": 1.5, "items": [
+        {"text": "rootation", "conf": 0.9, "box": [0.92, 0.70, 0.98, 0.85], "patch_red_ratio": 0.55, "in_jar_roi": True},
+        {"text": "Boy Flawel", "conf": 0.5, "box": [0.88, 0.81, 0.97, 0.825], "patch_red_ratio": 0.94, "in_jar_roi": True},
+    ]},
+    {"ts": 3.0, "items": [
+        {"text": "rootatic", "conf": 0.55, "box": [0.72, 0.70, 0.80, 0.83], "patch_red_ratio": 0.79, "in_jar_roi": True},
+        {"text": "(Banzy Flavont)", "conf": 0.50, "box": [0.85, 0.54, 0.95, 0.555], "patch_red_ratio": 0.98, "in_jar_roi": True},
+    ]},
+    {"ts": 5.0, "items": [
+        {"text": "rootation", "conf": 0.95, "box": [0.70, 0.72, 0.82, 0.86], "patch_red_ratio": 0.81, "in_jar_roi": True},
+    ]},
+])
+add("tn_jar_right_rail_and_bottom_exempt", False, bool(jar_edge_ocr["ui_overlay_hits"] or jar_edge_ocr["non_jar_safezone_hits"]))
+add("tn_jar_single_frame_microprint_and_tilt", False, bool(jar_edge_ocr["persistent_jar_gibberish"]))
+
+# Raw unnormalized audio onset cases (-23 LUFS, onset 0.07s..0.35s)
+for idx, (lufs, pcm_o, wh_o) in enumerate([(-23.4, 0.35, 0.07), (-22.1, 0.20, 0.10), (-19.5, 0.42, 0.08)], start=1):
+    ao = rft.evaluate_raw_audio_onset(lufs=lufs, pcm_norm_onset_s=pcm_o, whisper_onset_s=wh_o)
+    add(f"tn_raw_audio_onset_{idx}", False, any(i.severity == "BLOCK" for i in ao["issues"]))
+
+# Lupita terracotta cardigan + Carlos clean hook pairable
+r_lup_cardigan = rft.evaluate_clip_role_and_rank(
+    clip_role="full", lang="es", stream_meta=STREAM_720, audio_info=AUDIO_OK,
+    asr_text="Dos gomitas sin azucar de Rootation en Amazon Estados Unidos, toca el enlace en mi bio.",
+    vision_summary={"vision_checked": True, "jar_detected": True, "max_red_ratio": 0.39, "ocr_frames": JAR_OCR_CLEAN["ocr_frames"]},
+)
+add("tn_lupita_cardigan_red_ratio", False, r_lup_cardigan["verdict"] != "PASS_FOR_REMOTION")
+
+r_carlos_pair = rft.evaluate_clip_role_and_rank(
+    clip_role="full", lang="es", stream_meta=STREAM_720, audio_info=AUDIO_OK,
+    asr_text="Oye en serio si despues de almorzar te pega el bajon de las tres de la tarde, cambia dos gomitas de Rootation antes de comer, enlace directo en mi bio.",
+    vision_summary=JAR_OCR_CLEAN,
+)
+add("tn_carlos_clean_hook_pairable_not_rejected", False, r_carlos_pair["verdict"] == "REJECT_UNUSABLE_TAKE")
+
+# Clean Law A prompts + Law C multimodal receipts
+for idx, (sp, vp, r_role) in enumerate([
+    ("Si a las nueve de la noche te ganan los antojos, escucha esto antes de cenar.", "Handheld smartphone chest-high kitchen video immediately raising crimson jar on frame 1.", "hook"),
+    ("Las encuentras en Amazon Estados Unidos, toca el enlace en mi bio.", "Handheld smartphone eye-level car video showing crimson jar clearly on frame 1.", "cta"),
+], start=1):
+    add(f"tn_clean_flow_prompt_{idx}", False, not b2.lint_flow_prompt(sp, vp, role=r_role)["ok"])
+
+for idx, pk in enumerate(("hector", "lupita", "carlos"), start=1):
+    aud = {
+        "target_video": f"{pk.upper()}_V1.mp4", "independent_fresh_model": True, "verdict": "SHIP", "total_score_100": 90,
+        "subscores": {
+            "hook_0_3s_mute_first": {"score": 18, "max": 20}, "audio_and_lipsync": {"score": 23, "max": 25},
+            "visual_realism_persona": {"score": 13, "max": 15}, "product_jar_fidelity": {"score": 13, "max": 15},
+            "captions_and_safe_zones": {"score": 9, "max": 10}, "sales_and_cta_compliance": {"score": 14, "max": 15},
+        },
+    }
+    ok_a, _ = b7.check_gemini_native_multimodal_audit(f"{pk.upper()}_V1.mp4", page_key=pk, audit_receipt=aud)
+    add(f"tn_law_c_valid_audit_{idx}", False, not ok_a)
+
+# --- Red-Line Defect Cohort (>=14 TP cases) ---
+ui_t2 = rft.classify_ocr_boxes_with_jar_roi([
+    {"ts": 7.0, "items": [{"text": "enlace directo en mi bio", "conf": 1.0, "box": [0.27, 0.93, 0.78, 0.95], "patch_red_ratio": 0.29, "in_jar_roi": False}]}
+])
+add("tp_carlos_t2_ui_pill", True, bool(ui_t2["ui_overlay_hits"]))
+
+ui_t3 = rft.classify_ocr_boxes_with_jar_roi([
+    {"ts": 7.0, "items": [{"text": "@ LATTAHLIMA.NOW", "conf": 1.0, "box": [0.29, 0.93, 0.69, 0.96], "patch_red_ratio": 0.05, "in_jar_roi": False}]}
+])
+add("tp_carlos_t3_handle_pill", True, bool(ui_t3["ui_overlay_hits"]))
+
+gib = rft.classify_ocr_boxes_with_jar_roi([
+    {"ts": 1.5, "items": [
+        {"text": "berberine", "conf": 0.95, "box": [0.5, 0.5, 0.65, 0.55], "patch_red_ratio": 0.8, "in_jar_roi": True},
+        {"text": "Bezzy", "conf": 0.80, "box": [0.5, 0.56, 0.6, 0.60], "patch_red_ratio": 0.8, "in_jar_roi": True},
+    ]}
+])
+add("tp_severe_jar_gibberish_bezzy", True, bool(gib["persistent_jar_gibberish"]))
+
+mute_ao = rft.evaluate_raw_audio_onset(lufs=-22.0, pcm_norm_onset_s=1.15, whisper_onset_s=1.05)
+add("tp_true_mute_intro", True, any(i.severity == "BLOCK" for i in mute_ao["issues"]))
+
+for cid, txt in [
+    ("tp_sofia_missing_amazon_garble", "Son cuatro frascos, cuatro frascos que nadie aguanta, ruteis unidos en nibio."),
+    ("tp_sofia_stutter_missing_amazon", "Hoy escúchame, yo cambié todo por dos gomitas sin azúcar de Rootation, el enlaces, el enlaces está en mi bio."),
+    ("tp_sofia_frutations_garble", "No es falta de fuerza de voluntad, son esos cuatro frutations aqui en Estados Unidos, enlace en mi bio."),
+    ("tp_compliance_dm_bait", "Dos gomitas de Rootation en Amazon, comenta PRECIO ahora mismo."),
+    ("tp_compliance_medical", "Dos gomitas de Rootation para diabetes y bajar de peso 15 lbs en Amazon, enlace en bio."),
+    ("tp_compliance_gendered_es", "Amiga cambia tus pastillas por dos gomitas de Rootation en Amazon, enlace en bio."),
+    ("tp_compliance_3p_brand", "Mejor que Target, dos gomitas de Rootation en Amazon, enlace en mi bio."),
+]:
+    r_bad = rft.evaluate_clip_role_and_rank(clip_role="full", lang="es", stream_meta=STREAM_720, audio_info=AUDIO_OK, asr_text=txt, vision_summary=JAR_OCR_CLEAN)
+    add(cid, True, r_bad["verdict"] == "REJECT_UNUSABLE_TAKE")
+
+r_hand = rft.evaluate_clip_role_and_rank(
+    clip_role="full", lang="es", stream_meta=STREAM_720, audio_info=AUDIO_OK,
+    asr_text="Dos gomitas sin azucar de Rootation en Amazon Estados Unidos, enlace en mi bio.",
+    vision_summary={"vision_checked": True, "jar_detected": True, "anatomy_failed": True, "anatomy_reason": "3 hands", "ocr_frames": []},
+)
+add("tp_extra_hand_anatomy", True, r_hand["verdict"] == "REJECT_UNUSABLE_TAKE")
+add("tp_banned_tts_prompt", True, b2.lint_flow_prompt("Hola con PalomaNeural", "Handheld 9:16 video")["ok"] is False)
+ok_missing_law_c, _ = b7.check_gemini_native_multimodal_audit("HECTOR_V1.mp4", page_key="hector")
+add("tp_missing_law_c_audit", True, not ok_missing_law_c)
+
+print(json.dumps(outcomes))
+""" % str(repo_root)
+
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0:
+        return {
+            "total_cases": 0, "tp": 0, "fn": 1, "tn": 0, "fp": 0,
+            "recall_pct": 0.0, "fn_rate_pct": 100.0,
+            "specificity_pct": 0.0, "precision_pct": 0.0, "fp_rate_pct": 100.0,
+            "max_allowed_fp_rate_pct": max_fp_rate_pct,
+            "sla_passed": False,
+            "error": proc.stderr.strip()[:200],
+        }
+    outcomes = json.loads(proc.stdout.strip().splitlines()[-1])
+    return compute_confusion_metrics(outcomes, max_fp_rate_pct=max_fp_rate_pct)
+
+
 INVARIANT_RUNNERS: dict[str, Callable[[Path], tuple[bool, str]]] = {
     "reg_002_flow_prompt_code_leak": _inv_reg_002_flow_prompt_sanitizer,
     "reg_004_veo_spanish_abbrev_pronunciation": _inv_reg_004_spanish_abbrev,
@@ -232,6 +1006,21 @@ INVARIANT_RUNNERS: dict[str, Callable[[Path], tuple[bool, str]]] = {
     "gold_014_wave10b_goodhart_montage_and_static_frame_audit": _inv_gold_014_hq2_anti_gaming,
     "gold_015_duckdb_waterfall_linktwin_key_mismatch": _inv_gold_015_duckdb_linktwin_keys,
     "gold_016_replay_eval_schema_drift": _inv_gold_016_replay_eval_wired,
+    "gold_018_bio_plumbing_cro_and_jit_priority_pool": _inv_gold_018_bio_cro_and_jit_pool,
+    "gold_019_no_edge_tts_native_flow_audio_and_remotion_montage": _inv_gold_019_no_edge_tts_native_flow_audio,
+    "gold_020_gemini_native_multimodal_audit_law_c": _inv_gold_020_gemini_native_multimodal_audit_law_c,
+    "gold_021_jar_label_not_burned_safezone_or_collision": _inv_gold_021_jar_roi_vs_ui_pill,
+    "gold_022_jar_roi_color_and_sticker_decoupling": _inv_gold_022_jar_color_and_sticker_decoupled,
+    "gold_023_unnormalized_flow_onset_vs_true_mute_hook": _inv_gold_023_unnormalized_flow_onset,
+    "gold_024_single_frame_curved_jar_ocr_vs_persistent_gibberish": _inv_gold_024_single_frame_vs_persistent_gibberish,
+    "gold_025_continuous_talking_head_not_duplicate_broll": _inv_gold_025_no_talking_head_dup_broll,
+    "gold_026_stage1_clip_role_hook_without_cta": _inv_gold_026_clip_role_hook_without_cta,
+    "gold_027_precision_sla_benign_corpus_below_5pct_fp": _inv_gold_027_precision_sla_wired,
+    "gold_028_world_state_expired_refused_null_no_m41a_fallback": _inv_gold_028_world_state_expired_refused_null_no_m41a,
+    "gold_029_station_mem_sqlite_wal_fts5_parity_zero_daemons": _inv_gold_029_station_mem_sqlite_wal_fts5_parity_zero_daemons,
+    "gold_030_compile_agent_context_budget_line1_and_blind_isolation": _inv_gold_030_compile_agent_context_budget_line1_and_blind_isolation,
+    "gold_031_station_refinery_unified_leases_and_glob_collision": _inv_gold_031_station_refinery_unified_leases_and_glob_collision,
+    "gold_032_router_hook_fail_open_and_handoff_relay_ceo_delta_guard": _inv_gold_032_router_hook_fail_open_and_handoff_relay_ceo_delta_guard,
 }
 
 
@@ -263,8 +1052,9 @@ def run_replay_eval(
         else:
             failed += 1
 
+    sla_res = evaluate_precision_and_recall_sla(repo_root)
     return {
-        "ok": failed == 0,
+        "ok": failed == 0 and bool(sla_res["sla_passed"]),
         "gold_cases_count": gold_res["count"],
         "gold_case_ids": gold_res["ids"],
         "categories": gold_res["categories"],
@@ -272,6 +1062,23 @@ def run_replay_eval(
         "executed_invariants_passed": passed,
         "executed_invariants_failed": failed,
         "invariant_results": inv_results,
+        "recall_metrics": {
+            "tp": sla_res["tp"],
+            "fn": sla_res["fn"],
+            "recall_pct": sla_res["recall_pct"],
+            "fn_rate_pct": sla_res["fn_rate_pct"],
+        },
+        "precision_metrics": {
+            "tn": sla_res["tn"],
+            "fp": sla_res["fp"],
+            "specificity_pct": sla_res["specificity_pct"],
+            "precision_pct": sla_res["precision_pct"],
+            "fp_rate_pct": sla_res["fp_rate_pct"],
+            "max_allowed_fp_rate_pct": sla_res["max_allowed_fp_rate_pct"],
+            "sla_passed": sla_res["sla_passed"],
+            "fp_case_ids": sla_res.get("fp_case_ids", []),
+            "fn_case_ids": sla_res.get("fn_case_ids", []),
+        },
     }
 
 
@@ -292,9 +1099,13 @@ def main() -> int:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
         status = "REPLAY OK" if res["ok"] else "REPLAY FAIL"
+        rec = res["recall_metrics"]
+        prec = res["precision_metrics"]
         print(
             f"{status}: {res['gold_cases_count']} gold cases + {res['recipes_count']} recipes validated | "
-            f"invariants={res['executed_invariants_passed']}/{res['executed_invariants_passed'] + res['executed_invariants_failed']} PASS"
+            f"invariants={res['executed_invariants_passed']}/{res['executed_invariants_passed'] + res['executed_invariants_failed']} PASS | "
+            f"recall={rec['recall_pct']:.1f}% (fn={rec['fn']}) | "
+            f"precision={prec['precision_pct']:.1f}% specificity={prec['specificity_pct']:.1f}% fp_rate={prec['fp_rate_pct']:.2f}% (<{prec['max_allowed_fp_rate_pct']:.1f}% SLA)"
         )
         for item in res["invariant_results"]:
             if not item["ok"]:
